@@ -52,8 +52,9 @@ pub(crate) fn wanted_tiles(
 /// How far `at` is from the square of `tile`: 0 on it, NaN for a NaN point.
 fn distance_to_tile(layout: &Layout, tile: [u32; 2], at: [f32; 2]) -> f32 {
     let min = layout.tile_min(tile);
+    let max = layout.tile_min(tile.map(|index| index + 1));
     // `clamp` keeps a NaN, which then is within no radius.
-    let [dx, dz] = [0, 1].map(|axis| at[axis] - at[axis].clamp(min[axis], min[axis] + layout.tile));
+    let [dx, dz] = [0, 1].map(|axis| at[axis] - at[axis].clamp(min[axis], max[axis]));
     (dx * dx + dz * dz).sqrt()
 }
 

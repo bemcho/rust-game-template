@@ -10,7 +10,8 @@ const WHOLE_TOLERANCE: f32 = 1e-3;
 /// The map is cut into square tiles, indexed from the min corner. Each tile is a
 /// grid of cells: fine ones, and coarse ones for its far-away mesh.
 ///
-/// The accessors expect a layout that passes [`Layout::validate`].
+/// The accessors expect a layout that passes [`Layout::validate`]. Terrain
+/// construction snaps accepted lengths to whole counts of fine cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     /// The length of a side of the map.
@@ -67,6 +68,18 @@ impl Layout {
         Ok(())
     }
 
+    /// The canonical dimensions of an accepted layout. Keep the fine cell
+    /// spacing, round the three ratios once, and rebuild lengths from them.
+    pub(crate) fn snapped(&self) -> Self {
+        let tile = self.cells_per_tile() as f32 * self.cell;
+        Self {
+            size: self.tiles_per_side() as f32 * tile,
+            tile,
+            coarse_cell: self.coarse_step() as f32 * self.cell,
+            cell: self.cell,
+        }
+    }
+
     /// Height samples along a side of the map, both edges included.
     pub fn samples_per_side(&self) -> usize {
         self.tiles_per_side() as usize * self.cells_per_tile() + 1
@@ -89,13 +102,24 @@ impl Layout {
 
     /// The corner of the map with the smallest x and z.
     pub fn min_corner(&self) -> [f32; 2] {
-        [-self.size / 2.0; 2]
+        [-self.snapped().size / 2.0; 2]
     }
 
     /// The corner of `tile` with the smallest x and z.
     pub fn tile_min(&self, tile: [u32; 2]) -> [f32; 2] {
-        let min = self.min_corner();
-        [0, 1].map(|axis| min[axis] + tile[axis] as f32 * self.tile)
+        let layout = self.snapped();
+        tile.map(|index| layout.sample_coordinate(index as usize * layout.cells_per_tile()))
+    }
+
+    /// Spacing on the snapped grid, using the rounded map length as the
+    /// authority even for non-binary cell sizes such as 0.1 m.
+    pub(crate) fn spacing(&self) -> f64 {
+        f64::from(self.size) / (self.samples_per_side() - 1) as f64
+    }
+
+    /// A world coordinate on the snapped grid, including both map edges.
+    pub(crate) fn sample_coordinate(&self, index: usize) -> f32 {
+        (index as f64 * self.spacing() - f64::from(self.size) / 2.0) as f32
     }
 
     /// Coarse cells along a side of a tile.

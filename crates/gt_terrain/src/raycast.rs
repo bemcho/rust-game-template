@@ -40,14 +40,14 @@ impl Heightfield {
         let reach = f64::from(max_distance);
         let (enter, leave) = self.over_map(origin, dir, reach)?;
         let min = self.layout().min_corner().map(f64::from);
-        let cell = f64::from(self.layout().cell);
+        let cell = self.spacing();
         let ray = Ray {
             start: [(origin[0] - min[0]) / cell, (origin[2] - min[1]) / cell],
             speed: [dir[0] / cell, dir[2] / cell],
             y: origin[1],
             rise: dir[1],
         };
-        let distance = self.walk(&ray, enter, leave, reach)?;
+        let distance = self.walk(&ray, enter, leave)?;
         Some([0, 1, 2].map(|i| (origin[i] + distance * dir[i]) as f32))
     }
 
@@ -71,14 +71,14 @@ impl Heightfield {
 
     /// The distance of the first hit, from the cells the ray crosses between
     /// `enter` and `leave`, in order.
-    fn walk(&self, ray: &Ray, enter: f64, leave: f64, reach: f64) -> Option<f64> {
+    fn walk(&self, ray: &Ray, enter: f64, leave: f64) -> Option<f64> {
         let last = self.layout().samples_per_side() - 2;
         let mut cell = [0, 1].map(|axis| {
             let at = ray.start[axis] + enter * ray.speed[axis];
             (at.max(0.0) as usize).min(last)
         });
         loop {
-            if let Some(distance) = self.hit_in_cell(cell, ray, reach) {
+            if let Some(distance) = self.hit_in_cell(cell, ray, enter, leave) {
                 return Some(distance);
             }
             // The distance at which the ray crosses into the next cell, per axis.
@@ -107,7 +107,7 @@ impl Heightfield {
     }
 
     /// The nearest distance at which the ray goes down through a triangle of `cell`.
-    fn hit_in_cell(&self, [ix, iz]: [usize; 2], ray: &Ray, reach: f64) -> Option<f64> {
+    fn hit_in_cell(&self, [ix, iz]: [usize; 2], ray: &Ray, enter: f64, leave: f64) -> Option<f64> {
         let (u, v) = (ray.start[0] - ix as f64, ray.start[1] - iz as f64);
         let [su, sv] = ray.speed;
         [false, true]
@@ -122,7 +122,7 @@ impl Heightfield {
                 }
                 let distance = -above / change;
                 let inside = triangle.covers(u + distance * su, v + distance * sv, EDGE_TOLERANCE);
-                (inside && (0.0..=reach).contains(&distance)).then_some(distance)
+                (inside && (enter..=leave).contains(&distance)).then_some(distance)
             })
             .min_by(f64::total_cmp)
     }
@@ -138,6 +138,21 @@ mod tests {
 
     fn plane_field() -> Heightfield {
         Heightfield::build(small(), &plane)
+    }
+
+    #[test]
+    fn a_grazing_ray_cannot_hit_beyond_the_map_exit() {
+        let field = Heightfield::build(small(), &|_| 0.0);
+        // The plane hit is a fraction of the triangle tolerance past x = 128.
+        assert_eq!(
+            field.raycast([127.0, 1.000001, 0.0], [1.0, -1.0, 0.0], 10.0),
+            None
+        );
+        assert!(
+            field
+                .raycast([127.0, 1.0, 0.0], [1.0, -1.0, 0.0], 10.0)
+                .is_some()
+        );
     }
 
     #[test]

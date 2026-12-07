@@ -7,8 +7,10 @@ pub use land::height;
 
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
+use bevy::transform::TransformSystems;
 use gt_camera::{
-    Orbit, OrbitCamera, OrbitCameraPlugin, OrbitCameraSystems, OrbitControls, PanKeys,
+    Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraPlugin, OrbitCameraSystems, OrbitControls,
+    PanKeys,
 };
 use gt_gpu::{
     DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuFrameTime, GpuGovernorPlugin, GpuQuality,
@@ -26,8 +28,8 @@ pub const GAME_ID: &str = "rust-game-template-rts";
 
 /// A jump moves the view this far along x.
 const JUMP_METRES: f32 = 1500.0;
-/// The distance of the whole-map view.
-const WHOLE_MAP_DISTANCE: f32 = 5000.0;
+/// A little space around the whole map, in fractions of the view.
+const MAP_MARGIN: f32 = 1.05;
 /// Fine tiles reach this many times the eye's height above the focus.
 const FINE_REACH: f32 = 2.5;
 /// Above this eye height no tile is fine.
@@ -36,8 +38,6 @@ const FINE_CEILING: f32 = 1500.0;
 const EDGE_PAN_MARGIN: f32 = 8.0;
 /// The far plane, past the corner of the map seen from the whole-map view.
 const FAR_PLANE: f32 = 20_000.0;
-/// How far a ray from the camera looks for the ground.
-const RAY_REACH: f32 = 20_000.0;
 
 /// What the app is doing: it loads the land, then plays it.
 #[derive(States, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -154,18 +154,28 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         })
 }
 
-/// The view's systems while the land is played, in the order they run: the
-/// actions move the focus and the distance first, so the follow moves the
-/// camera, the marker and the tiles with them in the same frame.
+/// Apply actions, then settle the focus after continuous camera input. Place
+/// the ring from this frame's camera pose, before propagating transforms to
+/// terrain streaming and rendering.
 fn add_view_systems(app: &mut App) {
     app.add_systems(
         Update,
-        (
-            (jump, whole_map, open_settings).run_if(settings_closed()),
-            follow_focus,
-            place_ring,
-        )
+        (jump, open_settings)
+            .run_if(settings_closed())
+            .run_if(in_state(AppState::Playing)),
+    )
+    .add_systems(
+        PostUpdate,
+        (whole_map, follow_focus)
             .chain()
+            .in_set(OrbitCameraAdjust)
+            .run_if(in_state(AppState::Playing)),
+    )
+    .add_systems(
+        PostUpdate,
+        place_ring
+            .after(OrbitCameraSystems)
+            .before(TransformSystems::Propagate)
             .run_if(in_state(AppState::Playing)),
     );
 }
@@ -321,22 +331,63 @@ fn jump(
     }
 }
 
-/// Toggles between the whole map's distance and the one before it.
+/// Toggles a centred overview and the complete view before it.
 fn whole_map(
     actions: Res<Actions<Action>>,
-    mut cameras: Query<&mut OrbitCamera>,
-    mut before: Local<Option<f32>>,
+    heights: Res<TerrainHeights>,
+    mut cameras: Query<(&mut OrbitCamera, &mut Projection)>,
+    mut before: Local<Option<(Orbit, f32)>>,
 ) {
     if !actions.just_pressed(Action::WholeMap) {
         return;
     }
-    for mut camera in &mut cameras {
-        let orbit = &mut camera.0;
-        orbit.distance = before.take().unwrap_or_else(|| {
-            *before = Some(orbit.distance);
-            WHOLE_MAP_DISTANCE
-        });
+    let Ok((mut camera, mut projection)) = cameras.single_mut() else {
+        return;
+    };
+    let Projection::Perspective(p) = &mut *projection else {
+        return;
+    };
+    let orbit = &mut camera.0;
+    if let Some((previous, far)) = before.take() {
+        *orbit = previous;
+        p.far = far;
+        return;
     }
+    *before = Some((*orbit, p.far));
+
+    let (min, max) = heights.bounds();
+    let centre = (Vec2::from_array(min) + Vec2::from_array(max)) / 2.0;
+    orbit.focus = [centre.x, heights.height_at(centre.to_array()), centre.y];
+    // Put the map's axes along the screen, as nearly top-down as the rig allows.
+    orbit.yaw = 0.0;
+    orbit.pitch = orbit.max_pitch;
+    let [low, high] = heights.height_range();
+    let focus = Vec3::from_array(orbit.focus);
+    let (sin, cos) = orbit.pitch.sin_cos();
+    let back = Vec3::new(0.0, sin, cos);
+    let up = Vec3::new(0.0, cos, -sin);
+    let tan_v = (p.fov / 2.0).tan();
+    let tan_h = tan_v * p.aspect_ratio;
+    let mut distance = orbit.min_distance;
+    // A point's depth is distance minus its back offset from the focus.
+    // Fit the entire height bounding box, not just the flat map corners.
+    for x in [min[0], max[0]] {
+        for z in [min[1], max[1]] {
+            for y in [low, high] {
+                let offset = Vec3::new(x, y, z) - focus;
+                let depth = (offset.x.abs() / tan_h)
+                    .max(offset.dot(up).abs() / tan_v)
+                    .max(p.near);
+                distance = distance.max(offset.dot(back) + MAP_MARGIN * depth);
+            }
+        }
+    }
+    orbit.distance = distance;
+    orbit.max_distance = orbit.max_distance.max(distance);
+    // Leave room for the farthest corner even if the player pans/turns while
+    // zoomed out. No distance fog is installed on this starter's camera.
+    let diagonal = Vec3::new(max[0] - min[0], high - low, max[1] - min[1]).length();
+    p.far = p.far.max(orbit.max_distance + diagonal + 1.0);
 }
 
 fn open_settings(actions: Res<Actions<Action>>, mut open: MessageWriter<OpenSettings>) {
@@ -349,17 +400,21 @@ fn open_settings(actions: Res<Actions<Action>>, mut open: MessageWriter<OpenSett
 /// when that line misses.
 fn place_ring(
     heights: Res<TerrainHeights>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<(&Transform, &Projection, &OrbitCamera), Without<Ring>>,
     mut rings: Query<(&mut Transform, &mut Visibility), With<Ring>>,
 ) {
-    let (Ok(camera), Ok((mut transform, mut visibility))) = (cameras.single(), rings.single_mut())
+    let (Ok((camera, projection, _)), Ok((mut transform, mut visibility))) =
+        (cameras.single(), rings.single_mut())
     else {
         return;
     };
+    let Projection::Perspective(p) = projection else {
+        return;
+    };
     let hit = heights.raycast(
-        camera.translation().to_array(),
+        camera.translation.to_array(),
         camera.forward().to_array(),
-        RAY_REACH,
+        p.far,
     );
     *visibility = match hit {
         Some(at) => {
@@ -534,7 +589,8 @@ mod tests {
             .add_plugins(settings_plugin(args.map(String::from).to_vec()))
             .insert_resource(plane_heights())
             .add_systems(Update, (jump, whole_map, open_settings));
-        app.world_mut().spawn(orbit_at([0.0; 3]));
+        app.world_mut()
+            .spawn((orbit_at([0.0; 3]), Camera3d::default()));
         app.update();
         app
     }
@@ -546,12 +602,22 @@ mod tests {
         let file = scratch.0.join("settings.txt");
         let args = ["rts", "--settings", file.to_str().expect("UTF-8")];
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin))
-            .add_plugins(settings_plugin(args.map(String::from).to_vec()))
-            .insert_resource(plane_heights())
-            .insert_state(AppState::Playing);
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            InputPlugin,
+            TransformPlugin,
+            OrbitCameraPlugin::default(),
+        ))
+        .add_plugins(settings_plugin(args.map(String::from).to_vec()))
+        .insert_resource(plane_heights())
+        .insert_state(AppState::Playing);
         add_view_systems(&mut app);
-        app.world_mut().spawn(orbit_at([0.0; 3]));
+        app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
+        app.world_mut()
+            .spawn((orbit_at([0.0; 3]), Camera3d::default(), controls(&[])));
+        app.world_mut()
+            .spawn((Ring, Transform::default(), Visibility::Hidden));
         let marker = app
             .world_mut()
             .spawn((
@@ -625,11 +691,153 @@ mod tests {
 
         key(&mut app, KeyCode::KeyM, ButtonState::Pressed);
         app.update();
-        // The whole map's eye is above the fine tiles' ceiling: none, in the
-        // frame the view went there.
-        assert_eq!(radius(&app), 0.0);
+        // This test map is small enough that the overview can still want
+        // fine tiles. Streaming must use the new distance in this frame.
+        let view = orbit(&mut app);
+        assert_eq!(radius(&app), fine_radius(view.distance * view.pitch.sin()));
         key(&mut app, KeyCode::KeyM, ButtonState::Released);
         app.update();
+    }
+
+    #[test]
+    fn continuous_pan_clamps_and_places_camera_marker_and_ring_in_the_same_frame() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let scratch = Scratch::new("pan-order");
+        let (mut app, marker) = view_app(&scratch);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let ring = world
+            .query_filtered::<Entity, With<Ring>>()
+            .single(world)
+            .unwrap();
+        key(&mut app, KeyCode::KeyD, ButtonState::Pressed);
+        app.update();
+        // An interior pan must visibly move the ring to the current focus.
+        let moved = Vec3::from_array(orbit(&mut app).focus);
+        assert!(moved.x > 0.0);
+        let world = app.world_mut();
+        assert_eq!(
+            *world.get::<Visibility>(ring).unwrap(),
+            Visibility::Inherited
+        );
+        assert!(
+            world
+                .get::<GlobalTransform>(ring)
+                .unwrap()
+                .translation()
+                .abs_diff_eq(moved, 1e-3)
+        );
+        {
+            let mut orbit = world.get_mut::<OrbitCamera>(camera).unwrap();
+            orbit.0.focus = [255.0, 0.0, 0.0];
+            orbit.0.yaw = 0.0;
+        }
+        key(&mut app, KeyCode::KeyD, ButtonState::Pressed);
+        for _ in 0..3 {
+            app.update();
+            let expected = Vec3::new(256.0, plane([256.0, 0.0]), 0.0);
+            let orbit = orbit(&mut app);
+            assert_eq!(orbit.focus, expected.to_array());
+            let world = app.world();
+            assert!(
+                world
+                    .get::<GlobalTransform>(camera)
+                    .unwrap()
+                    .translation()
+                    .abs_diff_eq(Vec3::from_array(orbit.eye()), 1e-4)
+            );
+            assert_eq!(
+                world.get::<GlobalTransform>(marker).unwrap().translation(),
+                expected
+            );
+            let camera_pose = world.get::<GlobalTransform>(camera).unwrap();
+            let hit = world.resource::<TerrainHeights>().raycast(
+                camera_pose.translation().to_array(),
+                camera_pose.forward().to_array(),
+                FAR_PLANE,
+            );
+            assert_eq!(
+                *world.get::<Visibility>(ring).unwrap(),
+                if hit.is_some() {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                }
+            );
+            if let Some(hit) = hit {
+                assert!(
+                    world
+                        .get::<GlobalTransform>(ring)
+                        .unwrap()
+                        .translation()
+                        .abs_diff_eq(Vec3::from_array(hit), 1e-4)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn whole_map_frames_the_bounds_and_restores_the_previous_orbit() {
+        let scratch = Scratch::new("frame-map");
+        let mut app = keys_app(&scratch);
+        app.insert_resource(TerrainHeights(Heightfield::build(
+            Layout::default(),
+            &land::height,
+        )));
+        tap(&mut app, KeyCode::KeyJ);
+        let previous = orbit(&mut app);
+        for aspect in [16.0 / 9.0, 0.6, 0.2] {
+            let world = app.world_mut();
+            let mut query = world.query::<&mut Projection>();
+            let mut projection = query.single_mut(world).unwrap();
+            let Projection::Perspective(p) = &mut *projection else {
+                panic!("perspective")
+            };
+            p.aspect_ratio = aspect;
+            p.far = FAR_PLANE;
+            tap(&mut app, KeyCode::KeyM);
+            let view = orbit(&mut app);
+            assert_eq!([view.focus[0], view.focus[2]], [0.0, 0.0]);
+            assert!(view.distance <= view.max_distance);
+            assert!(view.distance >= view.min_distance);
+            assert_eq!(fine_radius(view.distance * view.pitch.sin()), 0.0);
+            let world = app.world_mut();
+            let mut query = world.query::<&Projection>();
+            let Projection::Perspective(p) = query.single(world).unwrap() else {
+                panic!("perspective")
+            };
+            let eye = Vec3::from_array(view.eye());
+            let pose =
+                Transform::from_translation(eye).looking_at(Vec3::from_array(view.focus), Vec3::Y);
+            let tan = (p.fov / 2.0).tan();
+            for x in [-2048., 2048.] {
+                for z in [-2048., 2048.] {
+                    for y in [-50., 300.] {
+                        let local = pose.rotation.inverse() * (Vec3::new(x, y, z) - eye);
+                        let depth = -local.z;
+                        assert!(depth >= p.near && depth <= p.far);
+                        assert!(local.x.abs() <= depth * tan * aspect);
+                        assert!(local.y.abs() <= depth * tan);
+                    }
+                }
+            }
+            tap(&mut app, KeyCode::KeyM);
+            assert_eq!(orbit(&mut app), previous);
+            let world = app.world_mut();
+            let mut query = world.query::<&Projection>();
+            let Projection::Perspective(p) = query.single(world).unwrap() else {
+                panic!("perspective")
+            };
+            assert_eq!(p.far, FAR_PLANE);
+        }
     }
 
     #[test]
@@ -642,10 +850,14 @@ mod tests {
         // stay on it either way: it goes back by 1500 m.
         assert_eq!(orbit(&mut app).focus[0], -1500.0);
 
+        let before = orbit(&mut app);
         tap(&mut app, KeyCode::KeyM);
-        assert_eq!(orbit(&mut app).distance, 5000.0);
+        assert_eq!(
+            [orbit(&mut app).focus[0], orbit(&mut app).focus[2]],
+            [0.0; 2]
+        );
         tap(&mut app, KeyCode::KeyM);
-        assert_eq!(orbit(&mut app).distance, 180.0);
+        assert_eq!(orbit(&mut app), before);
 
         assert!(!app.world().contains_resource::<SettingsOpen>());
         tap(&mut app, KeyCode::Escape);

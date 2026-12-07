@@ -8,6 +8,7 @@ mod load;
 
 use std::sync::Arc;
 
+use bevy::asset::AssetEventSystems;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 
@@ -67,7 +68,7 @@ impl Plugin for TerrainPlugin {
             "TerrainPlugin: fine_uploads_per_frame must be at least 1"
         );
         app.insert_resource(load::Source {
-            layout: self.layout,
+            layout: self.layout.snapped(),
             height: self.height.clone(),
         })
         .insert_resource(chunks::UploadConfig {
@@ -77,7 +78,9 @@ impl Plugin for TerrainPlugin {
         .init_resource::<TerrainStats>()
         .configure_sets(
             PostUpdate,
-            TerrainSystems.after(TransformSystems::Propagate),
+            TerrainSystems
+                .after(TransformSystems::Propagate)
+                .before(AssetEventSystems),
         )
         .add_systems(Startup, load::start)
         .add_systems(Update, load::finish.run_if(resource_exists::<load::Load>))
@@ -124,7 +127,7 @@ pub struct TerrainChunk {
 }
 
 /// The systems that stream the fine tiles, in `PostUpdate` after transform
-/// propagation.
+/// propagation and before asset events publish new meshes for extraction.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TerrainSystems;
 
@@ -268,6 +271,25 @@ mod tests {
     fn mesh<'a>(app: &'a App, chunk: &Chunk) -> &'a Mesh {
         let meshes = app.world().resource::<Assets<Mesh>>();
         meshes.get(&chunk.mesh).expect("the chunk's mesh")
+    }
+
+    #[test]
+    fn streaming_precedes_asset_events() {
+        use bevy::ecs::schedule::NodeId;
+
+        let app = app(4);
+        let graph = app.get_schedule(PostUpdate).unwrap().graph();
+        let terrain = graph.system_sets.get_key(TerrainSystems.intern()).unwrap();
+        let events = graph
+            .system_sets
+            .get_key(AssetEventSystems.intern())
+            .unwrap();
+        assert!(
+            graph
+                .dependency()
+                .graph()
+                .contains_edge(NodeId::Set(terrain), NodeId::Set(events))
+        );
     }
 
     #[test]

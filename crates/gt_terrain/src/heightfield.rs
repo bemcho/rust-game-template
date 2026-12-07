@@ -21,6 +21,7 @@ pub struct Heightfield {
     side: usize,
     /// Row by row: sample `(ix, iz)` sits at `min_corner + [ix, iz] * cell`.
     heights: Arc<[f32]>,
+    height_range: [f32; 2],
 }
 
 /// The samples that were not finite and became 0.
@@ -71,11 +72,13 @@ impl Heightfield {
     /// their coarse neighbours, so that fine and coarse tiles meet with no
     /// crack: keep cuts and ramps off the tile edges.
     pub fn build(layout: Layout, height: &(dyn Fn([f32; 2]) -> f32 + Sync)) -> Heightfield {
+        debug_assert_eq!(layout.validate(), Ok(()));
+        let layout = layout.snapped();
         let samples = sample_rows(&layout, height, 0..layout.samples_per_side());
         Heightfield::from_samples(layout, samples).0
     }
 
-    /// The layout the heights were sampled on.
+    /// The snapped layout the heights were sampled on.
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
@@ -89,7 +92,7 @@ impl Heightfield {
     /// The unit normal of the triangle under `at`.
     pub fn normal_at(&self, at: [f32; 2]) -> [f32; 3] {
         let (triangle, ..) = self.triangle_at(at);
-        let cell = f64::from(self.layout.cell);
+        let cell = self.spacing();
         unit_normal((triangle.du / cell) as f32, (triangle.dv / cell) as f32)
     }
 
@@ -98,26 +101,41 @@ impl Heightfield {
         self.normal_at(at)[1].acos()
     }
 
+    /// The lowest and highest sampled heights, including the stitched edges.
+    pub fn height_range(&self) -> [f32; 2] {
+        self.height_range
+    }
+
     /// The map's min and max corners.
     pub fn bounds(&self) -> ([f32; 2], [f32; 2]) {
-        let min = self.layout.min_corner();
+        let min = [-self.layout.size / 2.0; 2];
         (min, min.map(|c| -c))
     }
 
     /// Repairs and stitches `samples`, one for each point of the grid, row by row.
     pub(crate) fn from_samples(layout: Layout, mut samples: Vec<f32>) -> (Heightfield, Repaired) {
         debug_assert_eq!(layout.validate(), Ok(()));
+        let layout = layout.snapped();
         let side = layout.samples_per_side();
         assert_eq!(samples.len(), side * side, "wrong number of samples");
         // Repair first, so that the stitch does not spread a bad value.
         let repaired = repair(&layout, &mut samples);
         stitch(&layout, &mut samples);
+        let height_range = samples.iter().fold(
+            [f32::INFINITY, f32::NEG_INFINITY],
+            |[low, high], &height| [low.min(height), high.max(height)],
+        );
         let field = Heightfield {
             layout,
             side,
             heights: samples.into(),
+            height_range,
         };
         (field, repaired)
+    }
+
+    pub(crate) fn spacing(&self) -> f64 {
+        f64::from(self.layout.size) / (self.side - 1) as f64
     }
 
     pub(crate) fn sample(&self, ix: usize, iz: usize) -> f32 {
@@ -130,7 +148,7 @@ impl Heightfield {
         let (x0, x1) = (ix.saturating_sub(1), (ix + 1).min(last));
         let (z0, z1) = (iz.saturating_sub(1), (iz + 1).min(last));
         let slope =
-            |from: f32, to: f32, cells: usize| (to - from) / (cells as f32 * self.layout.cell);
+            |from: f32, to: f32, cells: usize| (to - from) / (cells as f32 * self.spacing() as f32);
         unit_normal(
             slope(self.sample(x0, iz), self.sample(x1, iz), x1 - x0),
             slope(self.sample(ix, z0), self.sample(ix, z1), z1 - z0),
@@ -161,10 +179,13 @@ impl Heightfield {
         let (min, max) = self.bounds();
         let [(ix, u), (iz, v)] = [0, 1].map(|axis| {
             let coordinate = if at[axis].is_finite() { at[axis] } else { 0.0 };
-            let cells = (coordinate.clamp(min[axis], max[axis]) - min[axis]) / self.layout.cell;
+            let cells = ((f64::from(coordinate.clamp(min[axis], max[axis]))
+                - f64::from(min[axis]))
+                / self.spacing())
+            .clamp(0.0, (self.side - 1) as f64);
             // The max edge belongs to the last cell.
             let index = (cells as usize).min(self.side - 2);
-            (index, f64::from(cells - index as f32))
+            (index, cells - index as f64)
         });
         (self.triangle(ix, iz, u + v > 1.0), u, v)
     }
@@ -195,8 +216,7 @@ pub(crate) fn row_chunks(layout: &Layout) -> Vec<Range<usize>> {
 }
 
 fn position(layout: &Layout, ix: usize, iz: usize) -> [f32; 2] {
-    let [x, z] = layout.min_corner();
-    [x + ix as f32 * layout.cell, z + iz as f32 * layout.cell]
+    [ix, iz].map(|index| layout.sample_coordinate(index))
 }
 
 fn repair(layout: &Layout, samples: &mut [f32]) -> Repaired {

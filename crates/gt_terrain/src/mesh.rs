@@ -33,15 +33,16 @@ pub(crate) fn tile_mesh(field: &Heightfield, tile: [u32; 2], tier: Tier) -> Mesh
     let side = cells + 1;
     let [first_x, first_z] = tile.map(|index| index as usize * layout.cells_per_tile());
 
+    let [x, z] = layout.tile_min(tile);
     let mut positions = Vec::with_capacity(side * side);
     let mut normals = Vec::with_capacity(side * side);
     for dz in (0..side).map(|row| row * step) {
         for dx in (0..side).map(|column| column * step) {
             let (ix, iz) = (first_x + dx, first_z + dz);
             positions.push([
-                dx as f32 * layout.cell,
+                layout.sample_coordinate(ix) - x,
                 field.sample(ix, iz),
-                dz as f32 * layout.cell,
+                layout.sample_coordinate(iz) - z,
             ]);
             normals.push(field.vertex_normal(ix, iz));
         }
@@ -120,6 +121,61 @@ mod tests {
             .filter(|(p, _)| p[[0, 2][axis]] == at)
             .map(|(p, &normal)| ([p[0] + x, p[1], p[2] + z], normal))
             .collect()
+    }
+
+    #[test]
+    fn near_integral_layout_has_joined_tiles_and_a_queryable_max_edge() {
+        let layout = Layout {
+            size: 512.015_6,
+            tile: 128.003_9,
+            ..Layout::default()
+        };
+        assert_eq!(layout.validate(), Ok(()));
+        let field = Heightfield::build(layout, &plane);
+        for near in [Tier::Fine, Tier::Coarse] {
+            for far in [Tier::Fine, Tier::Coarse] {
+                let a = edge(&field, [0, 0], near, 0, 128.0);
+                let b = edge(&field, [1, 0], far, 0, 0.0);
+                assert_eq!(a.first(), b.first());
+                assert_eq!(a.last(), b.last());
+            }
+        }
+        let (_, max) = field.bounds();
+        assert_eq!(max, [256.0; 2]);
+        assert_eq!(field.height_at(max), plane(max));
+        assert_eq!(
+            field.raycast([max[0], 500.0, max[1]], [0.0, -1.0, 0.0], 1000.0),
+            Some([max[0], plane(max), max[1]])
+        );
+    }
+
+    #[test]
+    fn decimal_cells_use_the_same_grid_at_seams_and_max_edge() {
+        let layout = Layout {
+            cell: 0.1,
+            coarse_cell: 0.3,
+            tile: 19.2,
+            size: 57.6,
+        };
+        assert_eq!(layout.validate(), Ok(()));
+        let field = Heightfield::build(layout, &plane);
+        let layout = field.layout();
+        for axis in [0, 1] {
+            let mut neighbour = [0, 0];
+            neighbour[axis] = 1;
+            let width = layout.tile_min(neighbour)[axis] - layout.tile_min([0, 0])[axis];
+            let a = edge(&field, [0, 0], Tier::Fine, axis, width);
+            let b = edge(&field, neighbour, Tier::Coarse, axis, 0.0);
+            assert_eq!(a.len(), (b.len() - 1) * 3 + 1);
+            for (i, &(position, normal)) in b.iter().enumerate() {
+                assert!(close3(a[i * 3].0, position, 1e-5));
+                assert!(close3(a[i * 3].1, normal, 1e-5));
+            }
+        }
+        let (_, max) = field.bounds();
+        assert!((field.height_at(max) - plane(max)).abs() < 1e-5);
+        let hit = field.raycast([max[0], 100.0, max[1]], [0.0, -1.0, 0.0], 200.0);
+        assert!(close3(hit.unwrap(), [max[0], plane(max), max[1]], 1e-5));
     }
 
     #[test]

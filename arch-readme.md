@@ -116,7 +116,7 @@ The doc comments there are the reference; this is the map.
 |---|---|
 | Plugin | `OrbitCameraPlugin { turn_keys }` |
 | Component | `OrbitCamera(Orbit)`, on a camera the game spawns; `OrbitControls` on the same entity (added by default) |
-| Hooks | `Orbit`'s focus, angles, distance and their limits; `OrbitControls`; the `OrbitCameraSystems` set |
+| Hooks | `Orbit`'s focus, angles, distance and their limits; `OrbitControls`; the `OrbitCameraSystems` and `OrbitCameraAdjust` sets |
 | Flags | none |
 
 - By default left-drag rotates, middle or Shift+left drag pans, the wheel
@@ -138,7 +138,12 @@ The doc comments there are the reference; this is the map.
 - The systems are in `PostUpdate`. Hold the rig while UI, a menu or a pause
   wants the input:
   `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`. A held rig
-  neither drags, zooms, nor pans with keys or the edge.
+  neither drags, zooms, nor pans with keys or the edge, and leaves the camera
+  transform alone.
+- Put game-specific orbit constraints in `OrbitCameraAdjust` in `PostUpdate`:
+  it runs after all camera input and before camera placement, inside the same
+  held-rig condition. Systems that read the placed camera's local transform
+  can run after `OrbitCameraSystems` and before transform propagation.
 
 ### `gt_terrain`: the ground of a big map
 
@@ -160,8 +165,8 @@ The doc comments there are the reference; this is the map.
   after that. Fine tiles are built on the same pool, so a game that sets the
   pool's size (the rts starter gives it 4 threads) sets the streaming's too.
 - `TerrainHeights` derefs to a `Heightfield`: `height_at`, `normal_at`,
-  `slope_at`, `bounds` and `raycast(origin, dir, max_distance)`. They read the
-  surface the fine meshes draw, each cell split on the diagonal from
+  `slope_at`, `bounds`, `height_range` and `raycast(origin, dir, max_distance)`.
+  They read the surface the fine meshes draw, each cell split on the diagonal from
   `(x1, z0)` to `(x0, z1)`. A point off the map reads the nearest point of its
   edge, and a ray only hits ground over the map: past its edge is nothing.
   `max_distance` may be `+inf`; NaN or `-inf` gives `None`.
@@ -169,7 +174,10 @@ The doc comments there are the reference; this is the map.
   `TerrainFocus` is within its radius (with half a tile of hysteresis, so a
   focus resting on a line does not load and drop a tile). At most
   `fine_uploads_per_frame` fine meshes are uploaded a frame; coarse chunks
-  never cast shadows. A radius of 0 wants none.
+  never cast shadows. A radius of 0 wants none. `TerrainSystems` runs after
+  transform propagation (so marker positions are current) and before
+  `AssetEventSystems` (so new mesh handles and their assets reach Bevy's
+  visibility and render extraction in the same frame).
 - **The stitch.** Every sample on a 128 m tile line that is not on the coarse
   lattice becomes the straight line between its two coarse neighbours, so a
   fine tile meets a coarse one with no crack. The cost: detail finer than the
@@ -178,9 +186,19 @@ The doc comments there are the reference; this is the map.
 - Chunks live for the whole run; despawning one is not supported.
 - Adding the plugin panics on a `Layout` that fails `validate`, a `Ground`
   that fails `validate` or `fine_uploads_per_frame` 0. A height that is not
-  finite becomes 0, with one warning that names the first.
+  finite becomes 0, with one warning that names the first. Accepted layout
+  ratios are rounded to whole counts: tile and coarse lengths are snapped to
+  whole fine cells, and map size to whole tiles. The heightfield exposes this
+  snapped layout; sampling, tile placement, streaming and queries use that
+  same grid, including decimal cell sizes.
 - With a `ground`, the plugin adds its material, so add it after Bevy's own
   plugins. Meshes carry positions and normals only.
+- In the RTS starter, `OrbitCameraAdjust` clamps the focus to the terrain and
+  updates its height and fine-tile marker; the ring reads the placed camera
+  before propagation. M frames the map centred and nearly top-down, fitting
+  its height bounds to the current perspective viewport (extending zoom and
+  far-plane limits if needed; no distance fog). M again restores the prior
+  orbit and projection far plane.
 
 ### `gt_settings`: player settings and rebindable keys
 

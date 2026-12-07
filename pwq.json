@@ -13,7 +13,7 @@
         "grep -qx 'keys.save = F6' \"$PWQ_TREE/target/playtest/walk-dataviz/data/rust-game-template-dataviz/settings.txt\"",
         "test \"$(grep -c 'Saved the view to Player(1)' \"$PWQ_TREE/target/playtest/walk-dataviz/game.log\")\" = 1",
         "rm -f \"$PWQ_TREE/target/playtest/walk-rts/data/rust-game-template-rts/settings.txt\"",
-        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:2 shot:start key:J:0.1 sleep:0.5 shot:jumped key:M:0.1 sleep:2 shot:whole' \"$@\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:2 shot:start key:J:0.1 sleep:0.5 shot:jumped key:M:0.1 sleep:2 shot:whole key:M:0.1 sleep:2 shot:restored' \"$@\"",
         "grep -q 'Terrain: .* samples built in' \"$PWQ_TREE/target/playtest/walk-rts/game.log\""
       ],
       "keep": ["target/playtest/walk-*/**"]

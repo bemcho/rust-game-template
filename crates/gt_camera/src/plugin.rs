@@ -29,6 +29,11 @@ const KEY_PAN_RATE: f32 = 1.0;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OrbitCameraSystems;
 
+/// A game may put orbit constraints here, after all input and before camera
+/// placement. Runs inside [`OrbitCameraSystems`], including its hold condition.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrbitCameraAdjust;
+
 /// Marks the camera the rig drives, and holds its orbit.
 #[derive(Component, Default)]
 #[require(OrbitControls)]
@@ -111,11 +116,17 @@ pub struct OrbitCameraPlugin {
 impl Plugin for OrbitCameraPlugin {
     fn build(&self, app: &mut App) {
         // After `Update`, so a focus the game moves there shows this frame.
-        app.add_systems(
+        app.configure_sets(
+            PostUpdate,
+            OrbitCameraSystems.before(TransformSystems::Propagate),
+        )
+        .configure_sets(PostUpdate, OrbitCameraAdjust.in_set(OrbitCameraSystems))
+        .add_systems(
             PostUpdate,
             (
-                pan_with_keys_and_edge.before(drive_orbit_cameras),
-                drive_orbit_cameras.before(TransformSystems::Propagate),
+                pan_with_keys_and_edge.before(apply_mouse_input),
+                apply_mouse_input.before(OrbitCameraAdjust),
+                place_orbit_cameras.after(OrbitCameraAdjust),
             )
                 .in_set(OrbitCameraSystems),
         );
@@ -176,20 +187,20 @@ fn pan_with_keys_and_edge(
     }
 }
 
-fn drive_orbit_cameras(
+fn apply_mouse_input(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     pixels_per_line: Res<MouseScrollPixelsPerLine>,
-    mut cameras: Query<(&mut OrbitCamera, &OrbitControls, &mut Transform)>,
+    mut cameras: Query<(&mut OrbitCamera, &OrbitControls), With<Transform>>,
 ) {
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let lines = scroll.to_lines(&pixels_per_line).delta.y;
     // Screen y points down.
     let drag = motion.delta;
 
-    for (mut camera, controls, mut transform) in &mut cameras {
+    for (mut camera, controls) in &mut cameras {
         let rotating = buttons.pressed(controls.rotate_button);
         let panning = controls
             .pan_button
@@ -207,6 +218,12 @@ fn drive_orbit_cameras(
             }
             orbit.zoom(lines);
         }
+    }
+}
+
+/// Places the camera at the orbit that input and the game have settled on.
+fn place_orbit_cameras(mut cameras: Query<(&OrbitCamera, &mut Transform)>) {
+    for (camera, mut transform) in &mut cameras {
         let orbit = &camera.0;
         transform.set_if_neq(
             Transform::from_translation(Vec3::from_array(orbit.eye()))
@@ -294,6 +311,53 @@ mod tests {
             let towards_focus = (Vec3::from_array(focus) - eye).normalize();
             assert!(transform.forward().abs_diff_eq(towards_focus, 1e-4));
         }
+    }
+
+    #[test]
+    fn adjustment_sees_mouse_input_and_is_held_with_the_rig() {
+        #[derive(Resource)]
+        struct Live(bool);
+
+        let (mut app, camera) = app();
+        app.insert_resource(Live(true))
+            .configure_sets(
+                PostUpdate,
+                OrbitCameraSystems.run_if(|live: Res<Live>| live.0),
+            )
+            .add_systems(
+                PostUpdate,
+                (|mut cameras: Query<&mut OrbitCamera>| {
+                    for mut camera in &mut cameras {
+                        camera.0.focus[1] = camera.0.distance;
+                    }
+                })
+                .in_set(OrbitCameraAdjust),
+            );
+
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 1.0);
+        let adjusted = orbit(&app, camera);
+        assert_ne!(adjusted.distance, Orbit::default().distance);
+        assert_eq!(adjusted.focus[1], adjusted.distance);
+        let placed = *app.world().get::<Transform>(camera).unwrap();
+        assert!(
+            placed
+                .translation
+                .abs_diff_eq(Vec3::from_array(adjusted.eye()), 1e-4)
+        );
+
+        app.world_mut().resource_mut::<Live>().0 = false;
+        // Even a game changing the orbit while held cannot move the camera or
+        // trigger the adjustment hook.
+        app.world_mut()
+            .get_mut::<OrbitCamera>(camera)
+            .unwrap()
+            .0
+            .focus[1] = -42.0;
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 1.0);
+        let held = orbit(&app, camera);
+        assert_eq!(held.distance, adjusted.distance);
+        assert_eq!(held.focus[1], -42.0);
+        assert_eq!(*app.world().get::<Transform>(camera).unwrap(), placed);
     }
 
     #[test]
