@@ -1,6 +1,10 @@
 //! The orbit itself: where the eye is, and how turning, zooming and panning
 //! change that.
 
+/// The closest the zoom goes, whatever `min_distance` says: at zero, a zoom
+/// that scales the distance could never move out again.
+const CLOSEST: f32 = 1e-3;
+
 /// A view orbiting `focus`. Angles are in radians; `yaw` 0 puts the eye on the
 /// +Z side, and a positive `pitch` puts it above the focus.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -9,7 +13,8 @@ pub struct Orbit {
     pub yaw: f32,
     pub pitch: f32,
     pub distance: f32,
-    /// Zoom limits: `min_distance <= max_distance`, neither NaN.
+    /// Zoom limits: `0 < min_distance <= max_distance`, neither NaN. A
+    /// smaller minimum counts as 0.001, so the zoom can always move out.
     pub min_distance: f32,
     pub max_distance: f32,
     /// Pitch limits: `min_pitch <= max_pitch`, neither NaN, both strictly
@@ -49,7 +54,8 @@ impl Orbit {
     /// Zooms by wheel `lines`: positive moves in, each line by a tenth.
     pub fn zoom(&mut self, lines: f32) {
         let distance = self.distance * 0.9_f32.powf(lines);
-        self.distance = distance.clamp(self.min_distance, self.max_distance);
+        let closest = self.min_distance.max(CLOSEST);
+        self.distance = distance.max(closest).min(self.max_distance);
     }
 
     /// Moves the focus `dx` right and `dy` up on screen, both as fractions of
@@ -126,6 +132,19 @@ mod tests {
         assert_eq!(orbit.distance, 2.0);
         orbit.zoom(-1000.0);
         assert_eq!(orbit.distance, 500.0);
+    }
+
+    #[test]
+    fn a_zero_minimum_cannot_lock_the_zoom() {
+        let mut orbit = Orbit {
+            min_distance: 0.0,
+            ..Orbit::default()
+        };
+        orbit.zoom(1000.0);
+        assert!(orbit.distance > 0.0);
+        let closest = orbit.distance;
+        orbit.zoom(-1.0);
+        assert!(orbit.distance > closest);
     }
 
     #[test]
