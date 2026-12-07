@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
 
-use bevy::diagnostic::FrameCount;
+use bevy::diagnostic::{FrameCount, update_frame_count};
 use bevy::input::keyboard::{KeyCode, KeyboardInput};
 use bevy::prelude::*;
 
@@ -13,6 +13,8 @@ use crate::{DEFAULT_READY_LINE, QUIT_SHORTCUT_LINE};
 
 /// Adds the agent playtest aids: F12 quits while `active_in` is the current
 /// state, and `ready_line` is logged on entering it.
+///
+/// Add after `DefaultPlugins`: `build` logs.
 pub struct AgentPlaytestPlugin<S: States> {
     pub enabled: bool,
     pub active_in: S,
@@ -20,13 +22,21 @@ pub struct AgentPlaytestPlugin<S: States> {
 }
 
 impl<S: States> AgentPlaytestPlugin<S> {
-    /// Enabled by `--agent-playtest`; the ready line is always logged.
+    /// Not enabled (no F12); the ready line is logged.
+    pub fn new(active_in: S) -> Self {
+        Self {
+            enabled: false,
+            active_in,
+            ready_line: Some(DEFAULT_READY_LINE.into()),
+        }
+    }
+
+    /// [`Self::new`], enabled by `--agent-playtest`.
     pub fn from_args(args: impl IntoIterator<Item = String>, active_in: S) -> Self {
         let args: Vec<String> = args.into_iter().collect();
         Self {
             enabled: has_flag(&args, "--agent-playtest"),
-            active_in,
-            ready_line: Some(DEFAULT_READY_LINE.into()),
+            ..Self::new(active_in)
         }
     }
 }
@@ -56,16 +66,24 @@ fn agent_quit(mut keyboard: MessageReader<KeyboardInput>, mut exits: MessageWrit
 /// Writes one CSV row per frame spent in `active_in` when `path` is set.
 ///
 /// The game declares its `columns` and fills them through [`TraceColumns`]
-/// before `Last`. A `frame_ms` column is filled by the plugin.
+/// before [`FrameTraceSystems`]: in any earlier schedule, or in `Last` with
+/// `.before(FrameTraceSystems)`. A `frame_ms` column is filled by the plugin.
+///
+/// Add after `DefaultPlugins`: `build` logs.
 pub struct FrameTracePlugin<S: States> {
     pub path: Option<PathBuf>,
     pub columns: Vec<&'static str>,
     pub header: bool,
     pub active_in: S,
-    /// A command-line problem, logged by `build` because `from_args` may run
+    /// Command-line problems, logged by `build` because `from_args` may run
     /// before logging exists.
-    pub warning: Option<&'static str>,
+    pub warnings: Vec<String>,
 }
+
+/// The trace writer, in `Last`, before the frame count moves on. Fill
+/// [`TraceColumns`] in `Last` with `.before(FrameTraceSystems)`.
+#[derive(SystemSet, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct FrameTraceSystems;
 
 impl<S: States> FrameTracePlugin<S> {
     /// Traces to the file named by `--trace-frames <FILE>`, with a header.
@@ -76,14 +94,16 @@ impl<S: States> FrameTracePlugin<S> {
     ) -> Self {
         let args: Vec<String> = args.into_iter().collect();
         let path = flag_value(&args, "--trace-frames").map(PathBuf::from);
-        let warning = (path.is_none() && has_flag(&args, "--trace-frames"))
-            .then_some("--trace-frames needs a file name; frames are not traced");
+        let mut warnings = Vec::new();
+        if path.is_none() && has_flag(&args, "--trace-frames") {
+            warnings.push("--trace-frames needs a file name; frames are not traced".into());
+        }
         Self {
             path,
             columns,
             header: true,
             active_in,
-            warning,
+            warnings,
         }
     }
 }
@@ -91,8 +111,10 @@ impl<S: States> FrameTracePlugin<S> {
 impl<S: States> Plugin for FrameTracePlugin<S> {
     fn build(&self, app: &mut App) {
         // Present even without a trace, so the game can always fill it.
-        app.insert_resource(TraceColumns::new(self.columns.clone()));
-        if let Some(warning) = self.warning {
+        app.insert_resource(TraceColumns::new(self.columns.clone()))
+            // Rows are numbered by the frame they describe.
+            .configure_sets(Last, FrameTraceSystems.before(update_frame_count));
+        for warning in &self.warnings {
             warn!("{warning}");
         }
         let Some(path) = &self.path else {
@@ -108,8 +130,12 @@ impl<S: States> Plugin for FrameTracePlugin<S> {
         match opened {
             Ok(file) => {
                 info!("Tracing frames to {}", path.display());
-                app.insert_resource(FrameTrace(Some(file)))
-                    .add_systems(Last, trace_frame.run_if(in_state(self.active_in.clone())));
+                app.insert_resource(FrameTrace(Some(file))).add_systems(
+                    Last,
+                    trace_frame
+                        .in_set(FrameTraceSystems)
+                        .run_if(in_state(self.active_in.clone())),
+                );
             }
             Err(error) => warn!("--trace-frames cannot write {}: {error}", path.display()),
         }
@@ -253,6 +279,14 @@ mod tests {
         assert!(AgentPlaytestPlugin::from_args(args, TestState::A).enabled);
         assert!(!AgentPlaytestPlugin::from_args([], TestState::A).enabled);
     }
+
+    #[test]
+    fn new_reads_no_flags_and_logs_the_ready_line() {
+        let plugin = AgentPlaytestPlugin::new(TestState::B);
+        assert!(!plugin.enabled);
+        assert_eq!(plugin.active_in, TestState::B);
+        assert_eq!(plugin.ready_line.as_deref(), Some(DEFAULT_READY_LINE));
+    }
 }
 
 #[cfg(test)]
@@ -287,7 +321,7 @@ mod trace_tests {
                 columns: columns.to_vec(),
                 header,
                 active_in: TestState::B,
-                warning: None,
+                warnings: Vec::new(),
             });
         app
     }
@@ -361,6 +395,28 @@ mod trace_tests {
     }
 
     #[test]
+    fn a_column_filled_in_last_before_the_trace_lands_in_the_same_row() {
+        let path = temp_trace("last-column");
+        let mut app = app(Some(path.clone()), &["late"], false);
+        app.add_systems(
+            Last,
+            (|frames: Res<FrameCount>, mut columns: ResMut<TraceColumns>| {
+                columns.set("late", frames.0);
+            })
+            .before(FrameTraceSystems),
+        );
+        enter_b(&mut app);
+        app.update();
+
+        let lines = take_lines(&path);
+        for line in &lines {
+            let frame_index = line.split(',').next().expect("frame_index");
+            assert_eq!(cells(line), [frame_index], "{lines:?}");
+        }
+        assert_eq!(lines.len(), 2, "{lines:?}");
+    }
+
+    #[test]
     fn the_frame_ms_column_is_filled_by_the_plugin() {
         let path = temp_trace("frame-ms");
         let mut app = app(Some(path.clone()), &["frame_ms"], false);
@@ -426,11 +482,10 @@ mod trace_tests {
             let args = args.iter().map(|arg| arg.to_string());
             let plugin = FrameTracePlugin::from_args(args, TestState::A, vec![]);
             assert_eq!(plugin.path, None);
-            assert!(plugin.warning.is_some_and(|w| w.contains("--trace-frames")));
+            assert_eq!(plugin.warnings.len(), 1);
+            assert!(plugin.warnings[0].contains("--trace-frames"));
         }
-        assert_eq!(
-            FrameTracePlugin::from_args([], TestState::A, vec![]).warning,
-            None
-        );
+        let plugin = FrameTracePlugin::from_args([], TestState::A, vec![]);
+        assert!(plugin.warnings.is_empty());
     }
 }

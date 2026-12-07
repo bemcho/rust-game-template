@@ -4,7 +4,7 @@ mod args;
 mod plugin;
 mod trace;
 
-pub use plugin::{AgentPlaytestPlugin, FrameTracePlugin, TraceColumns};
+pub use plugin::{AgentPlaytestPlugin, FrameTracePlugin, FrameTraceSystems, TraceColumns};
 pub use trace::{csv_header, csv_row};
 
 /// Logged at startup when the agent playtest aid is enabled.
