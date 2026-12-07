@@ -5,4 +5,4 @@ mod orbit;
 mod plugin;
 
 pub use orbit::Orbit;
-pub use plugin::{OrbitCamera, OrbitCameraPlugin};
+pub use plugin::{OrbitCamera, OrbitCameraPlugin, OrbitCameraSystems};

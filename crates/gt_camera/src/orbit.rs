@@ -9,8 +9,11 @@ pub struct Orbit {
     pub yaw: f32,
     pub pitch: f32,
     pub distance: f32,
+    /// Zoom limits: `min_distance <= max_distance`, neither NaN.
     pub min_distance: f32,
     pub max_distance: f32,
+    /// Pitch limits: `min_pitch <= max_pitch`, neither NaN, both strictly
+    /// inside ±π/2, where a camera looking at the focus with +Y up is defined.
     pub min_pitch: f32,
     pub max_pitch: f32,
 }

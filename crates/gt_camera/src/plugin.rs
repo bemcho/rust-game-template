@@ -1,19 +1,27 @@
 //! The Bevy side: mouse input moves the orbit, and the orbit places the camera.
 
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::{
+    AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine,
+};
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 
 use crate::Orbit;
 
-/// Radians of rotation per pixel of mouse motion.
-const ROTATE_PER_PIXEL: f32 = 0.004;
-/// Pan per pixel of mouse motion, as a fraction of the orbit distance; about
-/// what keeps the focus under the cursor in a 720 pixel high window.
-const PAN_PER_PIXEL: f32 = 0.001;
-/// Scroll pixels that count as one wheel line, so a trackpad, which reports
-/// pixels, does not make the zoom jump.
-const PIXELS_PER_LINE: f32 = 16.0;
+// Drag sensitivities, tuned by feel. `AccumulatedMouseMotion` is raw device
+// motion, so its units are not window pixels and the view does not track the
+// cursor exactly.
+/// Radians of rotation per unit of mouse motion.
+const ROTATE_SENSITIVITY: f32 = 0.004;
+/// Pan per unit of mouse motion, as a fraction of the orbit distance.
+const PAN_SENSITIVITY: f32 = 0.001;
+
+/// The rig's system, in `PostUpdate`. A game holds the rig, for UI, menus or
+/// pause, with a run condition:
+/// `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`.
+/// While held, input is ignored and the camera transform is left alone.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrbitCameraSystems;
 
 /// Marks the camera the rig drives, and holds its orbit.
 #[derive(Component, Default)]
@@ -21,6 +29,7 @@ pub struct OrbitCamera(pub Orbit);
 
 /// Drives every [`OrbitCamera`]: left-drag rotates, middle or Shift+left drag
 /// pans, and the wheel zooms. Needs Bevy's input resources, and spawns nothing.
+/// [`OrbitCameraSystems`] turns it off while the game wants the mouse.
 pub struct OrbitCameraPlugin;
 
 impl Plugin for OrbitCameraPlugin {
@@ -28,7 +37,9 @@ impl Plugin for OrbitCameraPlugin {
         // After `Update`, so a focus the game moves there shows this frame.
         app.add_systems(
             PostUpdate,
-            drive_orbit_cameras.before(TransformSystems::Propagate),
+            drive_orbit_cameras
+                .in_set(OrbitCameraSystems)
+                .before(TransformSystems::Propagate),
         );
     }
 }
@@ -38,34 +49,41 @@ fn drive_orbit_cameras(
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
+    pixels_per_line: Res<MouseScrollPixelsPerLine>,
     mut cameras: Query<(&mut OrbitCamera, &mut Transform)>,
 ) {
     let left = buttons.pressed(MouseButton::Left);
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let panning = buttons.pressed(MouseButton::Middle) || (left && shift);
-    let lines = match scroll.unit {
-        MouseScrollUnit::Line => scroll.delta.y,
-        MouseScrollUnit::Pixel => scroll.delta.y / PIXELS_PER_LINE,
-    };
+    let lines = scroll.to_lines(&pixels_per_line).delta.y;
     // Screen y points down.
     let drag = motion.delta;
+    let moved = lines != 0.0 || ((left || panning) && drag != Vec2::ZERO);
 
     for (mut camera, mut transform) in &mut cameras {
-        let orbit = &mut camera.0;
-        if panning {
-            // The scene follows the cursor, so the focus moves against it.
-            orbit.pan(-drag.x * PAN_PER_PIXEL, drag.y * PAN_PER_PIXEL);
-        } else if left {
-            orbit.rotate(-drag.x * ROTATE_PER_PIXEL, drag.y * ROTATE_PER_PIXEL);
+        // Only borrow mutably on input, so change detection stays meaningful.
+        if moved {
+            let orbit = &mut camera.0;
+            if panning {
+                // The scene follows the cursor, so the focus moves against it.
+                orbit.pan(-drag.x * PAN_SENSITIVITY, drag.y * PAN_SENSITIVITY);
+            } else if left {
+                orbit.rotate(-drag.x * ROTATE_SENSITIVITY, drag.y * ROTATE_SENSITIVITY);
+            }
+            orbit.zoom(lines);
         }
-        orbit.zoom(lines);
-        *transform = Transform::from_translation(Vec3::from_array(orbit.eye()))
-            .looking_at(Vec3::from_array(orbit.focus), Vec3::Y);
+        let orbit = &camera.0;
+        transform.set_if_neq(
+            Transform::from_translation(Vec3::from_array(orbit.eye()))
+                .looking_at(Vec3::from_array(orbit.focus), Vec3::Y),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use bevy::input::mouse::MouseScrollUnit;
+
     use super::*;
 
     fn app() -> (App, Entity) {
@@ -74,10 +92,8 @@ mod tests {
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<AccumulatedMouseMotion>()
-            .insert_resource(AccumulatedMouseScroll {
-                unit: MouseScrollUnit::Line,
-                delta: Vec2::ZERO,
-            });
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<MouseScrollPixelsPerLine>();
         let camera = app
             .world_mut()
             .spawn((OrbitCamera::default(), Transform::default()))
@@ -171,7 +187,44 @@ mod tests {
         let one_line = orbit(&app, camera).distance;
         assert!((one_line - 27.0).abs() < 1e-4);
 
-        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Pixel, -16.0);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Pixel, -100.0);
         assert!((orbit(&app, camera).distance - 30.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_gated_off_set_holds_the_input() {
+        let (mut app, camera) = app();
+        app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(|| false));
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        frame(&mut app, Vec2::new(10.0, 10.0), MouseScrollUnit::Line, 1.0);
+        assert_eq!(orbit(&app, camera), Orbit::default());
+    }
+
+    #[test]
+    fn a_camera_without_input_is_not_marked_changed() {
+        let (mut app, camera) = app();
+        let changed_at = |app: &App| {
+            let camera = app.world().entity(camera);
+            (
+                camera.get_ref::<OrbitCamera>().unwrap().last_changed(),
+                camera.get_ref::<Transform>().unwrap().last_changed(),
+            )
+        };
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        let placed = changed_at(&app);
+
+        // Neither motion without a button nor a button without motion.
+        frame(&mut app, Vec2::new(10.0, 10.0), MouseScrollUnit::Line, 0.0);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(changed_at(&app), placed);
+
+        frame(&mut app, Vec2::new(10.0, 10.0), MouseScrollUnit::Line, 0.0);
+        let (orbit, transform) = changed_at(&app);
+        assert!(orbit != placed.0 && transform != placed.1);
     }
 }
