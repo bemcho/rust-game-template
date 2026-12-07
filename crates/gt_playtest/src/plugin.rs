@@ -62,6 +62,9 @@ pub struct FrameTracePlugin<S: States> {
     pub columns: Vec<&'static str>,
     pub header: bool,
     pub active_in: S,
+    /// A command-line problem, logged by `build` because `from_args` may run
+    /// before logging exists.
+    pub warning: Option<&'static str>,
 }
 
 impl<S: States> FrameTracePlugin<S> {
@@ -72,11 +75,15 @@ impl<S: States> FrameTracePlugin<S> {
         columns: Vec<&'static str>,
     ) -> Self {
         let args: Vec<String> = args.into_iter().collect();
+        let path = flag_value(&args, "--trace-frames").map(PathBuf::from);
+        let warning = (path.is_none() && has_flag(&args, "--trace-frames"))
+            .then_some("--trace-frames needs a file name; frames are not traced");
         Self {
-            path: flag_value(&args, "--trace-frames").map(PathBuf::from),
+            path,
             columns,
             header: true,
             active_in,
+            warning,
         }
     }
 }
@@ -85,6 +92,9 @@ impl<S: States> Plugin for FrameTracePlugin<S> {
     fn build(&self, app: &mut App) {
         // Present even without a trace, so the game can always fill it.
         app.insert_resource(TraceColumns::new(self.columns.clone()));
+        if let Some(warning) = self.warning {
+            warn!("{warning}");
+        }
         let Some(path) = &self.path else {
             return;
         };
@@ -277,6 +287,7 @@ mod trace_tests {
                 columns: columns.to_vec(),
                 header,
                 active_in: TestState::B,
+                warning: None,
             });
         app
     }
@@ -402,6 +413,23 @@ mod trace_tests {
         assert!(plugin.header);
         assert_eq!(
             FrameTracePlugin::from_args([], TestState::A, vec![]).path,
+            None
+        );
+    }
+
+    #[test]
+    fn from_args_warns_about_a_missing_trace_file() {
+        for args in [
+            &["--trace-frames"][..],
+            &["--trace-frames", "--agent-playtest"][..],
+        ] {
+            let args = args.iter().map(|arg| arg.to_string());
+            let plugin = FrameTracePlugin::from_args(args, TestState::A, vec![]);
+            assert_eq!(plugin.path, None);
+            assert!(plugin.warning.is_some_and(|w| w.contains("--trace-frames")));
+        }
+        assert_eq!(
+            FrameTracePlugin::from_args([], TestState::A, vec![]).warning,
             None
         );
     }
