@@ -65,6 +65,8 @@ impl<A: Copy + Eq, K: Copy + Eq> BindingTable<A, K> {
         self.index_of(action).map(|i| self.keys[i])
     }
 
+    /// For the menu, which only the `screen` feature has.
+    #[cfg(any(test, feature = "screen"))]
     pub fn defs(&self) -> &[ActionDef<A, K>] {
         &self.defs
     }

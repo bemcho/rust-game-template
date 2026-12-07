@@ -5,6 +5,8 @@ mod actions;
 mod audio;
 mod display;
 mod keys;
+#[cfg(feature = "screen")]
+mod screen;
 
 use std::hash::Hash;
 use std::io;
@@ -34,6 +36,8 @@ pub use display::{
 };
 pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name};
 use keys::{binding_name, parse_binding};
+#[cfg(feature = "screen")]
+pub use screen::{ScreenStyle, ScreenTexts};
 
 /// `key = value` pairs of the file.
 type Entries = Vec<(String, String)>;
@@ -93,6 +97,17 @@ pub struct Rebound<A> {
     /// The action that took `action`'s old binding.
     pub swapped_with: Option<A>,
 }
+
+/// Open the settings screen. The built-in one opens on it; with
+/// [`SettingsPlugin::no_screen`], or without the `screen` feature, nothing
+/// built in does, and a game's own screen can listen for it.
+#[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenSettings;
+
+/// The settings screen closed: sent by the built-in one, and by a game's own
+/// screen if it likes.
+#[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SettingsClosed;
 
 /// In `PreUpdate`: `Apply` after Bevy's input, then `Actions`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -224,6 +239,9 @@ pub(crate) struct Dirty(pub bool);
 /// It owns the volume of every sound without [`ManualVolume`]:
 /// `PlaybackSettings::volume` and `GlobalVolume` are replaced by
 /// [`BaseVolume`] times master times the sound's [`VolumeChannel`].
+///
+/// With the `screen` feature (on by default) it opens a settings screen on
+/// [`OpenSettings`]; see `screen` and [`Self::no_screen`].
 pub struct SettingsPlugin<A> {
     game_id: String,
     file: Option<PathBuf>,
@@ -233,8 +251,9 @@ pub struct SettingsPlugin<A> {
     /// The game's preset labels; the crate puts `Auto` first.
     presets: Vec<String>,
     defaults: Defaults,
-    #[allow(dead_code)] // Task 10's screen is the first reader.
-    screen: bool,
+    /// The built-in screen's style, or `None` for no screen.
+    #[cfg(feature = "screen")]
+    screen: Option<ScreenStyle>,
 }
 
 impl<A> SettingsPlugin<A> {
@@ -247,7 +266,8 @@ impl<A> SettingsPlugin<A> {
             channels: Vec::new(),
             presets: Vec::new(),
             defaults: Defaults::default(),
-            screen: true,
+            #[cfg(feature = "screen")]
+            screen: Some(ScreenStyle::default()),
         }
     }
 
@@ -318,9 +338,25 @@ impl<A> SettingsPlugin<A> {
         self
     }
 
+    /// The built-in settings screen, in this style. It is on by default, in
+    /// [`ScreenStyle::default`].
+    #[cfg(feature = "screen")]
+    pub fn screen(mut self, style: ScreenStyle) -> Self {
+        self.screen = Some(style);
+        self
+    }
+
     /// No built-in settings screen: the game draws its own, or none.
+    #[cfg(feature = "screen")]
     pub fn no_screen(mut self) -> Self {
-        self.screen = false;
+        self.screen = None;
+        self
+    }
+
+    /// No built-in settings screen; without the `screen` feature there is none
+    /// anyway.
+    #[cfg(not(feature = "screen"))]
+    pub fn no_screen(self) -> Self {
         self
     }
 }
@@ -494,6 +530,8 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             .add_message::<Rebind<A>>()
             .add_message::<ResetBindings<A>>()
             .add_message::<Rebound<A>>()
+            .add_message::<OpenSettings>()
+            .add_message::<SettingsClosed>()
             .init_resource::<Actions<A>>()
             .configure_sets(
                 PreUpdate,
@@ -542,6 +580,10 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
                 PreUpdate,
                 read_actions::<A>.in_set(SettingsSystems::Actions),
             );
+        #[cfg(feature = "screen")]
+        if let Some(style) = &self.screen {
+            screen::add::<A>(app, style.clone());
+        }
     }
 }
 
@@ -676,7 +718,8 @@ pub(crate) fn write_settings<A: Copy + Eq + Send + Sync + 'static>(
 mod tests {
     use std::fs;
 
-    use bevy::input::InputPlugin;
+    use bevy::input::keyboard::{Key, KeyboardInput};
+    use bevy::input::{ButtonState, InputPlugin};
 
     use super::*;
 
@@ -760,6 +803,18 @@ mod tests {
             .add_plugins(plugin);
         app.update();
         app
+    }
+
+    /// Puts a key press or release in for the next frame.
+    pub(super) fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key: Key::Dead(None),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
     }
 
     /// Sends `message` and runs one frame.

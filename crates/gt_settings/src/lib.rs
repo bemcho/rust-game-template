@@ -5,7 +5,7 @@ mod bindings;
 mod countdown;
 mod file;
 mod folder;
-#[cfg_attr(not(test), allow(dead_code))] // Task 10's screen is the first user.
+#[cfg(any(test, feature = "screen"))]
 mod menu;
 mod plugin;
 mod resolution;
@@ -15,10 +15,12 @@ pub use countdown::CONFIRM_SECONDS;
 pub use folder::data_folder;
 pub use plugin::{
     Actions, BaseVolume, Binding, Bindings, BoundAction, Capture, CaptureStart, KeepDisplay,
-    ManualVolume, PendingDisplay, PresetChanged, Rebind, Rebound, ResetBindings, RevertDisplay,
-    SetDisplay, SetGameValue, SetPreset, SetVolume, Settings, SettingsChanged, SettingsOpen,
-    SettingsPlugin, SettingsSystems, VolumeChannel, capture_binding, display_choices, display_name,
-    settings_closed, startup_window,
+    ManualVolume, OpenSettings, PendingDisplay, PresetChanged, Rebind, Rebound, ResetBindings,
+    RevertDisplay, SetDisplay, SetGameValue, SetPreset, SetVolume, Settings, SettingsChanged,
+    SettingsClosed, SettingsOpen, SettingsPlugin, SettingsSystems, VolumeChannel, capture_binding,
+    display_choices, display_name, settings_closed, startup_window,
 };
+#[cfg(feature = "screen")]
+pub use plugin::{ScreenStyle, ScreenTexts};
 pub use resolution::{WINDOWED_SIZES, resolution_choices, windowed_size_choices};
 pub use values::{Defaults, DisplayMode, DisplaySettings, PixelSize};

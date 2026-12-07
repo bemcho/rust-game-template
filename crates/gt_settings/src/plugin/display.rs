@@ -117,6 +117,18 @@ pub(crate) fn window_from_file(path: &Path, mut base: Window) -> Window {
     base
 }
 
+/// The window's monitor. It is not known right after the window is created:
+/// then the primary one, or any where none is marked so (as on Wayland).
+pub(super) fn window_monitor<'a>(
+    on_monitor: Option<&OnMonitor>,
+    monitors: &'a Query<(&'static Monitor, Has<PrimaryMonitor>)>,
+) -> Option<&'a Monitor> {
+    on_monitor
+        .and_then(|on_monitor| monitors.get(on_monitor.0).ok())
+        .or_else(|| monitors.iter().max_by_key(|&(_, primary)| primary))
+        .map(|(monitor, _)| monitor)
+}
+
 /// The sizes to offer on this monitor: for fullscreen, with `current` among
 /// them, and for a window.
 pub fn display_choices(monitor: &Monitor, current: PixelSize) -> (Vec<PixelSize>, Vec<PixelSize>) {
@@ -233,7 +245,7 @@ pub(super) fn apply_to_window(
     mut settings: ResMut<Settings>,
     mut held_size: ResMut<HeldSize>,
     mut windows: Query<(&mut Window, Option<&OnMonitor>), With<PrimaryWindow>>,
-    monitors: Query<(&Monitor, Has<PrimaryMonitor>)>,
+    monitors: Query<(&'static Monitor, Has<PrimaryMonitor>)>,
 ) {
     if !outdated.0 {
         return;
@@ -241,12 +253,7 @@ pub(super) fn apply_to_window(
     let Ok((mut window, on_monitor)) = windows.single_mut() else {
         return;
     };
-    // The window's monitor. It is not known right after the window is created:
-    // then the primary one, or any where none is marked so (as on Wayland).
-    let monitor = on_monitor
-        .and_then(|on_monitor| monitors.get(on_monitor.0).ok())
-        .or_else(|| monitors.iter().max_by_key(|&(_, primary)| primary))
-        .map(|(monitor, _)| monitor);
+    let monitor = window_monitor(on_monitor, &monitors);
     if monitor.is_none() && settings.values.display.mode == DisplayMode::Fullscreen {
         return;
     }

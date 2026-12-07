@@ -97,27 +97,15 @@ pub(super) fn read_actions<A: Copy + Eq + Hash + Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use bevy::input::ButtonState;
-    use bevy::input::keyboard::{Key, KeyboardInput};
     use bevy::input::mouse::MouseButtonInput;
 
-    use super::super::tests::{Scratch, TestAction, app, plugin_for_test, seen, send};
+    use super::super::tests::{Scratch, TestAction, app, key, plugin_for_test, seen, send};
     use super::super::{Rebind, Rebound, ResetBindings, SettingsPlugin};
     use super::*;
 
     use TestAction::*;
 
     const SPACE: Binding = Binding::Key(KeyCode::Space);
-
-    fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
-        app.world_mut().write_message(KeyboardInput {
-            key_code,
-            logical_key: Key::Dead(None),
-            state,
-            text: None,
-            repeat: false,
-            window: Entity::PLACEHOLDER,
-        });
-    }
 
     fn click(app: &mut App, button: MouseButton, state: ButtonState) {
         app.world_mut().write_message(MouseButtonInput {
