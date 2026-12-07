@@ -2,6 +2,7 @@
 //! messages, and the settings file, read in `build` and written on change.
 
 mod actions;
+mod audio;
 mod display;
 mod keys;
 
@@ -20,6 +21,8 @@ use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_k
 
 use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};
+use audio::apply_volumes;
+pub use audio::{BaseVolume, VolumeChannel};
 pub use display::{
     KeepDisplay, PendingDisplay, RevertDisplay, SetDisplay, display_choices, startup_window,
 };
@@ -490,6 +493,10 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
                 ),
             )
             .add_systems(Startup, announce_preset)
+            // Bevy creates the sinks in `PostUpdate`, in a set it keeps private.
+            // `Last` is after them, so a new sound gets its volume in its first
+            // frame.
+            .add_systems(Last, apply_volumes)
             .add_systems(
                 PreUpdate,
                 (

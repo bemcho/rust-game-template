@@ -3023,6 +3023,7 @@ name = "gt_settings"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "rodio",
 ]
 
 [[package]]

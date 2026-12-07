@@ -10,3 +10,7 @@ screen = ["bevy/bevy_ui", "bevy/bevy_text"]
 
 [dependencies]
 bevy = { workspace = true, features = ["bevy_audio", "bevy_log", "bevy_window", "keyboard", "mouse"] }
+
+[dev-dependencies]
+# Builds sinks without an audio device; keep on Bevy's rodio version.
+rodio = { version = "0.22", default-features = false }
