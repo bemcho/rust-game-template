@@ -1011,6 +1011,7 @@ dependencies = [
  "bevy_render",
  "bevy_shader",
  "bevy_shape",
+ "bevy_sprite_render",
  "bevy_transform",
  "bevy_utils",
  "bytemuck",
@@ -1172,6 +1173,7 @@ dependencies = [
  "bevy_time",
  "bevy_transform",
  "bevy_ui",
+ "bevy_ui_render",
  "bevy_utils",
  "bevy_window",
  "bevy_winit",
@@ -2447,6 +2449,7 @@ dependencies = [
  "gt_gpu",
  "gt_playtest",
  "gt_save",
+ "gt_settings",
  "serde",
 ]
 

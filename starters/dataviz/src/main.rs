@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{WgpuFeatures, WgpuSettings};
-use dataviz::DatavizPlugin;
+use dataviz::{DatavizPlugin, GAME_ID};
 
 fn main() {
     let render = RenderPlugin {
@@ -15,11 +15,14 @@ fn main() {
         .into(),
         ..default()
     };
+    // Opens as the stored settings have it, so it does not change under the
+    // player's eyes a moment later.
+    let base = Window {
+        title: "Dataviz".into(),
+        ..default()
+    };
     let window = WindowPlugin {
-        primary_window: Some(Window {
-            title: "Dataviz".into(),
-            ..default()
-        }),
+        primary_window: Some(gt_settings::startup_window(GAME_ID, base)),
         ..default()
     };
     App::new()
