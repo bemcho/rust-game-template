@@ -16,10 +16,10 @@ use crate::Orbit;
 const ROTATE_SENSITIVITY: f32 = 0.004;
 /// Pan per unit of mouse motion, as a fraction of the orbit distance.
 const PAN_SENSITIVITY: f32 = 0.001;
-/// Radians per second the A and D keys turn the view.
+/// Radians per second A and D turn the view, with `turn_keys` on.
 const KEY_TURN_RATE: f32 = 1.5;
 
-/// The rig's system, in `PostUpdate`. A game holds the rig, for UI, menus or
+/// The rig's systems, in `PostUpdate`. A game holds the rig, for UI, menus or
 /// pause, with a run condition:
 /// `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`.
 /// While held, input is ignored and the camera transform is left alone.
@@ -30,10 +30,15 @@ pub struct OrbitCameraSystems;
 #[derive(Component, Default)]
 pub struct OrbitCamera(pub Orbit);
 
-/// Drives every [`OrbitCamera`]: left-drag or A and D rotate, middle or
-/// Shift+left drag pans, and the wheel zooms. Needs Bevy's input resources, and spawns nothing.
-/// [`OrbitCameraSystems`] turns it off while the game wants the mouse.
-pub struct OrbitCameraPlugin;
+/// Drives every [`OrbitCamera`]: left-drag rotates, middle or Shift+left drag
+/// pans, and the wheel zooms. Needs Bevy's input resources, and spawns
+/// nothing. [`OrbitCameraSystems`] turns it off while the game wants the mouse.
+#[derive(Default)]
+pub struct OrbitCameraPlugin {
+    /// A and D turn the view too. Off by default, so a game can move with
+    /// WASD and still orbit with the mouse.
+    pub turn_keys: bool,
+}
 
 impl Plugin for OrbitCameraPlugin {
     fn build(&self, app: &mut App) {
@@ -44,11 +49,34 @@ impl Plugin for OrbitCameraPlugin {
                 .in_set(OrbitCameraSystems)
                 .before(TransformSystems::Propagate),
         );
+        if self.turn_keys {
+            app.add_systems(
+                PostUpdate,
+                turn_with_keys
+                    .in_set(OrbitCameraSystems)
+                    .before(drive_orbit_cameras),
+            );
+        }
+    }
+}
+
+/// A and D turn every orbit. D swings the eye right, as dragging left does.
+fn turn_with_keys(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut cameras: Query<&mut OrbitCamera>,
+) {
+    let turning = keys.pressed(KeyCode::KeyD) as i8 - keys.pressed(KeyCode::KeyA) as i8;
+    let turn = f32::from(turning) * KEY_TURN_RATE * time.delta_secs();
+    // Only borrow mutably on input, as below.
+    if turn != 0.0 {
+        for mut camera in &mut cameras {
+            camera.0.rotate(turn, 0.0);
+        }
     }
 }
 
 fn drive_orbit_cameras(
-    time: Res<Time>,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -62,10 +90,7 @@ fn drive_orbit_cameras(
     let lines = scroll.to_lines(&pixels_per_line).delta.y;
     // Screen y points down.
     let drag = motion.delta;
-    // D swings the eye right, as dragging left does.
-    let turning = keys.pressed(KeyCode::KeyD) as i8 - keys.pressed(KeyCode::KeyA) as i8;
-    let key_turn = f32::from(turning) * KEY_TURN_RATE * time.delta_secs();
-    let moved = key_turn != 0.0 || lines != 0.0 || ((left || panning) && drag != Vec2::ZERO);
+    let moved = lines != 0.0 || ((left || panning) && drag != Vec2::ZERO);
 
     for (mut camera, mut transform) in &mut cameras {
         // Only borrow mutably on input, so change detection stays meaningful.
@@ -77,7 +102,6 @@ fn drive_orbit_cameras(
             } else if left {
                 orbit.rotate(-drag.x * ROTATE_SENSITIVITY, drag.y * ROTATE_SENSITIVITY);
             }
-            orbit.rotate(key_turn, 0.0);
             orbit.zoom(lines);
         }
         let orbit = &camera.0;
@@ -98,8 +122,12 @@ mod tests {
     use super::*;
 
     fn app() -> (App, Entity) {
+        app_with(OrbitCameraPlugin::default())
+    }
+
+    fn app_with(plugin: OrbitCameraPlugin) -> (App, Entity) {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, OrbitCameraPlugin))
+        app.add_plugins((MinimalPlugins, plugin))
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<AccumulatedMouseMotion>()
@@ -179,7 +207,7 @@ mod tests {
     #[test]
     fn a_and_d_turn_at_a_steady_rate() {
         for (key, sign) in [(KeyCode::KeyA, -1.0), (KeyCode::KeyD, 1.0)] {
-            let (mut app, camera) = app();
+            let (mut app, camera) = app_with(OrbitCameraPlugin { turn_keys: true });
             app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                 100,
             )));
@@ -195,6 +223,24 @@ mod tests {
             let expected = Orbit::default().yaw + sign * KEY_TURN_RATE * seconds;
             assert!((turned.yaw - expected).abs() < 1e-4, "{key:?}: {turned:?}");
             assert_eq!(turned.pitch, Orbit::default().pitch);
+        }
+    }
+
+    #[test]
+    fn a_and_d_are_left_to_the_game_by_default() {
+        for key in [KeyCode::KeyA, KeyCode::KeyD] {
+            let (mut app, camera) = app();
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )));
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(key);
+            for _ in 0..3 {
+                frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+            }
+            assert!(app.world().resource::<Time>().elapsed_secs() > 0.0);
+            assert_eq!(orbit(&app, camera), Orbit::default(), "{key:?}");
         }
     }
 
@@ -226,12 +272,20 @@ mod tests {
 
     #[test]
     fn a_gated_off_set_holds_the_input() {
-        let (mut app, camera) = app();
+        let (mut app, camera) = app_with(OrbitCameraPlugin { turn_keys: true });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyA);
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(|| false));
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
-        frame(&mut app, Vec2::new(10.0, 10.0), MouseScrollUnit::Line, 1.0);
+        for _ in 0..2 {
+            frame(&mut app, Vec2::new(10.0, 10.0), MouseScrollUnit::Line, 1.0);
+        }
         assert_eq!(orbit(&app, camera), Orbit::default());
     }
 

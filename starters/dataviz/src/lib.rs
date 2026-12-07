@@ -24,7 +24,8 @@ const SAMPLE: &str = include_str!("../data/sample.csv");
 /// F5 saves the view here and F9 loads it.
 const QUICK_SLOT: Slot = Slot::Player(1);
 const COLOR_BUCKETS: usize = 8;
-const POINT_RADIUS: f32 = 0.3;
+/// A point's sphere radius, as a share of the data's widest extent.
+const POINT_RADIUS_SHARE: f32 = 0.02;
 
 #[derive(States, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum AppState {
@@ -118,7 +119,7 @@ impl Plugin for DatavizPlugin {
                 ),
                 GpuCheckPlugin::from_args(args.clone()),
                 GpuGovernorPlugin::from_args(args.clone(), viewing),
-                OrbitCameraPlugin,
+                OrbitCameraPlugin { turn_keys: true },
                 save,
             ))
             // Nothing to load yet: a game would wait for its assets here.
@@ -155,9 +156,10 @@ fn spawn_scene(
     let high = positions.reduce(Vec3::max).unwrap_or(Vec3::ZERO);
     let center = (low + high) / 2.0;
     let size = (high - low).max_element().max(1.0);
+    let radius = size * POINT_RADIUS_SHARE;
 
     // At y = 0, or under the lowest point.
-    let ground_y = 0.0_f32.min(low.y - POINT_RADIUS);
+    let ground_y = 0.0_f32.min(low.y - radius);
     let ground = Plane3d::default()
         .mesh()
         .size(high.x - low.x + size, high.z - low.z + size);
@@ -189,7 +191,7 @@ fn spawn_scene(
     };
     commands.spawn((Camera3d::default(), OrbitCamera(orbit)));
 
-    let sphere = meshes.add(Sphere::new(POINT_RADIUS));
+    let sphere = meshes.add(Sphere::new(radius));
     // Blue for the lowest values through to red for the highest.
     let palette: Vec<_> = (0..COLOR_BUCKETS)
         .map(|at| {
@@ -255,6 +257,7 @@ fn fill_trace_columns(
 
 #[cfg(test)]
 mod tests {
+    use bevy::camera::primitives::MeshAabb;
     use gt_save::SaveCodec;
 
     use super::*;
@@ -265,6 +268,91 @@ mod tests {
         pitch: 0.75,
         distance: 12.5,
     };
+
+    fn plugin(args: &[&str]) -> DatavizPlugin {
+        DatavizPlugin::from_args(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn data_flag_names_the_file() {
+        let file = |args: &[&str]| plugin(args).data_file;
+        assert_eq!(
+            file(&["dataviz", "--data", "a.csv", "--new"]),
+            Some(PathBuf::from("a.csv"))
+        );
+        assert_eq!(file(&["dataviz", "--new"]), None);
+        assert_eq!(file(&["dataviz", "--data"]), None);
+        assert_eq!(file(&["dataviz", "--data", "--new"]), None);
+    }
+
+    #[test]
+    fn an_unreadable_or_invalid_data_file_shows_the_sample() {
+        let sample = parse_points(SAMPLE).expect("the bundled sample parses");
+        let points = |path: &str| plugin(&["dataviz", "--data", path]).points();
+        assert_eq!(points("no/such/file.csv"), sample);
+        // Readable, but not CSV.
+        let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        assert_eq!(points(manifest), sample);
+
+        // A good file is shown, so the above are fallbacks.
+        let path = std::env::temp_dir().join(format!("dataviz-{}.csv", std::process::id()));
+        std::fs::write(&path, "x,y,z,value\n1,2,3,4\n").expect("written");
+        let shown = points(path.to_str().expect("a UTF-8 temp path"));
+        std::fs::remove_file(&path).expect("removed");
+        assert_eq!(
+            shown,
+            [Point {
+                position: [1.0, 2.0, 3.0],
+                value: 4.0
+            }]
+        );
+    }
+
+    #[test]
+    fn spheres_and_ground_scale_with_the_data() {
+        for scale in [1.0, 100.0] {
+            let low = Vec3::new(0.0, -1.0, 0.0) * scale;
+            let high = Vec3::new(10.0, 1.0, 5.0) * scale;
+            let mut app = App::new();
+            app.insert_resource(Points(
+                [low, high]
+                    .map(|at| Point {
+                        position: at.to_array(),
+                        value: at.y,
+                    })
+                    .to_vec(),
+            ))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Update, spawn_scene);
+            app.update();
+
+            // Half extents and height of every mesh; only the ground is flat.
+            let world = app.world_mut();
+            let mut query = world.query::<(&Mesh3d, &Transform)>();
+            let shapes: Vec<_> = query
+                .iter(world)
+                .map(|(mesh, transform)| {
+                    let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+                    let half = mesh.get_aabb().unwrap().half_extents;
+                    (half, transform.translation.y)
+                })
+                .collect();
+            let radius = 10.0 * scale * 0.02;
+            let (ground, spheres): (Vec<_>, Vec<_>) =
+                shapes.iter().partition(|(half, _)| half.y == 0.0);
+            assert_eq!(spheres.len(), 2);
+            for (half, _) in spheres {
+                assert!(
+                    (half.x - radius).abs() < radius * 0.01,
+                    "scale {scale}: radius {} not {radius}",
+                    half.x
+                );
+            }
+            // Under the lowest sphere.
+            assert!((ground[0].1 - (low.y - radius)).abs() < 1e-3 * scale);
+        }
+    }
 
     #[test]
     fn view_save_round_trips_through_ron() {
