@@ -19,7 +19,7 @@ use gt_settings::{
     Actions, Binding, Defaults, DisplayMode, DisplaySettings, OpenSettings, PixelSize,
     PresetChanged, SettingsPlugin, settings_closed,
 };
-use gt_terrain::{TerrainFocus, TerrainHeights, TerrainPlugin, TerrainStats};
+use gt_terrain::{TerrainFocus, TerrainHeights, TerrainPlugin, TerrainStats, TerrainSystems};
 
 /// Names the data folder: `<data>/<GAME_ID>/`, with `settings.txt`.
 pub const GAME_ID: &str = "rust-game-template-rts";
@@ -39,10 +39,13 @@ const FAR_PLANE: f32 = 20_000.0;
 /// How far a ray from the camera looks for the ground.
 const RAY_REACH: f32 = 20_000.0;
 
+/// What the app is doing: it loads the land, then plays it.
 #[derive(States, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum AppState {
+    /// The land's heights are still being built; nothing moves yet.
     #[default]
     Loading,
+    /// The land is ready: the camera flies over it and the keys act.
     Playing,
 }
 
@@ -53,6 +56,7 @@ pub enum Action {
     Jump,
     /// Toggles between the whole map and the view before.
     WholeMap,
+    /// Opens the settings screen over the view.
     Settings,
 }
 
@@ -77,6 +81,8 @@ pub struct RtsPlugin {
 }
 
 impl RtsPlugin {
+    /// Builds the plugin from the command line, which it hands on to the
+    /// template crates so each reads only its own flags.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
         Self {
             args: args.into_iter().collect(),
@@ -110,20 +116,12 @@ impl Plugin for RtsPlugin {
                 TerrainPlugin::new(land::height),
             ))
             .add_systems(OnEnter(playing), spawn_scene)
-            .add_systems(
-                Update,
-                (
-                    follow_focus,
-                    (jump, whole_map, open_settings).run_if(settings_closed()),
-                    place_ring,
-                )
-                    .chain()
-                    .run_if(in_state(playing)),
-            )
             // In any state: the stored preset is announced once, at startup.
             .add_systems(Update, apply_preset.before(GovernorSystems))
-            // After the governor has read this frame's GPU time in `Update`.
-            .add_systems(PostUpdate, fill_trace_columns);
+            // After the governor has read this frame's GPU time in `Update`,
+            // and after the terrain has counted this frame's tiles.
+            .add_systems(PostUpdate, fill_trace_columns.after(TerrainSystems));
+        add_view_systems(app);
         add_loading(app);
         // The settings screen takes the mouse and keys, so the camera takes none.
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
@@ -154,6 +152,22 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             },
             ..default()
         })
+}
+
+/// The view's systems while the land is played, in the order they run: the
+/// actions move the focus and the distance first, so the follow moves the
+/// camera, the marker and the tiles with them in the same frame.
+fn add_view_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            (jump, whole_map, open_settings).run_if(settings_closed()),
+            follow_focus,
+            place_ring,
+        )
+            .chain()
+            .run_if(in_state(AppState::Playing)),
+    );
 }
 
 /// Waits in `Loading` until the terrain's heights exist.
@@ -525,6 +539,31 @@ mod tests {
         app
     }
 
+    /// The starter's keys and the view's systems, wired as the plugin wires
+    /// them, on a scratch settings file, with the camera at the start of a game
+    /// and the marker; returns the marker's entity.
+    fn view_app(scratch: &Scratch) -> (App, Entity) {
+        let file = scratch.0.join("settings.txt");
+        let args = ["rts", "--settings", file.to_str().expect("UTF-8")];
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin))
+            .add_plugins(settings_plugin(args.map(String::from).to_vec()))
+            .insert_resource(plane_heights())
+            .insert_state(AppState::Playing);
+        add_view_systems(&mut app);
+        app.world_mut().spawn(orbit_at([0.0; 3]));
+        let marker = app
+            .world_mut()
+            .spawn((
+                FocusMarker,
+                Transform::default(),
+                TerrainFocus { radius: 0.0 },
+            ))
+            .id();
+        app.update();
+        (app, marker)
+    }
+
     fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
         app.world_mut().write_message(KeyboardInput {
             key_code,
@@ -562,6 +601,35 @@ mod tests {
         ] {
             assert_eq!(bindings.binding(action), Binding::Key(key_code));
         }
+    }
+
+    #[test]
+    fn the_actions_reach_the_marker_in_their_own_frame() {
+        let scratch = Scratch::new("order");
+        let (mut app, marker) = view_app(&scratch);
+        let at = |app: &App| app.world().get::<Transform>(marker).unwrap().translation;
+        let radius = |app: &App| app.world().get::<TerrainFocus>(marker).unwrap().radius;
+
+        // Pressed, not let go: the frame the action happens in.
+        key(&mut app, KeyCode::KeyJ, ButtonState::Pressed);
+        app.update();
+        // The jump goes back 1500 m, off this map, so the focus clamps to its
+        // edge and the marker is there already.
+        assert!(
+            at(&app).abs_diff_eq(Vec3::new(-256.0, plane([-256.0, 0.0]), 0.0), 1e-4),
+            "{}",
+            at(&app)
+        );
+        key(&mut app, KeyCode::KeyJ, ButtonState::Released);
+        app.update();
+
+        key(&mut app, KeyCode::KeyM, ButtonState::Pressed);
+        app.update();
+        // The whole map's eye is above the fine tiles' ceiling: none, in the
+        // frame the view went there.
+        assert_eq!(radius(&app), 0.0);
+        key(&mut app, KeyCode::KeyM, ButtonState::Released);
+        app.update();
     }
 
     #[test]
