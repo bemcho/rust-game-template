@@ -240,22 +240,28 @@ The doc comments there are the reference; this is the map.
 
 - **Moves the units**, after the set (`Update` is). `Separation` is this frame's
   push in metres. Cut the step into pieces of at most half the radius, so that a
-  fast unit cannot cross a thin wall:
+  fast unit cannot cross a thin wall (the 1 cm floor keeps a radius of 0, which
+  the crate skips, from looping almost for ever):
 
   ```rust
   let step = dir * speed * dt + separation.0;
-  let pieces = (step.length() / (unit.radius / 2.0)).ceil().max(1.0);
+  let pieces = (step.length() / (unit.radius / 2.0).max(0.01)).ceil().max(1.0);
   for _ in 0..pieces as u32 {
-      let next = position + step / pieces;
-      if walk_grid_blocks(next) {
-          break; // or slide along it
+      let mut next = position + step / pieces;
+      if walk_grid_blocks(next) && !walk_grid_blocks(position) {
+          next = position; // or slide along it
       }
       position = solids.push_out(next, unit.radius);
   }
   ```
 
+  Refuse only a piece that *enters* a blocked cell, and always push out. A unit
+  can already be in one (a building placed on it, or the blocked cells along a
+  wall) and must still be able to leave.
+
 - **Fills its walk grid.** A cell is blocked when a footprint's
-  `distance(cell_center) < cell_size * SQRT_2 / 2`. The first fill is the
+  `distance(cell_center.to_array()) < cell_size * SQRT_2 / 2` (`Footprint` takes
+  `[f32; 2]`, not `Vec2`). The first fill is the
   game's, while loading: walk the map in tiles, one `in_rect` list per tile.
   Ask for the tile grown by a cell, as a solid just outside it can still block
   an edge cell.
