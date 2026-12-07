@@ -46,7 +46,9 @@ impl Layout {
         ];
         for (name, value) in lengths {
             if !(value.is_finite() && value > 0.0) {
-                return Err(format!("{name} must be a positive number, not {value}"));
+                return Err(format!(
+                    "Layout.{name} must be a positive number, not {value}"
+                ));
             }
         }
         whole_multiple(("tile", self.tile), ("coarse_cell", self.coarse_cell))?;
@@ -54,12 +56,11 @@ impl Layout {
         whole_multiple(("size", self.size), ("tile", self.tile))?;
 
         // In f64, so that an absurd ratio is reported rather than overflowing.
-        let cells =
-            f64::from((self.tile / self.coarse_cell).round()) * f64::from(self.coarse_ratio());
+        let cells = f64::from(self.tile_ratio()) * f64::from(self.coarse_ratio());
         let vertices = (cells + 1.0).powi(2);
         if vertices > MAX_TILE_VERTICES {
             return Err(format!(
-                "tile {} over cell {} gives {vertices} vertices in a fine tile, more than {MAX_TILE_VERTICES}",
+                "Layout.tile {} over Layout.cell {} gives {vertices} vertices in a fine tile, more than {MAX_TILE_VERTICES}",
                 self.tile, self.cell
             ));
         }
@@ -78,7 +79,7 @@ impl Layout {
 
     /// Fine cells along a side of a tile.
     pub fn cells_per_tile(&self) -> usize {
-        (self.tile / self.coarse_cell).round() as usize * self.coarse_step()
+        self.tile_ratio() as usize * self.coarse_step()
     }
 
     /// Fine cells along a side of a coarse cell.
@@ -97,6 +98,11 @@ impl Layout {
         [0, 1].map(|axis| min[axis] + tile[axis] as f32 * self.tile)
     }
 
+    /// Coarse cells along a side of a tile.
+    fn tile_ratio(&self) -> f32 {
+        (self.tile / self.coarse_cell).round()
+    }
+
     fn coarse_ratio(&self) -> f32 {
         (self.coarse_cell / self.cell).round()
     }
@@ -109,7 +115,7 @@ fn whole_multiple(whole: (&str, f32), part: (&str, f32)) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{} {} is not a multiple of {} {}",
+        "Layout.{} {} is not a multiple of Layout.{} {}",
         whole.0, whole.1, part.0, part.1
     ))
 }
@@ -141,7 +147,7 @@ mod tests {
             assert!(l.validate().unwrap_err().contains(needle), "{needle}")
         };
         let d = Layout::default();
-        bad(Layout { size: 0.0, ..d }, "size");
+        bad(Layout { size: 0.0, ..d }, "Layout.size");
         bad(
             Layout {
                 cell: f32::NAN,
@@ -150,17 +156,11 @@ mod tests {
             "cell",
         );
         bad(Layout { tile: -128.0, ..d }, "tile");
-        bad(Layout { tile: 100.0, ..d }, "coarse_cell"); // 100 is not a multiple of 8
-        bad(
-            Layout {
-                coarse_cell: 6.0,
-                cell: 4.0,
-                ..d
-            },
-            "cell",
-        );
+        bad(Layout { tile: 100.0, ..d }, "Layout.tile"); // 100 is not a multiple of 8
+        bad(Layout { cell: 3.0, ..d }, "multiple of Layout.cell"); // only 8 / 3 is bad
         bad(Layout { size: 4000.0, ..d }, "size"); // not a multiple of 128
         bad(Layout { tile: 512.0, ..d }, "65536"); // 257 x 257 vertices in a fine tile
+        bad(Layout { tile: 512.0, ..d }, "Layout.tile");
     }
 
     #[test]
