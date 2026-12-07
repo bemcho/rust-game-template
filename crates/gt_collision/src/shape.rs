@@ -1,6 +1,6 @@
 //! Solid shapes posed flat on the ground plane (x, z).
 
-/// The outline of a solid in its own frame, centred on it, in metres. Sizes must not be negative.
+/// The outline of a solid in its own frame, centred on it, in metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
     Circle {
@@ -28,6 +28,7 @@ pub struct Footprint {
 impl Footprint {
     /// Positive `yaw` (radians) turns counter-clockwise seen from +Y, as
     /// `Quat::from_rotation_y` does: the local +x axis goes to `(cos yaw, -sin yaw)` on (x, z).
+    /// The shape's sizes must be finite and not negative, or `push_out` may panic.
     pub fn new(shape: Shape, center: [f32; 2], yaw: f32) -> Self {
         let (sin, cos) = yaw.sin_cos();
         Self {
@@ -142,7 +143,7 @@ fn push_from_rect([x, z]: [f32; 2], [hx, hz]: [f32; 2], radius: f32) -> [f32; 2]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6};
 
     fn assert_close(actual: f32, expected: f32) {
         assert!(
@@ -222,6 +223,20 @@ mod tests {
         let s = 2f32.sqrt();
         assert_close2(r.bounds().0, [-s, -s]);
         assert_close2(r.bounds().1, [s, s]);
+    }
+
+    /// At 30 degrees neither the cosine nor the sine hides a term, and the unequal sides
+    /// tell x from z.
+    #[test]
+    fn rect_at_thirty_degrees_push_out_and_bounds() {
+        let r = Footprint::new(Shape::Rect { half: [2.0, 1.0] }, [10.0, 20.0], FRAC_PI_6);
+        // Local (0.5, 0.8) leaves through local +z, to local (0.5, 1.5).
+        assert_close2(
+            r.push_out([10.833013, 20.44282], 0.5),
+            [11.183013, 21.049038],
+        );
+        assert_close2(r.bounds().0, [7.767949, 18.133975]);
+        assert_close2(r.bounds().1, [12.232051, 21.866025]);
     }
 
     #[test]
