@@ -22,6 +22,10 @@ use crate::values::PixelSize;
 
 /// Over the game's own UI.
 const SCREEN_Z: i32 = 1000;
+/// The selected row's band: `ScreenStyle::selected`, faint.
+const BAND_ALPHA: f32 = 0.06;
+/// The shown tab's underline, in logical pixels.
+const TAB_UNDERLINE: f32 = 3.0;
 
 /// Every text the built-in screen shows. The defaults are neutral English.
 #[derive(Clone, Debug)]
@@ -135,7 +139,8 @@ pub struct ScreenStyle {
     pub row_gap: f32,
     pub panel: Color,
     pub text: Color,
-    /// The selected row and tab.
+    /// The selected row and tab: their text, the row's faint band and the
+    /// tab's underline.
     pub selected: Color,
     /// Group headers, the other tabs and the click targets beside a value.
     pub dim: Color,
@@ -149,7 +154,7 @@ impl Default for ScreenStyle {
             font_size: 20.0,
             panel_width: 560.0,
             row_gap: 6.0,
-            panel: Color::srgba(0.08, 0.08, 0.1, 0.94),
+            panel: Color::srgba(0.08, 0.08, 0.1, 0.99),
             text: Color::srgb(0.88, 0.88, 0.88),
             selected: Color::srgb(1.0, 0.8, 0.35),
             dim: Color::srgb(0.55, 0.55, 0.6),
@@ -536,12 +541,21 @@ fn spawn_tabs(body: &mut ChildSpawnerCommands, shown: Tab, style: &ScreenStyle) 
     };
     body.spawn(line).with_children(|line| {
         for tab in Tab::ALL {
-            let color = if tab == shown {
-                style.selected
+            let (color, underline) = if tab == shown {
+                (style.selected, style.selected)
             } else {
-                style.dim
+                (style.dim, Color::NONE)
             };
-            line.spawn(Target::Tab(tab))
+            // Every tab has the border's room, so switching moves nothing.
+            let button = Node {
+                border: UiRect::bottom(px(TAB_UNDERLINE)),
+                ..default()
+            };
+            let border = BorderColor {
+                bottom: underline,
+                ..BorderColor::DEFAULT
+            };
+            line.spawn((Target::Tab(tab), button, border))
                 .with_child(label(style.texts.tab(tab), color, style));
         }
     });
@@ -560,7 +574,11 @@ fn spawn_row(
         body.spawn(label(row.label, style.dim, style));
         return;
     }
-    let color = if selected { style.selected } else { style.text };
+    let (color, band) = if selected {
+        (style.selected, style.selected.with_alpha(BAND_ALPHA))
+    } else {
+        (style.text, Color::NONE)
+    };
     let line = Node {
         justify_content: JustifyContent::SpaceBetween,
         ..default()
@@ -580,7 +598,7 @@ fn spawn_row(
             style,
         )
     };
-    body.spawn((Target::Row(index), line))
+    body.spawn((Target::Row(index), line, BackgroundColor(band)))
         .with_children(|line| {
             line.spawn(label(row.label, color, style));
             match row.kind {
@@ -928,6 +946,74 @@ mod tests {
         assert!(shows(&mut app, "Swapped with jump"));
         click(&mut app, Target::Reset(0));
         assert!(shows(&mut app, "Space") && shows(&mut app, "C"));
+    }
+
+    /// The rows with a band behind them, each in the band's colour.
+    fn banded(app: &mut App) -> Vec<usize> {
+        let band = ScreenStyle::default().selected.with_alpha(BAND_ALPHA);
+        let world = app.world_mut();
+        let mut buttons = world.query::<(&Target, &BackgroundColor)>();
+        buttons
+            .iter(world)
+            .filter_map(|(target, background)| match target {
+                Target::Row(row) if background.0 != Color::NONE => {
+                    assert_eq!(background.0, band);
+                    Some(*row)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The tabs with an underline, each in the selected colour.
+    fn underlined(app: &mut App) -> Vec<Tab> {
+        let selected = ScreenStyle::default().selected;
+        let world = app.world_mut();
+        let mut buttons = world.query::<(&Target, &Node, &BorderColor)>();
+        buttons
+            .iter(world)
+            .filter_map(|(target, node, border)| match target {
+                Target::Tab(tab) => {
+                    // Every tab keeps the room, so switching moves nothing.
+                    assert_eq!(node.border, UiRect::bottom(px(TAB_UNDERLINE)));
+                    (border.bottom != Color::NONE).then(|| {
+                        assert_eq!(border.bottom, selected);
+                        *tab
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_selection_is_marked_by_more_than_its_colour() {
+        let scratch = Scratch::new("the_selection_is_marked_by_more_than_its_colour");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        assert_eq!(banded(&mut app), [0]);
+        assert_eq!(underlined(&mut app), [Tab::Display]);
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(banded(&mut app), [1]);
+        // Up from the first row wraps to Back.
+        tap(&mut app, KeyCode::ArrowUp);
+        tap(&mut app, KeyCode::ArrowUp);
+        assert_eq!(banded(&mut app), [4]);
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(underlined(&mut app), [Tab::Audio]);
+
+        // The confirm's Keep and Revert.
+        let borderless = DisplaySettings {
+            mode: DisplayMode::Borderless,
+            ..default()
+        };
+        send(&mut app, SetDisplay(borderless));
+        app.update();
+        assert!(shows(&mut app, "Keep"));
+        // It starts on Revert.
+        assert_eq!(banded(&mut app), [1]);
+        tap(&mut app, KeyCode::ArrowUp);
+        assert_eq!(banded(&mut app), [0]);
     }
 
     #[test]
