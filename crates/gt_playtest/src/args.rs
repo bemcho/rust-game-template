@@ -4,7 +4,6 @@ pub fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|arg| arg == flag)
 }
 
-#[allow(dead_code)] // kept for flags with values; used by later flags
 pub fn flag_value(args: &[String], flag: &str) -> Option<String> {
     let at = args.iter().position(|arg| arg == flag)?;
     args.get(at + 1).cloned()

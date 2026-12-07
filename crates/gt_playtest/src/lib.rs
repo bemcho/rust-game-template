@@ -1,9 +1,11 @@
-//! Agent playtest aids: a quit key and a "game ready" log line.
+//! Agent playtest aids: a quit key, a "game ready" log line and a frame trace.
 
 mod args;
 mod plugin;
+mod trace;
 
-pub use plugin::AgentPlaytestPlugin;
+pub use plugin::{AgentPlaytestPlugin, FrameTracePlugin, TraceColumns};
+pub use trace::{csv_header, csv_row};
 
 /// Logged at startup when the agent playtest aid is enabled.
 pub const QUIT_SHORTCUT_LINE: &str = "Agent playtest quit shortcut: F12";
