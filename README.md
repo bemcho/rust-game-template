@@ -10,7 +10,8 @@ no `gt_*` crate depends on another.
 | [`gt_gpu`](crates/gt_gpu) | Refuses the wrong GPU, measures GPU frame time, steps a quality ladder to the frame budget |
 | [`gt_save`](crates/gt_save) | An autosave and numbered save slots, written atomically, in the game's own format |
 | [`gt_camera`](crates/gt_camera) | An orbit camera rig for the game's own camera |
-| [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using all four; copy it to start a game |
+| [`gt_settings`](crates/gt_settings) | A settings file and screen: display, volumes, graphics preset, rebindable keys |
+| [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using all five; copy it to start a game |
 
 ## Quick start
 
@@ -21,7 +22,8 @@ cargo run -p dataviz -- --data my.csv          # your own x,y,z,value CSV
 ```
 
 In the viewer: left-drag turns, middle-drag or Shift+left-drag pans, the wheel
-zooms, A and D turn, F5 saves the view and F9 loads it. The view also
+zooms, A and D turn. Esc opens the settings, F5 saves the view and F9 loads it;
+those three keys are the defaults, rebindable in the settings. The view also
 autosaves every minute and on quitting; `--continue` starts from the newest
 save.
 

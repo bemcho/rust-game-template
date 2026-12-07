@@ -10,11 +10,11 @@ added, and a log line written before logging exists is lost. `from_args` takes
 the whole command line, reads only its own flags and ignores the rest; `new`
 reads none.
 
-Each plugin takes the game's state value under its own name: `active_in`
-(playtest), `run_in` (governor) and `in_game` (saves).
+A plugin that runs with the game flow takes the game's state value under its own
+name: `active_in` (playtest), `run_in` (governor) and `in_game` (saves).
 
 Inside each crate, `lib.rs` lists the public surface, the logic modules are
-plain Rust, and `plugin.rs` is the Bevy side. The doc comments there are the
+plain Rust, and `plugin.rs` (with `plugin/`, once it grows) is the Bevy side. The doc comments there are the
 reference; this is the map.
 
 ### `gt_playtest`: the agent playtest contract
@@ -125,6 +125,70 @@ reference; this is the map.
   wants the input:
   `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`.
 
+### `gt_settings`: player settings and rebindable keys
+
+| | |
+|---|---|
+| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen` |
+| Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`) |
+| Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
+| Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
+| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `data_folder` |
+| Feature | `screen` (on by default): the built-in settings screen |
+| Flags | `--settings <FILE>` |
+
+**What the game supplies**
+
+- **Actions** with a name (their key in the file) and a default binding. Read
+  `Actions<A>` instead of `ButtonInput`. Bindings live in `Bindings<A>`, not
+  inside `Settings`. They clash only within a group (`action_in`), and taking
+  another action's key swaps the two.
+- **The way in.** Nothing opens the screen by itself: send `OpenSettings`, say
+  from an action of your own. While it is open `Actions` read as released; put
+  `.run_if(settings_closed())` on whatever else reads input (dataviz holds the
+  orbit camera that way). It pauses nothing.
+- **What a preset means.** The crate stores the choice (by its label; `Auto` is
+  always first, at index 0) and sends `PresetChanged`. In dataviz a named preset
+  caps `gt_gpu`'s `QualityCeiling` and `Auto` lifts it.
+- **The first window.** Give it in `.defaults(..)` and pass `main`'s window
+  through `startup_window`. With no settings file the first frame applies
+  `.defaults()` over that base window's mode, size and vsync. `startup_window`
+  reads the data folder's file only, not the one `--settings` names.
+
+**What it needs**
+
+- Bevy's `InputPlugin` (the `ButtonInput` resources) and the window and audio
+  plugins of `DefaultPlugins`. The built-in screen also needs UI rendering (the
+  `bevy_ui_render` feature, which the `3d` profile lacks) and a font (Bevy's
+  `default_font`, or `ScreenStyle::font`).
+- `bevy_audio`, so on Linux the build needs the ALSA development package and
+  the game `libasound.so.2`.
+
+**Behaviour**
+
+- The file is `<data>/<game_id>/settings.txt` (`<data>` as for saves), one
+  `key = value` per line, written only on a change. A missing file means the
+  defaults, a bad entry is reset with a warning, and an unknown key is kept.
+- Key names in the file are Bevy's `KeyCode` names (`KeyW`, `Space`, `F5`), and
+  `Mouse:Left` and the like. F12 can never be bound: it quits the agent
+  playtest.
+- **Display changes need a confirm** within 10 s, or they revert. The confirm
+  starts on Revert, and the file is written only on Keep. Sizes are physical
+  pixels.
+- On the screen: arrows, Tab and Shift+Tab, Enter, Delete (an action's default
+  key), Esc and the mouse, none of them rebindable. Changes take effect on
+  Apply; volumes are heard at once, and Back puts back what was not applied.
+- **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
+  `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
+  by writing `BaseVolume`, not the sink.
+- The exception is a sound marked `ManualVolume`, which the game drives itself
+  with `Settings::gain(channel)`. It starts at `PlaybackSettings::volume` x
+  `GlobalVolume`, so set its start volume at spawn.
+- Removing `ManualVolume`, `VolumeChannel` or `BaseVolume` from a playing sound
+  takes effect at the next settings change.
+
 ## The shape of a game
 
 A game is three things:
@@ -135,7 +199,8 @@ A game is three things:
    game, that adds the stock plugins configured its way.
 3. **A thin binary**: `main` builds the `App` and adds `DefaultPlugins` and
    that one plugin. Only settings `DefaultPlugins` itself takes (window,
-   renderer) live there too.
+   renderer) live there too; the window goes through
+   `gt_settings::startup_window`.
 
 A small game keeps 2 and 3 in one package (`lib.rs` and `main.rs`), as
 [starters/dataviz](starters/dataviz) does; a bigger one splits them.
@@ -146,14 +211,16 @@ A small game keeps 2 and 3 in one package (`lib.rs` and `main.rs`), as
    repository, see "Consuming from another repo").
 2. Rename the package in its `Cargo.toml`, and in the sources `DatavizPlugin`,
    the `use dataviz::...` in `main.rs` and the window title.
-3. Set a new `GAME_ID`: it names the save folder, so a shared one mixes two
-   games' saves.
+3. Set a new `GAME_ID`: it names the data folder, so a shared one mixes two
+   games' saves and settings.
 4. Make `AppState` your game's flow, and hand the in-game value to the plugins.
    `Loading` is where it waits for assets.
-5. Replace the scene, `data.rs`, `data/` and the save data with yours. Drop the
-   crates you do not need.
+5. Replace the scene, `data.rs`, `data/`, the save data and the actions with
+   yours. Drop the crates you do not need.
 6. Point `cargo dev` (`.cargo/config.toml`) and the `build` and `verify` phases
-   of `pwq.json` at the new package.
+   of `pwq.json` at the new package. `verify` also names the `GAME_ID` and
+   checks dataviz's rebind and save: change its inputs and checks with your
+   actions.
 
 An `assets/` folder in the package changes the walk: the walker's `-c` is the
 asset root, so use `-c "$PWQ_TREE/starters/<name>" -b ../../target/playtest/<name>`.
@@ -169,6 +236,11 @@ update the `keep` pattern.
   dataviz one system copies `gt_gpu`'s `GpuFrameTime` into `gt_playtest`'s
   `gpu_ms` column.
 - Your quality ladder, ceiling rule, step side effects and GPU check messages.
+- Your settings: the actions enum with its names, groups, labels and default
+  keys, the volume channels (and the sounds' `VolumeChannel`s), the graphics
+  presets and the system acting on `PresetChanged`, the first run's `Defaults`,
+  your `game.*` values, the screen's `ScreenStyle`, what sends `OpenSettings`
+  and what is held by `settings_closed()`.
 - The camera you spawn, and when the rig is held.
 - Your own plugins, content and menus.
 
@@ -227,8 +299,17 @@ the new version. The workspace is shaped for this:
    so the next one is faster.
 
 Besides that: move `wgpu-types` in the root `Cargo.toml` to the wgpu version the
-new Bevy uses, and expect the starters (which are Bevy code throughout) and
-`gt_gpu`'s `src/plugin/` files to change too.
+new Bevy uses (and `gt_settings`' `rodio` dev-dependency to its rodio version),
+and expect the starters (which are Bevy code throughout) and the `src/plugin/`
+files of `gt_gpu` and `gt_settings` to change too. Two known spots in
+`gt_settings`:
+
+- Its screen reads clicks through `Interaction`, deprecated in 0.20. Once that
+  is gone, clicks move to picking and `bevy_ui_widgets`, which need more Bevy
+  features.
+- The settings file holds `KeyCode` names. A renamed variant fails the test
+  `every_key_name_is_pinned`; keep reading the old name, or players lose that
+  binding.
 
 ### What broke
 
