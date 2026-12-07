@@ -14,8 +14,8 @@ A plugin that runs with the game flow takes the game's state value under its own
 name: `active_in` (playtest), `run_in` (governor) and `in_game` (saves).
 
 Inside each crate, `lib.rs` lists the public surface, the logic modules are
-plain Rust, and `plugin.rs` (with `plugin/`, once it grows) is the Bevy side. The doc comments there are the
-reference; this is the map.
+plain Rust, and `plugin.rs` (with `plugin/`, once it grows) is the Bevy side.
+The doc comments there are the reference; this is the map.
 
 ### `gt_playtest`: the agent playtest contract
 
@@ -135,7 +135,7 @@ reference; this is the map.
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
-| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `data_folder` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder` |
 | Feature | `screen` (on by default): the built-in settings screen |
 | Flags | `--settings <FILE>` |
 
@@ -174,9 +174,16 @@ reference; this is the map.
 - Key names in the file are Bevy's `KeyCode` names (`KeyW`, `Space`, `F5`), and
   `Mouse:Left` and the like. F12 can never be bound: it quits the agent
   playtest.
+- Only a fixed list of keys and mouse buttons can be bound
+  ([keys.rs](crates/gt_settings/src/plugin/keys.rs)): no `NumpadAdd`,
+  `CapsLock`, Super keys and the like. An action that defaults to another key
+  panics when the plugin is built.
+- Escape cannot be captured (it cancels the capture), so an action moved off Esc
+  gets it back through Reset, not by pressing it.
 - **Display changes need a confirm** within 10 s, or they revert. The confirm
-  starts on Revert, and the file is written only on Keep. Sizes are physical
-  pixels.
+  starts on Revert, and the new display is stored only on Keep (other changes
+  made during the countdown are written at once, with the previous display).
+  Sizes are physical pixels.
 - On the screen: arrows, Tab and Shift+Tab, Enter, Delete (an action's default
   key), Esc and the mouse, none of them rebindable. Changes take effect on
   Apply; volumes are heard at once, and Back puts back what was not applied.

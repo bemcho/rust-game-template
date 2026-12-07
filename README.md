@@ -15,6 +15,9 @@ no `gt_*` crate depends on another.
 
 ## Quick start
 
+On Linux, dataviz needs the ALSA development package to build
+(`libasound2-dev` on Debian and Ubuntu).
+
 ```bash
 cargo run -p dataviz                           # run the starter
 cargo dev                                      # the same, with fast relinking and asset reload
