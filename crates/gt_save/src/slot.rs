@@ -20,7 +20,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn file_names_match_roadside() {
+    fn file_names_are_stable() {
         assert_eq!(Slot::Autosave.file_name(), "autosave.txt");
         assert_eq!(Slot::Player(3).file_name(), "save-3.txt");
     }

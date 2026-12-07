@@ -1,6 +1,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::cmp::Reverse;
 use std::io;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -41,13 +43,18 @@ impl SaveStore {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SaveStore {
-    /// Writes beside the slot's file, then swaps it in, so a crash never leaves
-    /// half a file.
+    /// Writes beside the slot's file, syncs that to disk, then swaps it in: a
+    /// failed write, a crash or a power cut leaves the slot's old text or the
+    /// new, never part of one. The folder is not synced, so a power cut just
+    /// after saving may still bring back the old one.
     pub fn write(&self, slot: Slot, text: &str) -> io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let path = self.path(slot);
         let fresh = path.with_extension("tmp");
-        std::fs::write(&fresh, text)?;
+        let mut file = std::fs::File::create(&fresh)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(fresh, path)
     }
 
@@ -186,6 +193,17 @@ mod tests {
         // A folder where the slot's file should be.
         fs::create_dir_all(scratch.0.join("autosave.txt")).expect("made");
         assert!(store.write(Slot::Autosave, "text").is_err());
+    }
+
+    #[test]
+    fn a_write_that_fails_midway_keeps_the_old_save() {
+        let scratch = Scratch::new("kept");
+        let store = scratch.store();
+        store.write(Slot::Autosave, "old").expect("written");
+        // A folder where the new text is written before it is swapped in.
+        fs::create_dir(scratch.0.join("autosave.tmp")).expect("made");
+        assert!(store.write(Slot::Autosave, "new").is_err());
+        assert_eq!(store.read(Slot::Autosave).expect("read"), "old");
     }
 
     #[test]
