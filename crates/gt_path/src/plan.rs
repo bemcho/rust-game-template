@@ -51,7 +51,7 @@ pub enum UnitPlan {
     Failed,
 }
 
-/// What an order cost to plan.
+/// What an order cost to plan. The times are 0 on the web.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlanTiming {
     pub search_ms: f32,
@@ -159,7 +159,7 @@ impl Planner<'_> {
 
     /// A* for `units`, of one class, from the one nearest their middle to `goal`.
     fn search(&mut self, units: &[Member], goal: [i32; 2]) -> Path {
-        let started = Instant::now();
+        let started = now();
         let from = middlemost(units);
         let limit = self.limits.max_expansions;
         let path = astar(self.grid, from.start, goal, from.class, limit);
@@ -213,7 +213,7 @@ impl Planner<'_> {
     /// Builds the field to the end of `path`, and gives it with their slots to those of `units`
     /// it reaches. Returns the others.
     fn lead(&mut self, units: Vec<Member>, path: &Path, slots: &[[f32; 2]]) -> Vec<Member> {
-        let started = Instant::now();
+        let started = now();
         let grid = self.grid;
         let goal = path.end();
         let starts: Vec<[i32; 2]> = units.iter().map(|member| member.start).collect();
@@ -300,8 +300,13 @@ fn tiles_round(goal: [i32; 2], cells: impl Iterator<Item = [i32; 2]>) -> Vec<[i3
         .collect()
 }
 
-fn millis_since(started: Instant) -> f32 {
-    started.elapsed().as_secs_f32() * 1000.0
+/// The clock for `PlanTiming`. `std` has none on the web, so there the timings stay 0.
+fn now() -> Option<Instant> {
+    (!cfg!(all(target_arch = "wasm32", target_os = "unknown"))).then(Instant::now)
+}
+
+fn millis_since(started: Option<Instant>) -> f32 {
+    started.map_or(0.0, |s| s.elapsed().as_secs_f32() * 1000.0)
 }
 
 #[cfg(test)]

@@ -41,6 +41,10 @@ pub struct Field {
 
 /// The tiles a plan covers, in tile coordinates, sorted: those of the path's and the units'
 /// cells, each with the tiles round it, and those of the slots.
+///
+/// The tiles of `slots` are taken as they are, with none round them. The planner passes a cell of
+/// every tile of the rectangle round the goal and the slots, not the slots alone: a straight line
+/// from the goal to a slot may cross a tile that holds neither.
 pub(crate) fn corridor(
     grid: &Grid,
     path: &[[i32; 2]],
