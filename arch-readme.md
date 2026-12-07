@@ -358,18 +358,17 @@ What this means:
 
 ## Consuming from another repo
 
-Depend on each crate you need through git, pinned to a commit of the local
-template repository:
+Depend on each crate you need through git, pinned to a commit on GitHub:
 
 ```toml
-gt_save = { git = "file:///home/bemcho/Projects/RustWorld/rust-game-template", rev = "<commit>" }
+gt_save = { git = "https://github.com/bemcho/rust-game-template", rev = "<commit>" }
 ```
 
-No push is needed, it resolves from any worktree or queue job on this machine,
-and the fixed `rev` makes the build reproducible. To take a change: commit it
-here, then move the `rev`. Do not use a `path` dependency: a relative one breaks
-in worktrees and queue jobs, and an absolute one builds whatever the template
-checkout holds at the time.
+It resolves on any machine, from any worktree or queue job, and the fixed `rev`
+makes the build reproducible. To take a change: commit it here, push, then move
+the `rev`. Do not use a `file://` URL or a `path` dependency: the first only
+works on one machine; a relative path breaks in worktrees and queue jobs, and an
+absolute one builds whatever the template checkout holds at the time.
 
 To work on both at once, patch the dependency locally. Keep the patch in a file
 outside git, such as `~/.config/rgt/patch.toml`, and pass it with
@@ -378,8 +377,8 @@ committed `.cargo/config.toml`, which holds the `dev` alias. The `[patch]` key
 is the dependency's own git URL:
 
 ```toml
-[patch."file:///home/bemcho/Projects/RustWorld/rust-game-template"]
-gt_save = { path = "/home/bemcho/Projects/RustWorld/rust-game-template/crates/gt_save" }
+[patch."https://github.com/bemcho/rust-game-template"]
+gt_save = { path = "/path/to/rust-game-template/crates/gt_save" }
 ```
 
 The patch also rewrites the consumer's `Cargo.lock` to the local path. Do not
