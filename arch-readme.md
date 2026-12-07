@@ -7,7 +7,11 @@ contract are in [CLAUDE.md](CLAUDE.md).
 
 Add the crates' plugins **after `DefaultPlugins`**: several log while they are
 added, and a log line written before logging exists is lost. `from_args` takes
-the whole command line, reads only its own flags and ignores the rest.
+the whole command line, reads only its own flags and ignores the rest; `new`
+reads none.
+
+Each plugin takes the game's state value under its own name: `active_in`
+(playtest), `run_in` (governor) and `in_game` (saves).
 
 Inside each crate, `lib.rs` lists the public surface, the logic modules are
 plain Rust, and `plugin.rs` is the Bevy side. The doc comments there are the
@@ -17,8 +21,8 @@ reference; this is the map.
 
 | | |
 |---|---|
-| Plugins | `AgentPlaytestPlugin { enabled, active_in, ready_line }`, `FrameTracePlugin { path, columns, header, active_in, warning }` |
-| Hooks | `active_in` (your state value); `TraceColumns::set(name, value)` fills a column before `Last` |
+| Plugins | `AgentPlaytestPlugin { enabled, active_in, ready_line }` (`new(active_in)`), `FrameTracePlugin { path, columns, header, active_in, warnings }` |
+| Hooks | `active_in` (your state value); `TraceColumns::set(name, value)` fills a column before the `FrameTraceSystems` set |
 | Also | `QUIT_SHORTCUT_LINE`, `DEFAULT_READY_LINE`, `csv_header`, `csv_row` |
 | Flags | `--agent-playtest`, `--trace-frames <FILE>` |
 
@@ -27,6 +31,9 @@ reference; this is the map.
 - A trace row is `frame_index,elapsed_s` and then your columns. The plugin fills
   `frame_ms` if you declare it; a column you do not set is empty. Cells are not
   quoted, so no commas or newlines.
+- The writer runs in `Last`, in `FrameTraceSystems`. Fill your columns in an
+  earlier schedule, or in `Last` with `.before(FrameTraceSystems)`; a cell
+  filled after it lands in the next row.
 
 ### `gt_gpu`: know the GPU, stay within the frame budget
 
@@ -60,11 +67,11 @@ reference; this is the map.
 
 | | |
 |---|---|
-| Plugin | `SavePlugin<T, C, S>`: `from_args(args, game_id, codec, snapshot, in_game)`; fields `player_slots` (6), `autosave_every` (off), `dir` (`with_dir`, the save folder itself) |
+| Plugin | `SavePlugin<T, C, S>`: `new(game_id, codec, snapshot, in_game)`, `from_args(args, game_id, codec, snapshot, in_game)`; fields `player_slots` (6), `autosave_every` (off), `dir` (`with_dir`, the save folder itself) |
 | Hooks | `SaveCodec<T>` (`RonCodec` is the stock one, for serde types); `snapshot: fn(&mut World) -> T` |
 | Send | `SaveTo(Slot)`, `LoadFrom(Slot)` |
 | Receive | `Saved`, `SaveFailed`, `Loaded<T>` (apply it yourself), `LoadFailed` |
-| Resources | `SaveSlots` (`list()`, for menus), `StartChoice`, `AutosaveHold`, `SavesOff` |
+| Resources | `SaveSlots` (`list()`, `delete(slot)`, `newest_loadable(codec)`, for menus), `StartChoice`, `AutosaveHold`, `SavesOff` |
 | Also | `Slot::{Autosave, Player(n)}`, `SaveStore` (`read`, `write`, `delete`, `list`), `data_folder` |
 | Flags | `--new`, `--continue` (loads the newest save that decodes, on entering `in_game`) |
 
@@ -78,8 +85,13 @@ reference; this is the map.
 - The autosave runs on a timer and on quitting, only while in `in_game`. To
   **hold** it for a moment a save cannot capture (the player dead, a cut
   scene), insert `AutosaveHold` and remove it afterwards; a `SaveTo` you send
-  is still written. `SavesOff` stops every write, for playtest fixtures.
-- Send `AppExit` before `Last`, or the quit autosave misses it.
+  is still written, and an autosave you send restarts the timer. `SavesOff`
+  stops every write, for playtest fixtures.
+- The quit autosave runs in `Last`'s `OnAppExitSystems`: it sees an `AppExit`
+  sent in or before `Last`'s exit systems, a closed window's included.
+- `--continue` loads on `OnEnter(in_game)`, so `Loaded<T>` arrives the frame
+  after entering. A game that must restore before entering uses
+  `StartChoice::Ask` and continues itself with `SaveSlots::newest_loadable`.
 - No menus: save and load UI is the game's.
 
 ### `gt_camera`: orbit rig

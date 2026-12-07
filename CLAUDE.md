@@ -18,8 +18,8 @@ code in the same change.
 
 - **One Bevy.** Bevy 0.20.1 is declared once, in `[workspace.dependencies]`,
   with `default-features = false`. Members use
-  `bevy = { workspace = true, features = [...] }` with the fewest features that
-  compile.
+  `bevy = { workspace = true, features = [...] }`: a crate takes the fewest
+  features that compile, a starter takes a Bevy profile (such as `3d`).
 - **Orthogonal.** No `gt_*` crate depends on another. When two must cooperate,
   the game wires them with a system of its own, or they meet through Bevy's
   types.
