@@ -60,6 +60,12 @@ pub struct AutosaveHold;
 pub struct SaveSlots(Result<SaveStore, String>);
 
 impl SaveSlots {
+    /// The slots of `store`: what the plugin inserts, and what a test or a
+    /// tool makes without it.
+    pub fn new(store: SaveStore) -> Self {
+        Self(Ok(store))
+    }
+
     /// The slots that hold a file, newest first and unreadable ones last;
     /// none when the system has no save folder.
     pub fn list(&self) -> Vec<SlotEntry> {
@@ -117,7 +123,10 @@ pub struct SavePlugin<T, C, S> {
     pub codec: C,
     /// The game's progress, taken when a save is written. A plain function
     /// over the world; a game may run its own `SystemState` inside it.
-    pub snapshot: fn(&mut World) -> T,
+    /// `None` declines (the world is not ready, say): nothing is written and
+    /// neither [`Saved`] nor [`SaveFailed`] is sent. A declined autosave
+    /// restarts the timer as a written one does.
+    pub snapshot: fn(&mut World) -> Option<T>,
     /// How often the autosave is written while in `in_game`; never if `None`.
     pub autosave_every: Option<Duration>,
     /// The state the game is played in: the autosave timer runs and quitting
@@ -134,7 +143,7 @@ impl<T, C, S> SavePlugin<T, C, S> {
     pub fn new(
         game_id: impl Into<String>,
         codec: C,
-        snapshot: fn(&mut World) -> T,
+        snapshot: fn(&mut World) -> Option<T>,
         in_game: S,
     ) -> Self {
         Self {
@@ -155,7 +164,7 @@ impl<T, C, S> SavePlugin<T, C, S> {
         args: impl IntoIterator<Item = String>,
         game_id: impl Into<String>,
         codec: C,
-        snapshot: fn(&mut World) -> T,
+        snapshot: fn(&mut World) -> Option<T>,
         in_game: S,
     ) -> Self {
         let args: Vec<String> = args.into_iter().collect();
@@ -191,13 +200,16 @@ where
     fn build(&self, app: &mut App) {
         let store = match &self.dir {
             Some(dir) => Ok(SaveStore::new(dir, self.player_slots)),
-            None => SaveStore::for_game(&self.game_id, self.player_slots)
-                .map_err(|error| error.to_string()),
+            None => SaveStore::for_game(&self.game_id, self.player_slots),
         };
-        if let Err(error) = &store {
-            warn!("Saves cannot be kept: {error}");
-        }
-        app.insert_resource(SaveSlots(store))
+        let slots = match store {
+            Ok(store) => SaveSlots::new(store),
+            Err(error) => {
+                warn!("Saves cannot be kept: {error}");
+                SaveSlots(Err(error.to_string()))
+            }
+        };
+        app.insert_resource(slots)
             .insert_resource(self.start)
             .insert_resource(Format {
                 codec: self.codec.clone(),
@@ -236,7 +248,7 @@ where
 #[derive(Resource)]
 struct Format<T: Send + Sync + 'static, C: Send + Sync + 'static> {
     codec: C,
-    snapshot: fn(&mut World) -> T,
+    snapshot: fn(&mut World) -> Option<T>,
 }
 
 /// The timed autosave: how often, and how long since the last.
@@ -283,7 +295,10 @@ where
         world.resource_mut::<AutosaveClock>().since = Duration::ZERO;
     }
     let snapshot = world.resource::<Format<T, C>>().snapshot;
-    let data = snapshot(world);
+    let Some(data) = snapshot(world) else {
+        debug!("The snapshot declined; nothing saved");
+        return;
+    };
     let text = world.resource::<Format<T, C>>().codec.encode(&data);
     for slot in slots {
         let written = text.clone().and_then(|text| {
@@ -378,10 +393,10 @@ mod tests {
     #[derive(Resource)]
     struct Clock(u32);
 
-    fn snapshot(world: &mut World) -> Progress {
-        Progress {
-            hours: world.resource::<Clock>().0,
-        }
+    /// Declines while the world has no clock.
+    fn snapshot(world: &mut World) -> Option<Progress> {
+        let hours = world.get_resource::<Clock>()?.0;
+        Some(Progress { hours })
     }
 
     #[derive(States, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -597,6 +612,46 @@ mod tests {
         assert!(!scratch.0.exists(), "nothing written");
         assert_eq!(seen(&app).saved, []);
         assert_eq!(seen(&app).save_failed, []);
+    }
+
+    #[test]
+    fn a_declined_snapshot_writes_nothing_and_sends_nothing() {
+        let scratch = Scratch::new("declined");
+        let mut app = app(scratch.plugin(), Screen::Playing);
+        app.world_mut().remove_resource::<Clock>();
+        app.world_mut().write_message(SaveTo(Slot::Autosave));
+        app.world_mut().write_message(SaveTo(Slot::Player(1)));
+        run(&mut app, 2);
+        app.world_mut().write_message(AppExit::Success);
+        run(&mut app, 2);
+        assert!(!scratch.0.exists(), "nothing written");
+        assert_eq!(seen(&app).saved, []);
+        assert_eq!(seen(&app).save_failed, []);
+    }
+
+    #[test]
+    fn a_declined_autosave_restarts_the_timer() {
+        let scratch = Scratch::new("declined-timer");
+        let plugin = SavePlugin {
+            autosave_every: Some(Duration::from_secs(60)),
+            ..scratch.plugin()
+        };
+        let mut app = app(plugin, Screen::Playing);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(40)));
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_max_delta(Duration::from_secs(120));
+        app.world_mut().remove_resource::<Clock>();
+        // The first frame takes no time; the timer is due at 80 s.
+        run(&mut app, 3);
+        app.insert_resource(Clock(7));
+        run(&mut app, 1);
+        assert_eq!(scratch.progress(Slot::Autosave), None, "not asked again");
+        run(&mut app, 1);
+        assert_eq!(
+            scratch.progress(Slot::Autosave),
+            Some(Progress { hours: 7 })
+        );
     }
 
     #[test]
@@ -824,5 +879,15 @@ mod tests {
             .map(|entry| entry.slot)
             .collect();
         assert_eq!(slots, [Slot::Player(1)]);
+    }
+
+    #[test]
+    fn save_slots_from_a_dir_lists_its_files() {
+        let scratch = Scratch::new("from-dir");
+        scratch.put(Slot::Player(1), &encoded(1), 10);
+        scratch.put(Slot::Autosave, &encoded(2), 20);
+        let slots = SaveSlots::new(SaveStore::new(&scratch.0, 6));
+        let listed: Vec<Slot> = slots.list().into_iter().map(|entry| entry.slot).collect();
+        assert_eq!(listed, [Slot::Autosave, Slot::Player(1)]);
     }
 }

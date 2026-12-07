@@ -40,19 +40,32 @@ reference; this is the map.
 | | |
 |---|---|
 | Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`) |
-| Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`; `QualityCeiling`, `QualityStepped { from, to }` |
+| Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`, `log_noun_plural`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityStepped { from, to }`; the `GovernorSystems` set |
 | Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }` |
 | Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER` |
 | Flags | `--allow-slow-gpu`, `--target-fps N`, `--gpu-quality N` (pins the level) |
 
 - The check refuses a CPU renderer, or a non-discrete GPU while the machine has
-  an NVIDIA device it is not using (read from sysfs, Linux only).
+  an NVIDIA device it is not using (read from sysfs, Linux only). Its refusal
+  also goes to a desktop dialog: zenity, else kdialog, else `notify-send`.
 - `GpuFrameTime` comes with the governor plugin, not the check. Without
   timestamp queries it stays `None`, and GPU time does not move the level; only
   a `QualityCeiling` change does.
 - GPU time moves the level only while in `run_in`, so leaving that state (a
   pause) freezes it. A `QualityCeiling` change applies in any state, so during
   a pause it still steps the level and sends `QualityStepped`.
+- A start level you only know at run time (say, from the GPU you found) is
+  `QualityStart { start, ceiling }`, inserted by the end of `Startup`
+  (`ceiling: None` is the top rung). The governor starts over from it in
+  `PostStartup`; a pinned one ignores it and warns. That start sends no
+  `QualityStepped`: if you start high, do the starting rung's side effects by
+  reading `GpuQuality` in `PostStartup`, after `GovernorSystems`.
+- The log lines are `GPU: <log_noun> starts at <rung>` (in `PostStartup`) and
+  `GPU: <log_noun> <from> -> <to> (<reason>)`; `log_noun` is `quality` unless
+  you set it. For a plural noun set `log_noun_plural`, and the first line says
+  `start at`.
+- Every governor system is in `GovernorSystems`, in `First`, `PostStartup`,
+  `Update`, `PostUpdate` and `Last`: order yours before or after it.
 - Lower `QualityCeiling` to step down at once, raise it to allow a climb: that
   is how a game gates a rung on its own condition. Do the side effects of a
   step on `QualityStepped`.
@@ -68,10 +81,10 @@ reference; this is the map.
 | | |
 |---|---|
 | Plugin | `SavePlugin<T, C, S>`: `new(game_id, codec, snapshot, in_game)`, `from_args(args, game_id, codec, snapshot, in_game)`; fields `player_slots` (6), `autosave_every` (off), `dir` (`with_dir`, the save folder itself) |
-| Hooks | `SaveCodec<T>` (`RonCodec` is the stock one, for serde types); `snapshot: fn(&mut World) -> T` |
+| Hooks | `SaveCodec<T>` (`RonCodec` is the stock one, for serde types); `snapshot: fn(&mut World) -> Option<T>` |
 | Send | `SaveTo(Slot)`, `LoadFrom(Slot)` |
 | Receive | `Saved`, `SaveFailed`, `Loaded<T>` (apply it yourself), `LoadFailed` |
-| Resources | `SaveSlots` (`list()`, `delete(slot)`, `newest_loadable(codec)`, for menus), `StartChoice`, `AutosaveHold`, `SavesOff` |
+| Resources | `SaveSlots` (`list()`, `delete(slot)`, `newest_loadable(codec)`, for menus; `new(store)` for tests and tools), `StartChoice`, `AutosaveHold`, `SavesOff` |
 | Also | `Slot::{Autosave, Player(n)}`, `SaveStore` (`read`, `write`, `delete`, `list`), `data_folder` |
 | Flags | `--new`, `--continue` (loads the newest save that decodes, on entering `in_game`) |
 
@@ -82,6 +95,9 @@ reference; this is the map.
 - `SaveCodec::encode` returns `Result<String, String>`: serializing can fail
   (RON does), and a failure must reach the game as `SaveFailed` and leave the
   slot's old save, not panic or overwrite it.
+- A snapshot that returns `None` declines the save, for a world that has not
+  spawned what a save holds: nothing is written, neither `Saved` nor
+  `SaveFailed` is sent, and a declined autosave restarts the timer.
 - The autosave runs on a timer and on quitting, only while in `in_game`. To
   **hold** it for a moment a save cannot capture (the player dead, a cut
   scene), insert `AutosaveHold` and remove it afterwards; a `SaveTo` you send
