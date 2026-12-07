@@ -278,6 +278,12 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         Vec::new()
     }
 
+    /// The menu was opened on a display nobody has kept yet: `previous` is
+    /// what to show if nobody does.
+    pub(crate) fn not_kept(&mut self, previous: DisplaySettings) {
+        self.unkept = Some(previous);
+    }
+
     /// Whether a display change is waiting to be kept. Safe to call every frame.
     /// When the wait ends without Keep, the screen shows the old display again.
     /// The choice starts on Revert, so two quick Enters after Apply keep
@@ -435,8 +441,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
     /// While confirming, only Keep and Revert can be chosen.
     fn confirm_input(&mut self, input: MenuInput) -> Vec<Effect<A, K>> {
         match input {
-            MenuInput::Left => self.select(0),
-            MenuInput::Right => self.select(1),
+            // Keep is drawn above Revert, so Up and Down move between them too.
+            MenuInput::Left | MenuInput::Up => self.select(0),
+            MenuInput::Right | MenuInput::Down => self.select(1),
             MenuInput::Enter => return self.enter(),
             MenuInput::Row(row) => return self.click(row),
             MenuInput::Select(row) => {

@@ -225,7 +225,9 @@ pub(super) fn apply_held_size(
         return;
     }
     let PixelSize { width, height } = held.size;
-    if window.resolution.physical_size() == UVec2::new(width, height) {
+    // A report says the window has the size it claims: no step then, or a window
+    // system that answers with the held size would be asked again every frame.
+    if !reported && window.resolution.physical_size() == UVec2::new(width, height) {
         // bevy_winit asks only for a size that differs from the last one: ask
         // for one a pixel off now, and for the held one next frame.
         window.resolution.set_physical_resolution(width, height + 1);
@@ -824,6 +826,18 @@ mod tests {
         app.update();
         assert_eq!(shown(&app, window), plain(1920, 1080));
         app.update();
+        assert_eq!(shown(&app, window), plain(1920, 1080));
+    }
+
+    #[test]
+    fn a_reported_held_size_is_not_stepped() {
+        // A window system that keeps answering with it would loop every frame.
+        let scratch = Scratch::new("a_reported_held_size_is_not_stepped");
+        let (mut app, window) = fullscreen_app(&scratch, "borderless");
+        send(&mut app, SetDisplay(windowed(1920, 1080)));
+        report_size(&mut app, window, 1920, 1080);
+        app.update();
+        assert!(app.world().resource::<HeldSize>().0.is_none());
         assert_eq!(shown(&app, window), plain(1920, 1080));
     }
 

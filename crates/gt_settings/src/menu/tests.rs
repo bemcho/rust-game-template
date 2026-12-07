@@ -568,6 +568,20 @@ fn confirming_offers_keep_and_revert() {
 }
 
 #[test]
+fn up_and_down_move_between_keep_and_revert() {
+    // As they are drawn: Keep above Revert.
+    let mut menu = confirming_borderless();
+    menu.input(MenuInput::Up);
+    assert_eq!(selected_label(&menu), "Keep");
+    menu.input(MenuInput::Up);
+    assert_eq!(selected_label(&menu), "Keep");
+    menu.input(MenuInput::Down);
+    assert_eq!(selected_label(&menu), "Revert");
+    menu.input(MenuInput::Down);
+    assert_eq!(selected_label(&menu), "Revert");
+}
+
+#[test]
 fn a_kept_display_stays_in_the_menu() {
     let mut menu = confirming_borderless();
     press(&mut menu, &[MenuInput::Left, MenuInput::Enter]);
@@ -589,6 +603,18 @@ fn a_display_not_kept_goes_back_in_the_menu() {
         assert_eq!(value_of(&menu, "Mode"), "windowed", "{answer:?}");
         assert_eq!(apply(&mut menu), [], "{answer:?}");
     }
+}
+
+#[test]
+fn a_menu_opened_on_an_unkept_display_shows_the_previous_one_after_the_wait() {
+    let mut values = values();
+    values.display.mode = DisplayMode::Borderless;
+    let mut menu = open_with(&values, &table());
+    menu.not_kept(DisplaySettings::default());
+    menu.confirming(true);
+    menu.confirming(false);
+    assert_eq!(value_of(&menu, "Mode"), "windowed");
+    assert_eq!(apply(&mut menu), []);
 }
 
 #[test]

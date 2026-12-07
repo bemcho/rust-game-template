@@ -245,7 +245,7 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: Sc
 fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     mut requests: MessageReader<OpenSettings>,
     screen: Option<Res<Screen<A>>>,
-    settings: Res<Settings>,
+    (settings, pending): (Res<Settings>, Option<Res<PendingDisplay>>),
     bindings: Res<Bindings<A>>,
     style: Res<ScreenStyle>,
     monitor: WindowMonitor,
@@ -259,7 +259,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     // Auto is always the first preset.
     let mut presets = settings.preset_labels().to_vec();
     presets[0].clone_from(&texts.auto);
-    let menu = Menu::open(
+    let mut menu = Menu::open(
         &settings.values,
         settings.channels(),
         &presets,
@@ -268,6 +268,9 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         |binding: &Binding| display_name(*binding),
         texts.menu_texts(),
     );
+    if let Some(pending) = pending {
+        menu.not_kept(pending.previous());
+    }
     let (root, body, note) = spawn_panel(&mut commands, &style);
     commands.insert_resource(Screen {
         menu,
@@ -373,6 +376,7 @@ fn key_inputs(keys: &ButtonInput<KeyCode>) -> Vec<MenuInput> {
         (KeyCode::ArrowRight, MenuInput::Right),
         (KeyCode::Tab, tab),
         (KeyCode::Enter, MenuInput::Enter),
+        (KeyCode::NumpadEnter, MenuInput::Enter),
         (KeyCode::Delete, MenuInput::Delete),
         (KeyCode::Escape, MenuInput::Back),
     ]
@@ -400,13 +404,16 @@ impl Target {
     }
 }
 
-/// Carries out the menu's effects. False once the screen has closed.
+/// Carries out the menu's effects. False if the rest of this frame's inputs are
+/// not for the menu: the screen has closed, or a display change is on its way
+/// and the confirm comes first.
 fn carry_out<A: Copy + Send + Sync + 'static>(
     screen: &mut Screen<A>,
     effects: Vec<Effect<A, Binding>>,
     outbox: &mut Outbox<A>,
     commands: &mut Commands,
 ) -> bool {
+    let mut go_on = true;
     for effect in effects {
         match effect {
             Effect::StartCapture => screen.capture = Some(CaptureStart::begin()),
@@ -417,10 +424,13 @@ fn carry_out<A: Copy + Send + Sync + 'static>(
                 outbox.closed.write(SettingsClosed);
                 return false;
             }
-            effect => outbox.send(effect),
+            effect => {
+                go_on &= !matches!(effect, Effect::SetDisplay(_));
+                outbox.send(effect);
+            }
         }
     }
-    true
+    go_on
 }
 
 /// Updates the line under the rows each frame, and draws the tabs and rows
@@ -499,10 +509,16 @@ fn spawn_panel(commands: &mut Commands, style: &ScreenStyle) -> (Entity, Entity,
         row_gap: px(style.row_gap),
         ..default()
     };
+    // Both block, so a click between the rows does not reach the game's UI.
     let root = commands
-        .spawn((SettingsScreen, root, GlobalZIndex(SCREEN_Z)))
+        .spawn((
+            SettingsScreen,
+            root,
+            FocusPolicy::Block,
+            GlobalZIndex(SCREEN_Z),
+        ))
         .with_children(|root| {
-            root.spawn((panel, BackgroundColor(style.panel)))
+            root.spawn((panel, FocusPolicy::Block, BackgroundColor(style.panel)))
                 .with_children(|panel| {
                     body = panel.spawn(column).id();
                     note = panel.spawn(label("", style.text, style)).id();
@@ -605,9 +621,11 @@ mod tests {
 
     use super::super::tests::{Scratch, TestAction, app, key, plugin_for_test, send};
     use super::super::{
-        Bindings, OpenSettings, PendingDisplay, SettingsClosed, SettingsOpen, SettingsPlugin,
+        Bindings, OpenSettings, PendingDisplay, SetDisplay, SettingsClosed, SettingsOpen,
+        SettingsPlugin,
     };
     use super::*;
+    use crate::values::{DisplayMode, DisplaySettings};
 
     /// The app after its first frame, with the screen, counting `SettingsClosed`.
     fn screen_app(scratch: &Scratch) -> App {
@@ -814,6 +832,65 @@ mod tests {
         assert!(scratch.text().contains("display.mode = borderless\n"));
         assert!(!shows(&mut app, "Keep these settings? Reverting in 10 s"));
         assert!(shows(&mut app, "Mode") && shows(&mut app, "borderless"));
+    }
+
+    #[test]
+    fn the_screen_blocks_clicks_to_what_is_under_it() {
+        let scratch = Scratch::new("the_screen_blocks_clicks_to_what_is_under_it");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let world = app.world_mut();
+        let mut roots = world.query_filtered::<(&FocusPolicy, &Children), With<SettingsScreen>>();
+        let (policy, children) = roots.single(world).expect("one screen");
+        assert_eq!(*policy, FocusPolicy::Block);
+        let panel = children[0];
+        assert_eq!(world.get::<FocusPolicy>(panel), Some(&FocusPolicy::Block));
+    }
+
+    #[test]
+    fn a_screen_opened_on_a_pending_display_shows_the_old_one_after_a_revert() {
+        let scratch = Scratch::new("a_screen_opened_on_a_pending_display");
+        let mut app = screen_app(&scratch);
+        let borderless = DisplaySettings {
+            mode: DisplayMode::Borderless,
+            ..default()
+        };
+        send(&mut app, SetDisplay(borderless));
+        open(&mut app);
+        assert!(shows(&mut app, "Keep") && shows(&mut app, "Revert"));
+        tap(&mut app, KeyCode::Escape);
+        assert!(!app.world().contains_resource::<PendingDisplay>());
+        assert!(shows(&mut app, "Mode") && shows(&mut app, "windowed"));
+    }
+
+    #[test]
+    fn inputs_after_a_display_apply_in_the_same_frame_are_dropped() {
+        let scratch = Scratch::new("inputs_after_a_display_apply_are_dropped");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        tap(&mut app, KeyCode::ArrowRight);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        // Apply and Back at once.
+        key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        app.update();
+        assert!(is_open(&mut app));
+        assert_eq!(closed(&app), 0);
+        assert!(shows(&mut app, "Keep") && shows(&mut app, "Revert"));
+    }
+
+    #[test]
+    fn numpad_enter_acts_as_enter() {
+        let scratch = Scratch::new("numpad_enter_acts_as_enter");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        // Up from the first row wraps to Back.
+        tap(&mut app, KeyCode::ArrowUp);
+        tap(&mut app, KeyCode::NumpadEnter);
+        assert!(!is_open(&mut app));
     }
 
     #[test]
