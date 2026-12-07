@@ -1,0 +1,8 @@
+[package]
+name = "gt_playtest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_log", "bevy_state", "keyboard", "std"] }
