@@ -198,7 +198,10 @@ mod tests {
         let bounds = ([-10.0, 0.0], [10.0, 5.0]);
         map.insert(3, bounds);
         map.remove(3, bounds);
-        assert_eq!(found(&map, ([-30.0, -30.0], [30.0, 30.0])), vec![]);
+        assert_eq!(
+            found(&map, ([-30.0, -30.0], [30.0, 30.0])),
+            Vec::<u32>::new()
+        );
         assert_eq!(map.cell_count(), 0);
     }
 
@@ -210,7 +213,7 @@ mod tests {
         let around = |v: f32| ([v - 100.0, v - 100.0], [v + 100.0, v + 100.0]);
         assert_eq!(found(&map, around(-1.0e6)), vec![1]);
         assert_eq!(found(&map, around(1.0e9)), vec![2]);
-        assert_eq!(found(&map, around(0.0)), vec![]);
+        assert_eq!(found(&map, around(0.0)), Vec::<u32>::new());
     }
 
     #[test]
@@ -218,7 +221,10 @@ mod tests {
         let mut map = CellMap::new(8.0);
         map.insert(1, ([0.0, 0.0], [20.0, 20.0]));
         map.clear();
-        assert_eq!(found(&map, ([-30.0, -30.0], [30.0, 30.0])), vec![]);
+        assert_eq!(
+            found(&map, ([-30.0, -30.0], [30.0, 30.0])),
+            Vec::<u32>::new()
+        );
         map.drop_empty();
         assert_eq!(map.cell_count(), 0);
     }

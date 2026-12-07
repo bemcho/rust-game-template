@@ -239,7 +239,10 @@ mod tests {
         grid.set(0, circle(1.0, [100.0, 0.0]));
         grid.remove(1);
         grid.set(2, circle(1.0, [200.0, 0.0])); // takes the freed slot
-        assert_eq!(keys(grid.in_rect([-30.0, -30.0], [30.0, 30.0])), vec![]);
+        assert_eq!(
+            keys(grid.in_rect([-30.0, -30.0], [30.0, 30.0])),
+            Vec::<u64>::new()
+        );
         assert_eq!(keys(grid.in_rect([90.0, -5.0], [210.0, 5.0])), vec![0, 2]);
         assert_eq!(grid.len(), 2);
     }
@@ -293,7 +296,7 @@ mod tests {
     fn near_uses_distance() {
         let grid = grid(&[rect([2.0, 1.0], [0.0, 0.0])]);
         assert_eq!(keys(grid.near([4.0, 0.0], 2.5)), vec![0]);
-        assert_eq!(keys(grid.near([4.0, 0.0], 1.5)), vec![]);
+        assert_eq!(keys(grid.near([4.0, 0.0], 1.5)), Vec::<u64>::new());
     }
 
     #[test]
