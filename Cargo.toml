@@ -9,6 +9,8 @@ version = "0.1.0"
 
 [workspace.dependencies]
 bevy = { version = "0.20.1", default-features = false }
+# Names `DeviceType`, which Bevy does not re-export; keep on Bevy's wgpu version.
+wgpu-types = { version = "30", default-features = false }
 
 # --- Release build: prioritize runtime speed (shipping). ---
 [profile.release]
