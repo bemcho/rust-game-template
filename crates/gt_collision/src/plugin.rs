@@ -4,10 +4,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
+#[cfg(feature = "gizmos")]
+use bevy::transform::TransformSystems;
 
 use crate::shape::{Bounds, Footprint, Shape};
 use crate::solids::{self, SolidGrid};
 use crate::units::{SeparationRules, UnitEntry, UnitGrid};
+
+#[cfg(feature = "gizmos")]
+mod gizmos;
 
 const SHOW_FLAG: &str = "--show-collision";
 
@@ -18,7 +23,8 @@ pub struct CollisionPlugin {
     /// The side of the unit index's cells, in metres; above zero.
     pub unit_cell: f32,
     pub separation: SeparationRules,
-    /// Whether to draw the footprints and unit discs.
+    /// Whether to draw the footprints and unit discs; needs the `gizmos` feature, and Bevy's
+    /// gizmo plugins in the app.
     pub show: bool,
 }
 
@@ -65,6 +71,12 @@ impl Plugin for CollisionPlugin {
                     .chain()
                     .in_set(CollisionSystems),
             );
+        if self.show {
+            #[cfg(feature = "gizmos")]
+            app.add_systems(PostUpdate, gizmos::draw.after(TransformSystems::Propagate));
+            #[cfg(not(feature = "gizmos"))]
+            warn!("{SHOW_FLAG} (`CollisionPlugin::show`) needs gt_collision's `gizmos` feature");
+        }
     }
 }
 
@@ -697,6 +709,46 @@ mod tests {
         };
         assert!(show(&["--new", "--show-collision"]));
         assert!(!show(&["--new"]));
+    }
+
+    /// How many warnings `run` logs on this thread.
+    #[cfg(not(feature = "gizmos"))]
+    fn warnings_in(run: impl FnOnce()) -> usize {
+        use bevy::log::tracing::{Event, Level, Subscriber, subscriber};
+        use bevy::log::tracing_subscriber::layer::{Context, SubscriberExt};
+        use bevy::log::tracing_subscriber::{Layer, Registry};
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        struct Count(Arc<AtomicUsize>);
+
+        impl<S: Subscriber> Layer<S> for Count {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                if *event.metadata().level() == Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let counting = Registry::default().with(Count(count.clone()));
+        subscriber::with_default(counting, run);
+        count.load(Ordering::Relaxed)
+    }
+
+    #[cfg(not(feature = "gizmos"))]
+    #[test]
+    fn show_without_feature_warns() {
+        let warnings = warnings_in(|| {
+            let shown = CollisionPlugin {
+                show: true,
+                ..CollisionPlugin::new()
+            };
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, TransformPlugin, shown));
+            update_twice(&mut app);
+        });
+        assert_eq!(warnings, 1);
     }
 
     #[test]

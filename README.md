@@ -11,7 +11,8 @@ no `gt_*` crate depends on another.
 | [`gt_save`](crates/gt_save) | An autosave and numbered save slots, written atomically, in the game's own format |
 | [`gt_camera`](crates/gt_camera) | An orbit camera rig for the game's own camera |
 | [`gt_settings`](crates/gt_settings) | A settings file and screen: display, volumes, graphics preset, rebindable keys |
-| [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using all five; copy it to start a game |
+| [`gt_collision`](crates/gt_collision) | Solid footprints and a spatial index, soft separation between many units, "what is near" queries |
+| [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using the first five; copy it to start a game |
 
 ## Quick start
 

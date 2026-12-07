@@ -196,6 +196,87 @@ The doc comments there are the reference; this is the map.
 - Removing `ManualVolume`, `VolumeChannel` or `BaseVolume` from a playing sound
   takes effect at the next settings change.
 
+### `gt_collision`: solids, separation and what is near
+
+| | |
+|---|---|
+| Plugin | `CollisionPlugin { solid_cell, unit_cell, separation, show }`: `new()`, `from_args(args)` |
+| Components | `Solid(Shape)`, `Unit { radius, weight }` (`Unit::new(radius)`), `Separation` |
+| Read | `SolidIndex` (`push_out`, `in_rect`, `near`), `UnitIndex` (`near`, `in_rect`), `CollisionStats { solids, units, pair_tests, max_overlap }` |
+| Receive | `SolidsChanged { min, max }` |
+| Hooks | The `CollisionSystems` set (`PreUpdate`) |
+| Also | `Shape`, `Footprint` (`distance`, `push_out`, `bounds`), `SeparationRules { strength, max_speed }` |
+| Feature | `gizmos` (off by default): the overlay |
+| Flags | `--show-collision` |
+
+**The ground**
+
+- Everything is flat on (x, z): the crate's `Vec2` is (x, z), in metres. Heights
+  are ignored, so a solid blocks at any height.
+- A solid's yaw is its entity's rotation about Y. Positive turns
+  counter-clockwise seen from +Y, as `Quat::from_rotation_y` does: local +x
+  goes to `(cos θ, -sin θ)` on (x, z). Scale is ignored.
+- The index has no bounds; keeping units on the map is the game's. A unit with a
+  position that is not finite, or a radius not above 0 and at most 100 m, is
+  skipped with one warning. So is a solid with a pose that is not finite, or a
+  size that is negative, not finite or above 1,000 m.
+
+**Timing**
+
+- The systems read each `GlobalTransform` as the last frame left it, so `Update`
+  sees indices and separations that match the positions it moves from. A solid
+  spawned in `Update` is indexed the next frame; one despawned there may still
+  be returned, with its stale `Entity`, until the set runs again.
+- The set runs in every state, loading included, so solids are indexed before
+  the game is ready. To pause:
+  `app.configure_sets(PreUpdate, CollisionSystems.run_if(...))`.
+  Indices, separations and stats then keep their last values, so hold your
+  movement too.
+- Removals and despawns are seen through an `On<Remove<Solid>>` observer (not
+  `RemovedComponents`, which forgets after two frames), so a held set loses
+  none: they queue up until it runs again.
+
+**What the game does**
+
+- **Moves the units**, after the set (`Update` is). `Separation` is this frame's
+  push in metres. Cut the step into pieces of at most half the radius, so that a
+  fast unit cannot cross a thin wall:
+
+  ```rust
+  let step = dir * speed * dt + separation.0;
+  let pieces = (step.length() / (unit.radius / 2.0)).ceil().max(1.0);
+  for _ in 0..pieces as u32 {
+      let next = position + step / pieces;
+      if walk_grid_blocks(next) {
+          break; // or slide along it
+      }
+      position = solids.push_out(next, unit.radius);
+  }
+  ```
+
+- **Fills its walk grid.** A cell is blocked when a footprint's
+  `distance(cell_center) < cell_size * SQRT_2 / 2`. The first fill is the
+  game's, while loading: walk the map in tiles, one `in_rect` list per tile.
+  Ask for the tile grown by a cell, as a solid just outside it can still block
+  an edge cell.
+- **Keeps the grid current.** On `SolidsChanged`, merge the frame's rectangles,
+  grow each by one grid cell and re-fill there. Read the message in every frame
+  the set runs: Bevy drops it after two.
+
+**Behaviour**
+
+- Separation is soft: units may overlap for a few frames. It keeps units apart,
+  not out of solids (that is `push_out`'s), and is zero while time is paused.
+- Of two units the heavier moves less; `Unit::new` weighs the radius squared.
+- Separation uses `par_iter`: it takes Bevy's `multi_threaded` feature in the
+  game to use more than one core.
+- **The overlay** (`--show-collision`, or `show`) draws the indexed footprints
+  in orange and the unit discs in cyan, flat, 5 cm above each entity's origin,
+  so sloped ground can hide parts of it. It needs the `gizmos` feature, and
+  Bevy's gizmo plugins with their rendering (`bevy_gizmos_render`, part of the
+  `3d` profile). Without the feature, `show` only logs a warning. Its tests run
+  with `cargo test -p gt_collision --features gizmos`.
+
 ## The shape of a game
 
 A game is three things:
