@@ -41,7 +41,8 @@ pub struct OrbitCamera(pub Orbit);
 pub struct OrbitControls {
     /// Dragging with this button rotates; with Shift held it pans.
     pub rotate_button: MouseButton,
-    /// Dragging with this button pans too.
+    /// Dragging with this button pans too. It wins over `rotate_button`: a game
+    /// that rotates with the middle button sets this to `None` or another one.
     pub pan_button: Option<MouseButton>,
     /// Keys that pan level over the ground, if any.
     pub pan_keys: Option<PanKeys>,
@@ -121,9 +122,10 @@ impl Plugin for OrbitCameraPlugin {
         if self.turn_keys {
             app.add_systems(
                 PostUpdate,
+                // Before the pan, so that it follows this frame's view.
                 turn_with_keys
                     .in_set(OrbitCameraSystems)
-                    .before(drive_orbit_cameras),
+                    .before(pan_with_keys_and_edge),
             );
         }
     }
@@ -589,5 +591,41 @@ mod tests {
         press_key(&mut app, KeyCode::KeyA);
         tenth_of_a_second(&mut app);
         assert_moved(&app, camera, right(), -3.0);
+    }
+
+    #[test]
+    fn a_held_rig_does_not_pan_with_keys_or_the_edge() {
+        let (mut app, camera) = app_controls(OrbitControls {
+            pan_keys: Some(PanKeys::default()),
+            ..edge_controls()
+        });
+        app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(|| false));
+        window(&mut app, Some(DVec2::new(2.0, 300.0)));
+        press_key(&mut app, KeyCode::KeyW);
+        tenth_of_a_second(&mut app);
+        assert!(app.world().resource::<Time>().delta_secs() > 0.0);
+        assert_eq!(orbit(&app, camera), Orbit::default());
+    }
+
+    #[test]
+    fn a_pan_follows_the_turn_of_the_same_frame() {
+        let (mut app, camera) = app_with(OrbitCameraPlugin { turn_keys: true });
+        app.world_mut().entity_mut(camera).insert(OrbitControls {
+            // D turns, so it must not pan too.
+            pan_keys: Some(PanKeys {
+                forward: KeyCode::ArrowUp,
+                right: KeyCode::ArrowRight,
+                ..default()
+            }),
+            ..default()
+        });
+        press_key(&mut app, KeyCode::KeyD);
+        press_key(&mut app, KeyCode::ArrowUp);
+        tenth_of_a_second(&mut app);
+
+        // One frame of both: 3 m forward along the turned view.
+        let yaw = orbit(&app, camera).yaw;
+        assert!((yaw - (Orbit::default().yaw + KEY_TURN_RATE * 0.1)).abs() < 1e-4);
+        assert_moved(&app, camera, [-yaw.sin(), 0.0, -yaw.cos()], 3.0);
     }
 }
