@@ -218,6 +218,40 @@ new Bevy uses, and expect the starters (which are Bevy code throughout) and
 
 Nothing yet: no upgrade since the template was built on 0.20.1.
 
+## Build times
+
+Measured 2026-12-07 on the phase 1a tree: Intel i7-9750H (6 cores, 12 threads), 30 GB RAM, rustc 1.100.0,
+Bevy 0.20.1, the `dataviz` starter. "Edited" means the file was touched so Cargo rebuilds that crate; a real edit to
+a crate this small costs the same.
+
+| Build | Time |
+|---|---|
+| `cargo build --profile playtest -p dataviz`, empty build folder, no sccache | 266 s |
+| the same with sccache on (it missed 2089 of 2180 crates: a new build folder gets few hits) | 295 s |
+| first `cargo dev` build (Bevy linked dynamically) | 238 s |
+| playtest rebuild, nothing changed | 0.2 s |
+| playtest rebuild, starter edited (recompiles `dataviz` only) | 1.5 s |
+| playtest rebuild, `gt_save` edited (recompiles `gt_save` and `dataviz`) | 1.6 s |
+| `cargo dev` rebuild, starter or `gt_save` edited | 0.8 s |
+| `cargo test -p gt_save --no-run`, warm | 1.8 s |
+| `cargo test --workspace --no-run`, warm | 5.0 s |
+| `pwq check`, the repo's first queue job (cold queue checkout) | 575 s |
+| `pwq gate`, the next job (warm queue checkout) | 22 s (fmt, clippy and all 127 tests) |
+
+What this means:
+
+- A cold build is Bevy and wgpu, about four and a half minutes, whatever the game. The split into crates does not
+  change it.
+- After that, an edit rebuilds only the crate it touches and the crates that use it. The stock crates and Bevy stay
+  built, so an edit costs seconds, in proportion to the size of the crate you touched.
+- So keep a game's own code in small crates as it grows. One large crate recompiles all of itself on any edit;
+  Roadside-Picnic is one ~192k-line crate and splits its playtest build into 16 codegen units to keep that near 36 s.
+- Build with the same feature set across commands. Cargo builds Bevy once per feature combination, so mixing
+  `cargo test -p <crate>` with whole-workspace builds can leave several Bevy builds in `target/`. `cargo test
+  --workspace` and `pwq gate` build it once.
+- The queue keeps one checkout per repository and its `target/` between jobs, so only a repository's first queue
+  job is cold.
+
 ## Consuming from another repo
 
 Depend on each crate you need through git, pinned to a commit of the local
