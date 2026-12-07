@@ -91,6 +91,7 @@ rm -f "$data/settings.txt"   # the walker keeps it, with the last run's rebind
   -t dataviz -c "$PWD" -b target/playtest/dataviz -r 'Game ready' \
   -i 'shot:start down:a sleep:1 up:a shot:turned
       key:Escape:0.1 sleep:1 shot:settings
+      down:a sleep:1 up:a
       key:Tab:0.1 key:Tab:0.1 key:Tab:0.1 sleep:0.3
       key:Return:0.1 sleep:0.3 key:F6:0.1 sleep:0.3
       key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:0.5
@@ -100,9 +101,13 @@ grep -qx 'keys.save = F6' "$data/settings.txt"
 test "$(grep -c 'Saved the view to Player(1)' target/playtest/walk-dataviz/game.log)" = 1
 ```
 
-The shots and `game.log` land in `target/playtest/walk-dataviz/`. Add `-f`
-before `--` for `frames.csv` (through the queue: `pwq verify -- -f`). Walker
-changes go into dark-factory, never into a copy here.
+The shots and `game.log` land in `target/playtest/walk-dataviz/`: `start` is the
+view at the start, `turned` the view after A turned it, `settings` the screen
+over that view, and `rebound` the closed screen after the rebind. A is held again
+while the screen is open, so `rebound` must show the same view as `settings`:
+the camera is held under the screen. Add `-f` before `--` for `frames.csv`
+(through the queue: `pwq verify -- -f`). Walker changes go into dark-factory,
+never into a copy here.
 
 A passing test run does not prove rendering, shaders or the feel of a control:
 walk the starter and look at the shots.

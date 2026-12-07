@@ -166,6 +166,9 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .action("save", Action::Save, Binding::Key(KeyCode::F5))
         .action("load", Action::Load, Binding::Key(KeyCode::F9))
         .action("settings", Action::Settings, Binding::Key(KeyCode::Escape))
+        .label("save", "Save view")
+        .label("load", "Load view")
+        .label("settings", "Settings")
         .volume_channel("effects", "Effects")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .defaults(Defaults {
@@ -603,10 +606,10 @@ mod tests {
     fn the_walks_keys_rebind_save_to_f6() {
         let scratch = Scratch::new("walk");
         let mut app = settings_app(&scratch.file());
-        use KeyCode::{ArrowDown, Enter, Escape, F5, F6, Tab};
+        use KeyCode::{ArrowDown, Enter, Escape, F5, F6, KeyA, Tab};
         for key_code in [
-            Escape, Tab, Tab, Tab, Enter, F6, ArrowDown, ArrowDown, ArrowDown, ArrowDown, Enter,
-            Escape,
+            Escape, KeyA, Tab, Tab, Tab, Enter, F6, ArrowDown, ArrowDown, ArrowDown, ArrowDown,
+            Enter, Escape,
         ] {
             tap(&mut app, key_code);
         }
