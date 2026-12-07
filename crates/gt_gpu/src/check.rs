@@ -85,7 +85,7 @@ impl Default for CheckMessages {
 impl PciGpu {
     pub(crate) fn label(&self) -> String {
         let vendor = if self.vendor == NVIDIA {
-            "NVIDIA GPU, "
+            "NVIDIA GPU "
         } else {
             ""
         };
@@ -228,7 +228,7 @@ mod tests {
     fn an_integrated_adapter_with_an_unusable_nvidia_bails_naming_both() {
         assert_eq!(
             judge(&intel(), &[INTEL_PCI, NVIDIA_PCI], false),
-            Verdict::Bail("unused: Intel UHD 630, NVIDIA GPU, PCI 10de:1f12".into())
+            Verdict::Bail("unused: Intel UHD 630, NVIDIA GPU PCI 10de:1f12".into())
         );
     }
 

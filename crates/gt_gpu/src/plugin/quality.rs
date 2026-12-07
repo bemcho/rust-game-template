@@ -14,9 +14,9 @@ use super::gpu_time::{GpuFrameTime, read_gpu_frame_time};
 use crate::args::{flag_value, has_flag};
 use crate::governor::{DEFAULT_LADDER, DEFAULT_START, Governor, Rung, Step, frame_budget_ms};
 
-/// The quality level in use and its rung's name. Read-only output: a game
-/// steers it with [`QualityCeiling`] and [`GpuGovernorPlugin::pin`], writing
-/// here moves nothing.
+/// The quality level in use and its rung's name. Output: a game steers it
+/// with [`QualityCeiling`] and [`GpuGovernorPlugin::pin`]. Writing here only
+/// re-sizes the shadow maps; the governor ignores it.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuQuality {
     pub level: usize,
