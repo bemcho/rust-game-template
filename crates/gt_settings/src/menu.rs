@@ -22,7 +22,7 @@ pub(crate) enum Tab {
 
 impl Tab {
     /// In the order of the enum, which indexes it.
-    const ALL: [Tab; 4] = [Tab::Display, Tab::Audio, Tab::Graphics, Tab::Controls];
+    pub(crate) const ALL: [Tab; 4] = [Tab::Display, Tab::Audio, Tab::Graphics, Tab::Controls];
 
     fn step(self, forward: bool) -> Tab {
         Self::ALL[wrap(self as usize, Self::ALL.len(), forward)]
@@ -42,6 +42,8 @@ pub(crate) enum MenuInput {
     Back,
     /// A click on a row: selects it and acts as Enter.
     Row(usize),
+    /// Selects a row and does nothing else, as a click beside its value does.
+    Select(usize),
     /// A click on a tab.
     Tab(Tab),
 }
@@ -261,6 +263,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             MenuInput::Delete => self.reset_selected(),
             MenuInput::Back => return self.back(),
             MenuInput::Row(row) => return self.click(row),
+            MenuInput::Select(row) => {
+                self.select_row(row);
+            }
         }
         Vec::new()
     }
@@ -275,9 +280,11 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
 
     /// Whether a display change is waiting to be kept. Safe to call every frame.
     /// When the wait ends without Keep, the screen shows the old display again.
+    /// The choice starts on Revert, so two quick Enters after Apply keep
+    /// nothing the player may not see.
     pub(crate) fn confirming(&mut self, on: bool) {
         if on {
-            self.confirm.get_or_insert(0);
+            self.confirm.get_or_insert(1);
         } else if self.confirm.take().is_some()
             && let Some(display) = self.unkept.take()
         {
@@ -407,11 +414,20 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
     }
 
     fn click(&mut self, row: usize) -> Vec<Effect<A, K>> {
+        if self.select_row(row) {
+            self.enter()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether there is such a row to select; a header is none.
+    fn select_row(&mut self, row: usize) -> bool {
         match self.items().get(row) {
-            None | Some(Item::Header(_)) => Vec::new(),
+            None | Some(Item::Header(_)) => false,
             Some(_) => {
                 self.select(row);
-                self.enter()
+                true
             }
         }
     }
@@ -423,6 +439,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             MenuInput::Right => self.select(1),
             MenuInput::Enter => return self.enter(),
             MenuInput::Row(row) => return self.click(row),
+            MenuInput::Select(row) => {
+                self.select_row(row);
+            }
             MenuInput::Back => return vec![Effect::Revert],
             _ => {}
         }
@@ -457,6 +476,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             Item::Mode => {
                 let mode = &mut self.staged.display.mode;
                 *mode = MODES[wrap(*mode as usize, MODES.len(), forward)];
+                self.offer_size();
             }
             Item::Resolution => self.change_resolution(forward),
             Item::VSync => self.staged.display.vsync = !self.staged.display.vsync,
@@ -470,12 +490,35 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         Vec::new()
     }
 
+    /// The sizes the staged mode offers; borderless has no choice.
+    fn sizes(&self) -> &[PixelSize] {
+        match self.staged.display.mode {
+            DisplayMode::Fullscreen => self.choices.fullscreen.as_slice(),
+            DisplayMode::Windowed => self.choices.windowed.as_slice(),
+            DisplayMode::Borderless => &[],
+        }
+    }
+
+    /// After a mode change: a size the new mode does not offer becomes the
+    /// nearest one by area (the later in the list on a tie).
+    fn offer_size(&mut self) {
+        let current = self.staged.display.size;
+        let area = |size: PixelSize| u64::from(size.width) * u64::from(size.height);
+        let sizes = self.sizes();
+        if sizes.contains(&current) {
+            return;
+        }
+        let nearest = sizes
+            .iter()
+            .rev()
+            .min_by_key(|&&size| area(size).abs_diff(area(current)));
+        if let Some(&size) = nearest {
+            self.staged.display.size = size;
+        }
+    }
+
     fn change_resolution(&mut self, forward: bool) {
-        let sizes = match self.staged.display.mode {
-            DisplayMode::Fullscreen => &self.choices.fullscreen,
-            DisplayMode::Windowed => &self.choices.windowed,
-            DisplayMode::Borderless => return,
-        };
+        let sizes = self.sizes();
         let current = self.staged.display.size;
         let next = match sizes.iter().position(|&size| size == current) {
             Some(at) => wrap(at, sizes.len(), forward),
@@ -905,6 +948,49 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_change_moves_the_size_into_the_new_modes_list() {
+        let mut values = values();
+        values.display.mode = DisplayMode::Fullscreen;
+        values.display.size = size(2560, 1440);
+        let mut menu = open_with(&values, &table());
+        go(&mut menu, Tab::Display, "Mode");
+        // Fullscreen to windowed: 2560x1440 is not offered, 1600x900 is nearest by area.
+        menu.input(MenuInput::Right);
+        assert_eq!(value_of(&menu, "Resolution"), "1600x900");
+        // Through borderless on to fullscreen: 1600x900 is not offered there,
+        // and 1280x720 is nearer by area than 1920x1080.
+        press(&mut menu, &[MenuInput::Right, MenuInput::Right]);
+        assert_eq!(value_of(&menu, "Mode"), "fullscreen");
+        assert_eq!(value_of(&menu, "Resolution"), "1280x720");
+        // Back to windowed, which offers 1280x720 too: it stays.
+        press(&mut menu, &[MenuInput::Left, MenuInput::Left]);
+        assert_eq!(value_of(&menu, "Mode"), "windowed");
+        assert_eq!(value_of(&menu, "Resolution"), "1280x720");
+    }
+
+    #[test]
+    fn select_moves_to_a_row_and_does_nothing_else() {
+        let mut menu = open();
+        menu.input(MenuInput::Tab(Tab::Controls));
+        assert_eq!(menu.input(MenuInput::Select(1)), []);
+        assert_eq!(selected_label(&menu), "Crouch");
+        // The header and a row that is not there.
+        assert_eq!(
+            press(&mut menu, &[MenuInput::Select(3), MenuInput::Select(99)]),
+            []
+        );
+        assert_eq!(selected_label(&menu), "Crouch");
+        // How a click on an action's Reset works: select, then Delete.
+        capture(&mut menu, "Jump", 'x');
+        press(&mut menu, &[MenuInput::Select(0), MenuInput::Delete]);
+        assert_eq!(value_of(&menu, "Jump"), "< >");
+
+        let mut menu = confirming_borderless();
+        assert_eq!(menu.input(MenuInput::Select(0)), []);
+        assert_eq!(menu.input(MenuInput::Enter), [Effect::Keep]);
+    }
+
+    #[test]
     fn borderless_shows_the_monitor_size_as_fixed() {
         let mut menu = open();
         go(&mut menu, Tab::Display, "Mode");
@@ -1072,13 +1158,15 @@ mod tests {
                 ("Revert", "", RowKind::Button),
             ])
         );
-        assert_eq!(menu.input(MenuInput::Enter), [Effect::Keep]);
-        menu.input(MenuInput::Right);
-        // The plugin says it again every frame, which must not move the choice.
-        menu.confirming(true);
+        // Revert first, so two quick Enters after Apply keep nothing unseen.
+        assert_eq!(menu.selected(), 1);
         assert_eq!(menu.input(MenuInput::Enter), [Effect::Revert]);
         menu.input(MenuInput::Left);
-        assert_eq!(menu.selected(), 0);
+        // The plugin says it again every frame, which must not move the choice.
+        menu.confirming(true);
+        assert_eq!(menu.input(MenuInput::Enter), [Effect::Keep]);
+        menu.input(MenuInput::Right);
+        assert_eq!(menu.selected(), 1);
         assert_eq!(menu.input(MenuInput::Back), [Effect::Revert]);
         assert_eq!(menu.input(MenuInput::Row(1)), [Effect::Revert]);
         assert_eq!(menu.input(MenuInput::Row(0)), [Effect::Keep]);
@@ -1092,7 +1180,7 @@ mod tests {
     #[test]
     fn a_kept_display_stays_in_the_menu() {
         let mut menu = confirming_borderless();
-        menu.input(MenuInput::Enter);
+        press(&mut menu, &[MenuInput::Left, MenuInput::Enter]);
         menu.confirming(false);
         assert_eq!(selected_label(&menu), "Apply");
         assert_eq!(value_of(&menu, "Mode"), "borderless");
