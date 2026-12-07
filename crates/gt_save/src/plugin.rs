@@ -86,6 +86,9 @@ pub enum StartChoice {
 /// Saves and loads the game's `T` in slots, written as text by `codec`.
 ///
 /// Add after `DefaultPlugins`: `build` logs.
+///
+/// Send `AppExit` before `Last` (e.g. from `Update`): the quit autosave is
+/// asked for in `Last` and misses an exit sent after that.
 pub struct SavePlugin<T, C, S> {
     pub game_id: String,
     /// How many slots the player saves into by hand, beside the autosave.
@@ -100,7 +103,8 @@ pub struct SavePlugin<T, C, S> {
     /// autosaves only there, and `--continue` loads on entering it.
     pub in_game: S,
     pub start: StartChoice,
-    /// Where the save files go; `None` is `saves/` in the game's data folder.
+    /// The save folder itself: the files go straight into it, with no
+    /// `saves/` inside. `None` is the default, `<data>/<game-id>/saves/`.
     pub dir: Option<PathBuf>,
 }
 
@@ -135,8 +139,9 @@ impl<T, C, S> SavePlugin<T, C, S> {
         }
     }
 
-    /// Keeps the save files in `dir` instead of the game's data folder (for
-    /// tests and the walker).
+    /// Keeps the save files in `dir` (for tests and the walker). `dir` is the
+    /// save folder itself: the files go straight into it, with no `saves/`
+    /// inside, unlike the default `<data>/<game-id>/saves/`.
     pub fn with_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.dir = Some(dir.into());
         self
@@ -452,7 +457,7 @@ mod tests {
         assert_eq!(start(&["--vram", "6", "--new"]), StartChoice::New);
         assert_eq!(start(&["--continue"]), StartChoice::Continue);
         assert_eq!(start(&["--new", "--continue"]), StartChoice::Continue);
-        let plugin = Scratch::new("args").plugin();
+        let plugin = SavePlugin::from_args([], "test-game", RonCodec, snapshot, Screen::Playing);
         assert_eq!(plugin.player_slots, 6);
         assert_eq!(plugin.autosave_every, None);
     }
@@ -559,9 +564,9 @@ mod tests {
         assert_eq!(seen(&app).save_failed, []);
     }
 
-    /// Whether the autosave exists after a frame of 0 s and one of 61 s.
-    fn autosaved_after_61_s(hold: bool) -> bool {
-        let scratch = Scratch::new(&format!("autosave-{hold}"));
+    #[test]
+    fn autosave_fires_after_the_interval_unless_held() {
+        let scratch = Scratch::new("autosave");
         let plugin = SavePlugin {
             autosave_every: Some(Duration::from_secs(60)),
             ..scratch.plugin()
@@ -571,20 +576,23 @@ mod tests {
         app.world_mut()
             .resource_mut::<Time<Virtual>>()
             .set_max_delta(Duration::from_secs(120));
-        if hold {
-            app.insert_resource(AutosaveHold);
-        }
         // The first frame takes no time.
         run(&mut app, 1);
         assert_eq!(scratch.progress(Slot::Autosave), None, "too early");
-        run(&mut app, 1);
-        scratch.progress(Slot::Autosave).is_some()
-    }
 
-    #[test]
-    fn autosave_fires_after_the_interval_unless_held() {
-        assert!(autosaved_after_61_s(false));
-        assert!(!autosaved_after_61_s(true));
+        app.insert_resource(AutosaveHold);
+        run(&mut app, 1);
+        assert_eq!(scratch.progress(Slot::Autosave), None, "held");
+
+        app.world_mut().remove_resource::<AutosaveHold>();
+        run(&mut app, 1);
+        assert_eq!(
+            scratch.progress(Slot::Autosave),
+            Some(Progress { hours: 7 })
+        );
+        // `Saved` is sent in `Last`, so it is collected the next frame.
+        run(&mut app, 1);
+        assert_eq!(seen(&app).saved, [Slot::Autosave]);
     }
 
     #[test]
