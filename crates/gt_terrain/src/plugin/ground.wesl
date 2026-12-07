@@ -1,10 +1,13 @@
 // The ground, coloured by height and slope and mottled by noise, with no
 // textures, then lit, shadowed and fogged as any standard material.
 
-import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
-    pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+import bevy_pbr::{
+    decal::clustered::apply_decals,
+    render::{
+        forward_io::{VertexOutput, FragmentOutput},
+        pbr_fragment::pbr_input_from_standard_material,
+        pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    },
 };
 
 // `GroundParams` of ground.rs.
@@ -57,6 +60,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     let noise = 0.6 * value_noise(at.xz / BROAD_PATCH) + 0.4 * value_noise(at.xz / FINE_PATCH);
     pbr_input.material.base_color = vec4<f32>(base * (1.0 + MOTTLE * noise), 1.0);
+    // Over the ground's colour, which would otherwise paint them out.
+    apply_decals(&pbr_input);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);

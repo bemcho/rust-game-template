@@ -14,7 +14,8 @@ use wesl::error::ResolveError;
 use wesl::syntax::{ModulePath, PathOrigin};
 use wesl::{CompileOptions, Resolver};
 
-/// The Bevy whose shaders are imported: the workspace's.
+/// The Bevy whose shaders are imported: the workspace's, as
+/// `the_imported_bevy_is_the_locked_one` holds it to be.
 const BEVY: &str = "0.20.1";
 
 /// The shader defs Bevy sets in the forward pass for a mesh with positions and
@@ -99,8 +100,9 @@ fn ground_wesl() -> String {
     fs::read_to_string(file).expect("the ground shader")
 }
 
-/// Compiles `shader` with the flags above and `more`, and validates it.
-fn check(shader: &str, more: &[&str]) -> Result<(), String> {
+/// Compiles `shader` with the flags above and `more`, validates it and returns
+/// the WGSL.
+fn check(shader: &str, more: &[&str]) -> Result<String, String> {
     let mut options = CompileOptions {
         imports: true,
         condcomp: true,
@@ -135,7 +137,24 @@ fn check(shader: &str, more: &[&str]) -> Result<(), String> {
     )
     .validate(&module)
     .map_err(|error| format!("naga: {}", error.emit_to_string(&wgsl)))?;
-    Ok(())
+    Ok(wgsl)
+}
+
+/// The registry keeps old versions, so after an upgrade a stale [`BEVY`] would
+/// go on checking the shader against the old modules.
+#[test]
+fn the_imported_bevy_is_the_locked_one() {
+    let lock = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    let lock = fs::read_to_string(lock).expect("the workspace's Cargo.lock");
+    let mut lines = lock.lines();
+    let mut locked = Vec::new();
+    while let Some(line) = lines.next() {
+        if line == r#"name = "bevy_pbr""# {
+            locked.extend(lines.next());
+        }
+    }
+
+    assert_eq!(locked, [format!(r#"version = "{BEVY}""#)]);
 }
 
 #[test]
@@ -146,6 +165,15 @@ fn the_ground_shader_compiles_for_the_forward_pass() {
 #[test]
 fn the_ground_shader_compiles_with_distance_fog() {
     check(&ground_wesl(), &["DISTANCE_FOG"]).unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn the_ground_takes_clustered_decals() {
+    let wgsl = check(&ground_wesl(), &["CLUSTERED_DECALS_ARE_USABLE"])
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    // Unused declarations are stripped, so the fragment reads the decals.
+    assert!(wgsl.contains("clustered_decal_textures"), "no decals");
 }
 
 #[test]
