@@ -15,7 +15,7 @@ use crate::args::flag_value;
 use crate::bindings::{ActionDef, BindingTable, RebindError};
 use crate::file;
 use crate::folder::data_folder;
-use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values};
+use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key};
 
 use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};
@@ -53,12 +53,13 @@ pub struct SetGameValue {
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresetChanged(pub usize);
 
-/// A change was applied and the file written.
+/// A change was applied (and the file written, if it can be).
 #[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingsChanged;
 
 /// Bind `binding` to `action`. The action of the same group that had it takes
-/// `action`'s old binding. F12 is refused.
+/// `action`'s old binding. F12, and a binding that has no name in the file, are
+/// refused.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rebind<A> {
     pub action: A,
@@ -171,8 +172,8 @@ impl<A: Copy + Eq + Send + Sync + 'static> Bindings<A> {
         })
     }
 
-    /// The `keys.*` entries to write: one per action that has a name in the
-    /// file, in declaration order.
+    /// The `keys.*` entries to write, one per action in declaration order.
+    /// (`build` and `Rebind` take no binding without a name.)
     fn entries(&self) -> impl Iterator<Item = (String, String)> + '_ {
         self.table
             .bound()
@@ -316,11 +317,16 @@ struct Loaded<A: Send + Sync + 'static> {
 impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
     /// Panics on what the game declared wrongly.
     fn load(&self) -> Loaded<A> {
+        self.load_from(self.path())
+    }
+
+    /// [`Self::load`] from this file, or with why there is none.
+    fn load_from(&self, path: Result<PathBuf, String>) -> Loaded<A> {
+        self.check_names();
         let mut table = BindingTable::new(self.actions.clone(), RESERVED.to_vec())
             .unwrap_or_else(|error| panic!("gt_settings: {error}"));
         let schema = self.schema();
         let mut warnings = Vec::new();
-        let path = self.path();
         let text = match &path {
             Ok(path) => read_text(path, &mut warnings),
             Err(error) => {
@@ -351,6 +357,29 @@ impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
                 unknown_keys,
             },
             warnings,
+        }
+    }
+
+    /// Panics on a name or a default binding the file could not hold: the
+    /// player's choice would be lost on the next start.
+    fn check_names(&self) {
+        let check = |what: &str, name: &str| {
+            assert!(
+                is_file_key(name),
+                "gt_settings: {what} name {name:?} is empty or holds `=`, `#` or a space"
+            );
+        };
+        for def in &self.actions {
+            check("action", &def.name);
+            assert!(
+                binding_name(def.default).is_some(),
+                "gt_settings: action {} defaults to {}, which has no name in the file",
+                def.name,
+                display_name(def.default)
+            );
+        }
+        for (name, _) in &self.channels {
+            check("volume channel", name);
         }
     }
 
@@ -539,6 +568,13 @@ fn apply_rebind<A: Copy + Eq + Send + Sync + 'static>(
     mut rebound: MessageWriter<Rebound<A>>,
 ) {
     for &Rebind { action, binding } in requests.read() {
+        if binding_name(binding).is_none() {
+            warn!(
+                "settings: {} has no name in the file; ignored",
+                display_name(binding)
+            );
+            continue;
+        }
         match bindings.table.rebind(action, binding) {
             Ok(swapped_with) => {
                 dirty.0 = true;
@@ -922,6 +958,78 @@ mod tests {
         let _ = SettingsPlugin::<()>::new("test-game")
             .volume_channel("music", "Music")
             .volume_channel("music", "Tunes");
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: action name \"a=b\"")]
+    fn an_action_name_the_file_cannot_hold_panics_in_build() {
+        let scratch = Scratch::new("an_action_name_the_file_cannot_hold_panics_in_build");
+        let binding = Binding::Key(KeyCode::KeyL);
+        let _ = app(plugin_for_test(&scratch).action_in("x", "a=b", Crouch, binding));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: volume channel name \"the voices\"")]
+    fn a_channel_name_the_file_cannot_hold_panics_in_build() {
+        let scratch = Scratch::new("a_channel_name_the_file_cannot_hold_panics_in_build");
+        let _ = app(plugin_for_test(&scratch).volume_channel("the voices", "Voices"));
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "gt_settings: action add defaults to NumpadAdd, which has no name in the file"
+    )]
+    fn a_default_binding_the_file_cannot_name_panics_in_build() {
+        let scratch = Scratch::new("a_default_binding_the_file_cannot_name_panics_in_build");
+        let plugin = SettingsPlugin::new("test-game").file(scratch.file());
+        let _ = app(plugin.action("add", Jump, Binding::Key(KeyCode::NumpadAdd)));
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_costs_only_its_line() {
+        let scratch = Scratch::new("a_byte_that_is_not_utf8_costs_only_its_line");
+        scratch.put("");
+        fs::write(
+            scratch.file(),
+            b"volume.master = \xff\ndisplay.vsync = off\ngame.name = Ren\xe9\n",
+        )
+        .expect("written");
+        let mut app = app(plugin_for_test(&scratch));
+        assert!(!settings(&app).display().vsync);
+        assert_eq!(settings(&app).game_value("name"), Some("Ren\u{fffd}"));
+
+        send(&mut app, SetPreset(1));
+        let text = scratch.text();
+        for line in ["display.vsync = off", "game.name = Ren\u{fffd}"] {
+            assert!(text.contains(line), "{line} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn without_a_path_the_defaults_apply_and_nothing_is_written() {
+        let scratch = Scratch::new("without_a_path_the_defaults_apply_and_nothing_is_written");
+        let no_folder = || Err("no data folder".to_owned());
+        let loaded = plugin_for_test(&scratch).load_from(no_folder());
+        assert_eq!(loaded.warnings, ["Settings cannot be kept: no data folder"]);
+        assert_eq!(loaded.settings.display(), DisplaySettings::default());
+
+        let mut app = app(plugin_for_test(&scratch));
+        app.world_mut().resource_mut::<SettingsFile>().path = no_folder();
+        send(&mut app, SetPreset(1));
+        assert_eq!(settings(&app).preset(), 1);
+        assert_eq!(seen(&app).changes, 1);
+        assert!(!scratch.0.exists());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_warns_and_gives_the_defaults() {
+        let scratch = Scratch::new("a_file_that_cannot_be_read_warns_and_gives_the_defaults");
+        scratch.put("display.vsync = off\n");
+        // A folder is there, and cannot be read as a file.
+        let loaded = plugin_for_test(&scratch).file(scratch.0.clone()).load();
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(loaded.warnings[0].starts_with("Settings cannot be read:"));
+        assert_eq!(loaded.settings.display(), DisplaySettings::default());
     }
 
     #[test]

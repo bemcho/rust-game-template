@@ -42,9 +42,11 @@ pub(crate) fn render(entries: &[(String, String)]) -> String {
     text
 }
 
+/// The file's text. Bytes that are not UTF-8, say from a hand edit, are
+/// replaced, so the other lines are still read and are written back.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read(path: &Path) -> io::Result<String> {
-    std::fs::read_to_string(path)
+    std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Writes the text to a `.tmp` file of the same name beside the file, then

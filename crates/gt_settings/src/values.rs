@@ -232,8 +232,7 @@ impl Values {
     /// Stores one of the game's own values. A key or value one line of the
     /// file could not hold is refused.
     pub(crate) fn set_game_value(&mut self, key: &str, value: &str) -> Result<(), String> {
-        let bad_key = |c: char| c == '=' || c == '#' || c.is_whitespace();
-        if key.is_empty() || key.contains(bad_key) {
+        if !is_file_key(key) {
             return Err(format!(
                 "settings: game value key {key:?} is empty or holds `=`, `#` or a space; ignored"
             ));
@@ -308,6 +307,12 @@ impl Values {
             .find(|(name, _)| name == channel)
             .map(|(_, volume)| volume)
     }
+}
+
+/// Whether one line of the file can hold `name` as (part of) a key.
+pub(crate) fn is_file_key(name: &str) -> bool {
+    let breaks = |c: char| c == '=' || c == '#' || c.is_whitespace();
+    !name.is_empty() && !name.contains(breaks)
 }
 
 /// Puts a good value in `slot`. A bad one leaves the default there.

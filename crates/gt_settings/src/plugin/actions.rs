@@ -286,6 +286,17 @@ mod tests {
     }
 
     #[test]
+    fn a_binding_the_file_cannot_name_is_refused() {
+        let scratch = Scratch::new("a_binding_the_file_cannot_name_is_refused");
+        let mut app = rebinding_app(plugin_for_test(&scratch));
+        rebind(&mut app, Jump, Binding::Key(KeyCode::NumpadAdd));
+        assert_eq!(binding(&app, Jump), SPACE);
+        assert_eq!(rebounds(&app), []);
+        assert_eq!(seen(&app).changes, 0);
+        assert!(!scratch.file().exists());
+    }
+
+    #[test]
     fn an_undeclared_action_is_neither_rebound_nor_reset() {
         let scratch = Scratch::new("an_undeclared_action_is_neither_rebound_nor_reset");
         let only_jump = SettingsPlugin::new("test-game")
