@@ -1,6 +1,7 @@
 //! The Bevy side: the plugin, the `Settings` and `Bindings` resources, the
 //! messages, and the settings file, read in `build` and written on change.
 
+mod actions;
 mod keys;
 
 use std::hash::Hash;
@@ -11,12 +12,14 @@ use bevy::input::InputSystems;
 use bevy::prelude::*;
 
 use crate::args::flag_value;
-use crate::bindings::{ActionDef, BindingTable};
+use crate::bindings::{ActionDef, BindingTable, RebindError};
 use crate::file;
 use crate::folder::data_folder;
 use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values};
 
-pub use keys::{Binding, display_name};
+use actions::read_actions;
+pub use actions::{Actions, SettingsOpen, settings_closed};
+pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name};
 use keys::{binding_name, parse_binding};
 
 /// `key = value` pairs of the file.
@@ -54,10 +57,31 @@ pub struct PresetChanged(pub usize);
 #[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingsChanged;
 
+/// Bind `binding` to `action`. The action of the same group that had it takes
+/// `action`'s old binding. F12 is refused.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rebind<A> {
+    pub action: A,
+    pub binding: Binding,
+}
+
+/// Give one action its default binding again, swapping as [`Rebind`] does, or
+/// all of them (`None`).
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResetBindings<A>(pub Option<A>);
+
+/// A [`Rebind`] was applied.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rebound<A> {
+    pub action: A,
+    /// The action that took `action`'s old binding.
+    pub swapped_with: Option<A>,
+}
+
 /// In `PreUpdate`: `Apply` after Bevy's input, then `Actions`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsSystems {
-    /// The `Set*` messages are applied and the file written.
+    /// The `Set*` and rebinding messages are applied and the file written.
     Apply,
     /// The actions are read from the input.
     Actions,
@@ -411,6 +435,10 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             .add_message::<SetGameValue>()
             .add_message::<PresetChanged>()
             .add_message::<SettingsChanged>()
+            .add_message::<Rebind<A>>()
+            .add_message::<ResetBindings<A>>()
+            .add_message::<Rebound<A>>()
+            .init_resource::<Actions<A>>()
             .configure_sets(
                 PreUpdate,
                 (
@@ -422,11 +450,21 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             .add_systems(
                 PreUpdate,
                 (
-                    (apply_volume, apply_preset, apply_game_value),
+                    (
+                        apply_volume,
+                        apply_preset,
+                        apply_game_value,
+                        // In this order, so "reset all, then bind" works in one frame.
+                        (apply_reset_bindings::<A>, apply_rebind::<A>).chain(),
+                    ),
                     write_settings::<A>,
                 )
                     .chain()
                     .in_set(SettingsSystems::Apply),
+            )
+            .add_systems(
+                PreUpdate,
+                read_actions::<A>.in_set(SettingsSystems::Actions),
             );
     }
 }
@@ -479,6 +517,47 @@ fn apply_game_value(
     }
 }
 
+fn apply_reset_bindings<A: Copy + Eq + Send + Sync + 'static>(
+    mut requests: MessageReader<ResetBindings<A>>,
+    mut bindings: ResMut<Bindings<A>>,
+    mut dirty: ResMut<Dirty>,
+) {
+    for &ResetBindings(action) in requests.read() {
+        if action.is_some_and(|action| bindings.table.binding(action).is_none()) {
+            warn!("settings: a reset of an action that was never declared; ignored");
+            continue;
+        }
+        bindings.table.reset(action);
+        dirty.0 = true;
+    }
+}
+
+fn apply_rebind<A: Copy + Eq + Send + Sync + 'static>(
+    mut requests: MessageReader<Rebind<A>>,
+    mut bindings: ResMut<Bindings<A>>,
+    mut dirty: ResMut<Dirty>,
+    mut rebound: MessageWriter<Rebound<A>>,
+) {
+    for &Rebind { action, binding } in requests.read() {
+        match bindings.table.rebind(action, binding) {
+            Ok(swapped_with) => {
+                dirty.0 = true;
+                rebound.write(Rebound {
+                    action,
+                    swapped_with,
+                });
+            }
+            Err(RebindError::Reserved) => warn!(
+                "settings: {} can never be bound; ignored",
+                display_name(binding)
+            ),
+            Err(RebindError::UnknownAction) => {
+                warn!("settings: a rebind of an action that was never declared; ignored")
+            }
+        }
+    }
+}
+
 /// Writes the file once, after every change of the frame is applied.
 pub(crate) fn write_settings<A: Copy + Eq + Send + Sync + 'static>(
     mut dirty: ResMut<Dirty>,
@@ -508,10 +587,12 @@ pub(crate) fn write_settings<A: Copy + Eq + Send + Sync + 'static>(
 mod tests {
     use std::fs;
 
+    use bevy::input::InputPlugin;
+
     use super::*;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    enum TestAction {
+    pub(super) enum TestAction {
         Jump,
         Crouch,
         Drive,
@@ -521,27 +602,27 @@ mod tests {
     const SPACE: Binding = Binding::Key(KeyCode::Space);
 
     /// A folder of the test's own, removed when the test ends.
-    struct Scratch(PathBuf);
+    pub(super) struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(test: &str) -> Self {
+        pub(super) fn new(test: &str) -> Self {
             let name = format!("gt_settings-plugin-{}-{test}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             let _ = fs::remove_dir_all(&dir);
             Self(dir)
         }
 
-        fn file(&self) -> PathBuf {
+        pub(super) fn file(&self) -> PathBuf {
             self.0.join("settings.txt")
         }
 
-        fn put(&self, text: &str) {
+        pub(super) fn put(&self, text: &str) {
             fs::create_dir_all(&self.0).expect("made");
             fs::write(self.file(), text).expect("written");
         }
 
         /// The file's text; empty if there is none.
-        fn text(&self) -> String {
+        pub(super) fn text(&self) -> String {
             fs::read_to_string(self.file()).unwrap_or_default()
         }
     }
@@ -554,7 +635,7 @@ mod tests {
 
     /// Jump and crouch in the unnamed group, drive in its own; a music channel;
     /// the presets Auto, Low and High.
-    fn plugin_for_test(scratch: &Scratch) -> SettingsPlugin<TestAction> {
+    pub(super) fn plugin_for_test(scratch: &Scratch) -> SettingsPlugin<TestAction> {
         SettingsPlugin::new("test-game")
             .file(scratch.file())
             .action("jump", Jump, SPACE)
@@ -567,9 +648,9 @@ mod tests {
 
     /// Every message the plugin sent, collected each frame.
     #[derive(Resource, Default)]
-    struct Seen {
-        presets: Vec<usize>,
-        changes: usize,
+    pub(super) struct Seen {
+        pub(super) presets: Vec<usize>,
+        pub(super) changes: usize,
     }
 
     fn collect(
@@ -582,9 +663,9 @@ mod tests {
     }
 
     /// The app after its first frame.
-    fn app(plugin: SettingsPlugin<TestAction>) -> App {
+    pub(super) fn app(plugin: SettingsPlugin<TestAction>) -> App {
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
+        app.add_plugins((MinimalPlugins, InputPlugin))
             .init_resource::<Seen>()
             .add_systems(Update, collect)
             .add_plugins(plugin);
@@ -593,7 +674,7 @@ mod tests {
     }
 
     /// Sends `message` and runs one frame.
-    fn send<M: Message>(app: &mut App, message: M) {
+    pub(super) fn send<M: Message>(app: &mut App, message: M) {
         app.world_mut().write_message(message);
         app.update();
     }
@@ -602,7 +683,7 @@ mod tests {
         app.world().resource::<Settings>()
     }
 
-    fn seen(app: &App) -> &Seen {
+    pub(super) fn seen(app: &App) -> &Seen {
         app.world().resource::<Seen>()
     }
 

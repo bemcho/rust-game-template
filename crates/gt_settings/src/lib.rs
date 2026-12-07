@@ -15,8 +15,9 @@ mod values;
 pub use countdown::CONFIRM_SECONDS;
 pub use folder::data_folder;
 pub use plugin::{
-    Binding, Bindings, BoundAction, PresetChanged, SetGameValue, SetPreset, SetVolume, Settings,
-    SettingsChanged, SettingsPlugin, SettingsSystems, display_name,
+    Actions, Binding, Bindings, BoundAction, Capture, CaptureStart, PresetChanged, Rebind, Rebound,
+    ResetBindings, SetGameValue, SetPreset, SetVolume, Settings, SettingsChanged, SettingsOpen,
+    SettingsPlugin, SettingsSystems, capture_binding, display_name, settings_closed,
 };
 pub use resolution::{WINDOWED_SIZES, resolution_choices, windowed_size_choices};
 pub use values::{Defaults, DisplayMode, DisplaySettings, PixelSize};
