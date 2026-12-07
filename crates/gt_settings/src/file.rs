@@ -6,8 +6,10 @@ use std::path::Path;
 const HEADER: &str = "# Written by the game; safe to edit while it is not running.";
 
 /// The entries in file order, then one warning per line that is not one. A
-/// repeated key keeps its first place and its last value.
+/// repeated key keeps its first place and its last value. A byte order mark,
+/// which some editors put first, is skipped.
 pub(crate) fn parse(text: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut entries: Vec<(String, String)> = Vec::new();
     let mut warnings = Vec::new();
     for (number, line) in (1..).zip(text.lines()) {
@@ -45,15 +47,15 @@ pub(crate) fn read(path: &Path) -> io::Result<String> {
     std::fs::read_to_string(path)
 }
 
-/// Writes `settings.tmp` beside the file, then swaps it in, so a failed write
-/// leaves the old text. Not synced to disk: a lost settings change is harmless,
-/// and the game writes while it is running.
+/// Writes the text to a `.tmp` file of the same name beside the file, then
+/// swaps it in, so a failed write leaves the old text. Not synced to disk: a
+/// lost settings change is harmless, and the game writes while it is running.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let fresh = path.with_file_name("settings.tmp");
+    let fresh = path.with_extension("tmp");
     std::fs::write(&fresh, text)?;
     std::fs::rename(fresh, path)
 }
@@ -124,6 +126,13 @@ mod tests {
     }
 
     #[test]
+    fn parse_ignores_a_byte_order_mark() {
+        let (parsed, warnings) = parse("\u{feff}version = 1\n");
+        assert_eq!(parsed, entries(&[("version", "1")]));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
     fn render_writes_the_header_then_each_entry() {
         assert_eq!(
             render(&entries(&[("a", "1"), ("b", "x y")])),
@@ -152,6 +161,16 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, ["settings.txt"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_atomic_names_the_temp_file_after_the_file() {
+        let dir = scratch("write_atomic_names_the_temp_file_after_the_file");
+        // A folder where the temp file would go makes the write fail.
+        fs::create_dir_all(dir.join("mine.tmp")).unwrap();
+        assert!(write_atomic(&dir.join("mine.txt"), "a = 1\n").is_err());
+        write_atomic(&dir.join("settings.txt"), "a = 1\n").unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 

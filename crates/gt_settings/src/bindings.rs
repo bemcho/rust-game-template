@@ -34,6 +34,12 @@ impl<A: Copy + Eq, K: Copy + Eq> BindingTable<A, K> {
             if earlier.iter().any(|other| other.name == def.name) {
                 return Err(format!("two actions are named {}", def.name));
             }
+            if let Some(other) = earlier.iter().find(|other| other.action == def.action) {
+                return Err(format!(
+                    "actions {} and {} are one action declared twice",
+                    other.name, def.name
+                ));
+            }
             if let Some(other) = earlier
                 .iter()
                 .find(|other| other.group == def.group && other.default == def.default)
@@ -91,14 +97,13 @@ impl<A: Copy + Eq, K: Copy + Eq> BindingTable<A, K> {
     }
 
     /// Takes the stored keys by action name and returns a warning for each thing it could not take.
-    /// Swaps are not applied here: the stored keys are judged together, once all are in.
+    /// Swaps are not applied here: the stored keys are judged together, once all are in. Expects a
+    /// fresh table: a key already rebound counts in the clash check like a stored one.
     pub fn load(&mut self, stored: &[(String, K)]) -> Vec<String> {
         let mut warnings = Vec::new();
         for (name, key) in stored {
             let Some(i) = self.defs.iter().position(|def| def.name == *name) else {
-                warnings.push(format!(
-                    "settings: keys.{name}: no such action; using nothing from it"
-                ));
+                warnings.push(format!("settings: keys.{name}: no such action; ignored"));
                 continue;
             };
             if self.reserved.contains(key) {
@@ -232,6 +237,13 @@ mod tests {
     }
 
     #[test]
+    fn new_refuses_a_repeated_action() {
+        let defs = vec![def(Jump, "jump", "", ' '), def(Jump, "leap", "air", 'l')];
+        let error = BindingTable::new(defs, vec![]).unwrap_err();
+        assert_eq!(error, "actions jump and leap are one action declared twice");
+    }
+
+    #[test]
     fn new_refuses_a_reserved_default() {
         let defs = vec![def(Jump, "jump", "", '!')];
         let error = BindingTable::new(defs, vec!['!']).unwrap_err();
@@ -329,6 +341,23 @@ mod tests {
     }
 
     #[test]
+    fn loading_clashes_in_two_groups_resets_both() {
+        let mut table = table();
+        table.defs.push(def(Walk, "walk.forward", "drive", 's'));
+        table.keys.push('s');
+        let warnings = table.load(&stored(&[
+            ("jump", 'x'),
+            ("crouch", 'x'),
+            ("drive.forward", 'y'),
+            ("walk.forward", 'y'),
+        ]));
+        assert_eq!(keys(&table), [' ', 'c', 'e', 'w', 's']);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("group \"\""), "{warnings:?}");
+        assert!(warnings[1].contains("group \"drive\""), "{warnings:?}");
+    }
+
+    #[test]
     fn loading_a_key_that_is_another_actions_default_resets_that_group() {
         let mut table = table();
         let warnings = table.load(&stored(&[("interact", 'c')]));
@@ -352,10 +381,7 @@ mod tests {
         let mut table = table();
         let warnings = table.load(&stored(&[("fly", 'f'), ("jump", 'j')]));
         assert_eq!(keys(&table), ['j', 'c', 'e', 'w']);
-        assert_eq!(
-            warnings,
-            ["settings: keys.fly: no such action; using nothing from it"]
-        );
+        assert_eq!(warnings, ["settings: keys.fly: no such action; ignored"]);
     }
 
     #[test]
