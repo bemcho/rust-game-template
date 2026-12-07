@@ -1,13 +1,17 @@
 //! The Bevy side: the plugin, which builds the terrain in the background, puts
-//! a coarse chunk on every tile and swaps in fine meshes around each focus.
+//! a coarse chunk on every tile and swaps in fine meshes around each focus,
+//! and the ground material.
 
 mod chunks;
+mod ground;
 mod load;
 
 use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
+
+pub use ground::{Ground, GroundExtension, GroundMaterial, GroundParams};
 
 use crate::{Heightfield, Layout, Tier};
 
@@ -16,16 +20,20 @@ use crate::{Heightfield, Layout, Tier};
 /// At startup `height` is sampled over the whole map on the async compute task
 /// pool. When that is done, every tile gets a [`TerrainChunk`] with a coarse
 /// mesh and [`TerrainHeights`] appears; `height` is not called after that. The
-/// meshes carry positions and normals, and the chunks have no material.
+/// meshes carry positions and normals only.
 ///
-/// Adding the plugin panics if the layout fails [`Layout::validate`] or if
-/// `fine_uploads_per_frame` is 0.
+/// With a `ground`, every chunk gets its [`GroundMaterial`], so add the plugin
+/// after Bevy's own. Adding it panics if the layout fails [`Layout::validate`],
+/// the ground fails [`Ground::validate`] or `fine_uploads_per_frame` is 0.
 pub struct TerrainPlugin {
     /// The map's size and how it is cut.
     pub layout: Layout,
     /// The height of the ground at a world `[x, z]`, in metres. It is called
     /// from several threads at once.
     pub height: Arc<dyn Fn([f32; 2]) -> f32 + Send + Sync>,
+    /// How the ground is coloured. With `None` the crate adds no material: the
+    /// game puts its own on `Added<TerrainChunk>`.
+    pub ground: Option<Ground>,
     /// At most this many fine meshes are uploaded in a frame.
     pub fine_uploads_per_frame: usize,
     /// Whether fine tiles cast shadows. Coarse ones never do.
@@ -33,11 +41,13 @@ pub struct TerrainPlugin {
 }
 
 impl TerrainPlugin {
-    /// The default layout, 4 fine uploads a frame and shadows from fine tiles.
+    /// The default layout and ground, 4 fine uploads a frame and shadows from
+    /// fine tiles.
     pub fn new(height: impl Fn([f32; 2]) -> f32 + Send + Sync + 'static) -> Self {
         Self {
             layout: Layout::default(),
             height: Arc::new(height),
+            ground: Some(Ground::default()),
             fine_uploads_per_frame: 4,
             fine_casts_shadows: true,
         }
@@ -47,6 +57,9 @@ impl TerrainPlugin {
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         if let Err(error) = self.layout.validate() {
+            panic!("TerrainPlugin: {error}");
+        }
+        if let Some(Err(error)) = self.ground.as_ref().map(Ground::validate) {
             panic!("TerrainPlugin: {error}");
         }
         assert!(
@@ -75,6 +88,9 @@ impl Plugin for TerrainPlugin {
                 .in_set(TerrainSystems)
                 .run_if(resource_exists::<TerrainHeights>),
         );
+        if let Some(ground) = &self.ground {
+            ground::add(app, ground);
+        }
     }
 }
 
@@ -154,6 +170,8 @@ mod tests {
                 ..Layout::default()
             },
             fine_uploads_per_frame: uploads,
+            // The tests here are about the geometry.
+            ground: None,
             ..TerrainPlugin::new(plane)
         }
     }
@@ -276,6 +294,34 @@ mod tests {
         let at = [10.0, -20.0];
         assert!((heights.height_at(at) - plane(at)).abs() < 1e-4);
         assert_eq!(stats(&app), TerrainStats::default());
+    }
+
+    #[test]
+    fn every_chunk_gets_the_one_ground_material() {
+        // Without a renderer the material plugin only keeps the assets.
+        let mut app = app_with(TerrainPlugin {
+            ground: Some(Ground::default()),
+            ..plugin(4)
+        });
+        ready(&mut app);
+
+        let world = app.world_mut();
+        let mut painted =
+            world.query_filtered::<&MeshMaterial3d<GroundMaterial>, With<TerrainChunk>>();
+        let handles: Vec<_> = painted
+            .iter(world)
+            .map(|material| material.0.id())
+            .collect();
+        assert_eq!(handles.len(), 16);
+        let materials = world.resource::<Assets<GroundMaterial>>();
+        assert_eq!(materials.len(), 1);
+        let material = materials.get(handles[0]).expect("the shared material");
+        assert!(handles.iter().all(|id| *id == handles[0]));
+        assert_eq!(material.base.perceptual_roughness, 0.9);
+        assert_eq!(
+            material.extension.params,
+            GroundParams::from(&Ground::default())
+        );
     }
 
     #[test]
@@ -421,6 +467,19 @@ mod tests {
                 tile: 100.0,
                 ..Layout::default()
             },
+            ..plugin(4)
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "Ground.low_height")]
+    fn a_bad_ground_panics_in_build() {
+        let _ = app_with(TerrainPlugin {
+            ground: Some(Ground {
+                low_height: 200.0,
+                high_height: 0.0,
+                ..Ground::default()
+            }),
             ..plugin(4)
         });
     }

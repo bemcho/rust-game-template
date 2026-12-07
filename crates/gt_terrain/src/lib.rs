@@ -1,4 +1,5 @@
-//! The ground of a big map: a height grid from one height function, its meshes and its queries.
+//! The ground of a big map: a height grid from one height function, its meshes,
+//! its queries and a material that shows height and slope.
 
 mod heightfield;
 mod layout;
@@ -12,7 +13,8 @@ pub use heightfield::Heightfield;
 pub use layout::Layout;
 pub use mesh::Tier;
 pub use plugin::{
-    TerrainChunk, TerrainFocus, TerrainHeights, TerrainPlugin, TerrainStats, TerrainSystems,
+    Ground, GroundExtension, GroundMaterial, GroundParams, TerrainChunk, TerrainFocus,
+    TerrainHeights, TerrainPlugin, TerrainStats, TerrainSystems,
 };
 
 /// What the crate's tests share.
