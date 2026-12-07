@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::input::InputSystems;
 use bevy::prelude::*;
+use bevy::window::WindowResized;
 
 use crate::args::flag_value;
 use crate::bindings::{ActionDef, BindingTable, RebindError};
@@ -23,11 +24,12 @@ use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};
 use audio::apply_volumes;
 pub use audio::{BaseVolume, VolumeChannel};
+use display::{
+    HeldSize, WindowOutdated, apply_held_size, apply_keep_display, apply_set_display,
+    apply_to_window, revert_display,
+};
 pub use display::{
     KeepDisplay, PendingDisplay, RevertDisplay, SetDisplay, display_choices, startup_window,
-};
-use display::{
-    WindowOutdated, apply_keep_display, apply_set_display, apply_to_window, revert_display,
 };
 pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name};
 use keys::{binding_name, parse_binding};
@@ -473,9 +475,12 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             .insert_resource(loaded.file)
             .init_resource::<Dirty>()
             .init_resource::<WindowOutdated>()
+            .init_resource::<HeldSize>()
             .add_message::<SetDisplay>()
             .add_message::<KeepDisplay>()
             .add_message::<RevertDisplay>()
+            // Also Bevy's window plugin's to add.
+            .add_message::<WindowResized>()
             .add_message::<SetVolume>()
             .add_message::<SetPreset>()
             .add_message::<SetGameValue>()
@@ -512,6 +517,7 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
                             apply_set_display,
                             apply_keep_display,
                             revert_display,
+                            apply_held_size,
                             apply_to_window,
                         )
                             .chain(),

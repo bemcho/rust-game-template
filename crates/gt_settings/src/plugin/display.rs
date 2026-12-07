@@ -5,8 +5,8 @@ use std::path::Path;
 
 use bevy::prelude::*;
 use bevy::window::{
-    Monitor, MonitorSelection, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode,
-    VideoModeSelection, WindowMode,
+    Monitor, MonitorSelection, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode,
+    VideoModeSelection, WindowMode, WindowResized,
 };
 
 use super::{AUTO, Dirty, FILE_NAME, Settings};
@@ -59,11 +59,32 @@ impl Default for WindowOutdated {
     }
 }
 
+/// How long a window that left fullscreen has to report its size before it is
+/// given the wanted one anyway.
+const RESIZE_FALLBACK_SECONDS: f32 = 0.5;
+
+/// The size of a window that is leaving fullscreen, held until it has left:
+/// asked for along with the mode, it is ignored (Wayland) or overridden by the
+/// size the window system restores.
+#[derive(Resource, Default)]
+pub(super) struct HeldSize(Option<Held>);
+
+#[derive(Clone, Copy)]
+struct Held {
+    size: PixelSize,
+    waited: f32,
+}
+
 /// The window to open the game with: `base` in the mode, size and vsync that
 /// `game_id`'s settings file holds, or `base` if it cannot be read.
 ///
 /// It reads the data folder's file only; the plugin applies the one it reads
-/// (`--settings` included) in the first frame.
+/// (`--settings` included) in the first frame. With no settings file, that frame
+/// applies the plugin's `.defaults(..)` over `base`'s mode, size and vsync, so
+/// give the game's first window size there.
+///
+/// Borderless and exclusive fullscreen both open borderless on the primary
+/// monitor; the first frame switches to exclusive.
 pub fn startup_window(game_id: &str, base: Window) -> Window {
     match data_folder(game_id) {
         Ok(folder) => window_from_file(&folder.join(FILE_NAME), base),
@@ -85,8 +106,12 @@ pub(crate) fn window_from_file(path: &Path, mut base: Window) -> Window {
     };
     let (values, _) = Values::from_entries(file::parse(&text).0, &schema);
     set_window(&mut base, values.display, None);
-    // A window opens at this size even in fullscreen, where it has it to
-    // return to.
+    // There is no current monitor to name before the window exists.
+    if base.mode != WindowMode::Windowed {
+        base.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
+    }
+    // In fullscreen too, so `Window` holds the stored size. The real window is
+    // not given it then; leaving fullscreen sets it.
     let PixelSize { width, height } = values.display.size;
     base.resolution.set_physical_resolution(width, height);
     base
@@ -152,10 +177,51 @@ pub(super) fn revert_display(
     let Some(mut pending) = pending else {
         return;
     };
-    if pending.countdown.tick(time.delta_secs()) || asked {
+    // A change set (or set again) this frame is not charged the frame's time,
+    // which passed before the player could see it.
+    let ran_out = !pending.is_changed() && pending.countdown.tick(time.delta_secs());
+    if ran_out || asked {
         settings.values.display = pending.previous;
         outdated.0 = true;
         commands.remove_resource::<PendingDisplay>();
+    }
+}
+
+/// Gives the window its held size once it reports one, which it does when it
+/// has left fullscreen, or after [`RESIZE_FALLBACK_SECONDS`]. Runs before
+/// [`apply_to_window`], so what was reported before the mode changed is not
+/// taken for an answer.
+pub(super) fn apply_held_size(
+    mut held_size: ResMut<HeldSize>,
+    mut resized: MessageReader<WindowResized>,
+    time: Res<Time<Real>>,
+    mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
+) {
+    let primary = windows.single_mut().ok();
+    let entity = primary.as_ref().map(|&(entity, _)| entity);
+    // Reads every message, so none is left for a later frame.
+    let reports = resized
+        .read()
+        .filter(|report| Some(report.window) == entity);
+    let reported = reports.count() > 0;
+    let (Some(mut held), Some((_, mut window))) = (held_size.0, primary) else {
+        return;
+    };
+    held.waited += time.delta_secs();
+    if !reported && held.waited < RESIZE_FALLBACK_SECONDS {
+        held_size.0 = Some(held);
+        return;
+    }
+    let PixelSize { width, height } = held.size;
+    if window.resolution.physical_size() == UVec2::new(width, height) {
+        // bevy_winit asks only for a size that differs from the last one: ask
+        // for one a pixel off now, and for the held one next frame.
+        window.resolution.set_physical_resolution(width, height + 1);
+        held.waited = RESIZE_FALLBACK_SECONDS;
+        held_size.0 = Some(held);
+    } else {
+        window.resolution.set_physical_resolution(width, height);
+        held_size.0 = None;
     }
 }
 
@@ -165,19 +231,21 @@ pub(super) fn revert_display(
 pub(super) fn apply_to_window(
     mut outdated: ResMut<WindowOutdated>,
     mut settings: ResMut<Settings>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut held_size: ResMut<HeldSize>,
+    mut windows: Query<(&mut Window, Option<&OnMonitor>), With<PrimaryWindow>>,
     monitors: Query<(&Monitor, Has<PrimaryMonitor>)>,
 ) {
     if !outdated.0 {
         return;
     }
-    let Ok(mut window) = windows.single_mut() else {
+    let Ok((mut window, on_monitor)) = windows.single_mut() else {
         return;
     };
-    // The primary monitor, or any where none is marked so (as on Wayland).
-    let monitor = monitors
-        .iter()
-        .max_by_key(|&(_, primary)| primary)
+    // The window's monitor. It is not known right after the window is created:
+    // then the primary one, or any where none is marked so (as on Wayland).
+    let monitor = on_monitor
+        .and_then(|on_monitor| monitors.get(on_monitor.0).ok())
+        .or_else(|| monitors.iter().max_by_key(|&(_, primary)| primary))
         .map(|(monitor, _)| monitor);
     if monitor.is_none() && settings.values.display.mode == DisplayMode::Fullscreen {
         return;
@@ -187,12 +255,21 @@ pub(super) fn apply_to_window(
     if let Some(warning) = warning {
         warn!("{warning}");
     }
+    let leaving_fullscreen = window.mode != WindowMode::Windowed;
     // By what was asked for: a fullscreen size the monitor lacks selects its
     // current mode.
     set_window(&mut window, wanted, monitor);
+    let held = held_size.0.take();
     if display.mode == DisplayMode::Windowed {
-        let PixelSize { width, height } = display.size;
-        window.resolution.set_physical_resolution(width, height);
+        if leaving_fullscreen || held.is_some() {
+            held_size.0 = Some(Held {
+                size: display.size,
+                waited: held.map_or(0.0, |held| held.waited),
+            });
+        } else {
+            let PixelSize { width, height } = display.size;
+            window.resolution.set_physical_resolution(width, height);
+        }
     }
     settings.values.display = display;
     outdated.0 = false;
@@ -273,6 +350,7 @@ mod tests {
     use std::time::Duration;
 
     use bevy::time::TimeUpdateStrategy;
+    use bevy::window::{OnMonitor, WindowResized};
 
     use super::super::SetVolume;
     use super::super::tests::{Scratch, app, plugin_for_test, seen, send};
@@ -363,8 +441,8 @@ mod tests {
         Some((pending.seconds_left(), pending.previous()))
     }
 
-    fn frames_take(app: &mut App, seconds: u64) {
-        let step = Duration::from_secs(seconds);
+    fn frames_take(app: &mut App, seconds: f32) {
+        let step = Duration::from_secs_f32(seconds);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(step));
     }
 
@@ -379,13 +457,16 @@ mod tests {
             ..default()
         };
         let window = window_from_file(&scratch.file(), base);
-        assert_eq!(
-            window.mode,
-            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-        );
+        let borderless = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
+        assert_eq!(window.mode, borderless);
         assert_eq!(window.resolution.physical_size(), UVec2::new(1600, 900));
         assert_eq!(window.present_mode, NO_VSYNC);
         assert_eq!(window.title, "Kept");
+
+        // Exclusive fullscreen needs the monitor: the first frame switches.
+        scratch.put("display.mode = fullscreen\n");
+        let window = window_from_file(&scratch.file(), Window::default());
+        assert_eq!(window.mode, borderless);
     }
 
     #[test]
@@ -458,7 +539,6 @@ mod tests {
     fn set_display_applies_at_once_and_starts_the_countdown() {
         let scratch = Scratch::new("set_display_applies_at_once_and_starts_the_countdown");
         let (mut app, window) = windowed_app(&scratch, STORED);
-        frames_take(&mut app, 0);
         let wanted = DisplaySettings {
             mode: DisplayMode::Borderless,
             vsync: false,
@@ -488,7 +568,7 @@ mod tests {
         assert_eq!(seen(&app).changes, 1);
 
         // Nothing left to run out.
-        frames_take(&mut app, 11);
+        frames_take(&mut app, 11.0);
         app.update();
         assert_eq!(display(&app), windowed(1366, 768));
     }
@@ -499,10 +579,9 @@ mod tests {
         let (mut app, window) = windowed_app(&scratch, STORED);
         // A paused game must not keep a mode the player cannot see.
         app.world_mut().resource_mut::<Time<Virtual>>().pause();
-        frames_take(&mut app, 0);
+        frames_take(&mut app, 9.0);
         send(&mut app, SetDisplay(windowed(1366, 768)));
 
-        frames_take(&mut app, 9);
         app.update();
         assert_eq!(pending(&app), Some((1, windowed(1600, 900))));
         assert_eq!(shown(&app, window), plain(1366, 768));
@@ -531,11 +610,9 @@ mod tests {
     fn a_second_set_display_restarts_the_countdown_and_keeps_the_first_previous() {
         let scratch = Scratch::new("a_second_set_display_keeps_the_first_previous");
         let (mut app, window) = windowed_app(&scratch, STORED);
-        frames_take(&mut app, 0);
+        frames_take(&mut app, 6.0);
         send(&mut app, SetDisplay(windowed(1366, 768)));
-        frames_take(&mut app, 6);
         app.update();
-        frames_take(&mut app, 0);
         send(&mut app, SetDisplay(windowed(1280, 720)));
         assert_eq!(pending(&app), Some((10, windowed(1600, 900))));
         assert_eq!(shown(&app, window), plain(1280, 720));
@@ -634,6 +711,184 @@ mod tests {
             )
         );
         assert_eq!(showable(windowed(1600, 900), Some(&full_hd())).1, None);
+    }
+
+    #[test]
+    fn a_long_frame_does_not_count_against_a_new_change() {
+        let scratch = Scratch::new("a_long_frame_does_not_count_against_a_new_change");
+        let (mut app, window) = windowed_app(&scratch, STORED);
+        frames_take(&mut app, 11.0);
+        send(&mut app, SetDisplay(windowed(1366, 768)));
+        assert_eq!(pending(&app), Some((10, windowed(1600, 900))));
+        assert_eq!(shown(&app, window), plain(1366, 768));
+
+        // Asking to revert still works in that first frame.
+        app.world_mut()
+            .write_message(SetDisplay(windowed(1280, 720)));
+        send(&mut app, RevertDisplay);
+        assert_eq!(pending(&app), None);
+        assert_eq!(shown(&app, window), plain(1600, 900));
+    }
+
+    /// What bevy_winit does when the window system gives the window a size.
+    fn report_size(app: &mut App, window: Entity, width: u32, height: u32) {
+        let mut component = app.world_mut().get_mut::<Window>(window).expect("there");
+        component.resolution.set_physical_resolution(width, height);
+        app.world_mut().write_message(WindowResized {
+            window,
+            width: width as f32,
+            height: height as f32,
+        });
+    }
+
+    fn physical(app: &App, window: Entity) -> UVec2 {
+        shown(app, window).1
+    }
+
+    /// An app on a stored fullscreen mode, its window as large as the monitor.
+    fn fullscreen_app(scratch: &Scratch, mode: &str) -> (App, Entity) {
+        scratch.put(&format!(
+            "display.mode = {mode}\ndisplay.size = 1920x1080\n"
+        ));
+        let mut app = app(plugin_for_test(scratch));
+        spawn_monitor(&mut app);
+        let window = spawn_window(&mut app);
+        app.update();
+        report_size(&mut app, window, 1920, 1080);
+        app.update();
+        (app, window)
+    }
+
+    #[test]
+    fn leaving_fullscreen_sets_the_size_once_the_window_is_restored() {
+        let scratch = Scratch::new("leaving_fullscreen_sets_the_size_once_restored");
+        let (mut app, window) = fullscreen_app(&scratch, "fullscreen");
+        let other = app.world_mut().spawn(Window::default()).id();
+        frames_take(&mut app, 0.1);
+
+        // A size reported before the mode changes says nothing about it.
+        report_size(&mut app, window, 1920, 1080);
+        send(&mut app, SetDisplay(windowed(1366, 768)));
+        assert_eq!(shown(&app, window).0, WindowMode::Windowed);
+        assert_eq!(physical(&app, window), UVec2::new(1920, 1080));
+        // Nor does another window's.
+        report_size(&mut app, other, 800, 600);
+        app.update();
+        assert_eq!(physical(&app, window), UVec2::new(1920, 1080));
+        assert_eq!(display(&app), windowed(1366, 768));
+
+        // The window system restores the old windowed size.
+        report_size(&mut app, window, 1600, 900);
+        app.update();
+        assert_eq!(shown(&app, window), plain(1366, 768));
+
+        // Once: later sizes are the player's.
+        report_size(&mut app, window, 1000, 700);
+        frames_take(&mut app, 1.0);
+        app.update();
+        app.update();
+        assert_eq!(physical(&app, window), UVec2::new(1000, 700));
+    }
+
+    #[test]
+    fn without_a_report_the_size_is_set_after_half_a_second() {
+        let scratch = Scratch::new("without_a_report_the_size_is_set_after_half_a_second");
+        let (mut app, window) = fullscreen_app(&scratch, "borderless");
+        // The frame that changes the mode does not count.
+        frames_take(&mut app, 0.2);
+        send(&mut app, SetDisplay(windowed(1366, 768)));
+        app.update();
+        app.update();
+        assert_eq!(physical(&app, window), UVec2::new(1920, 1080));
+        app.update();
+        assert_eq!(shown(&app, window), plain(1366, 768));
+    }
+
+    #[test]
+    fn a_size_the_window_already_claims_is_still_asked_for() {
+        let scratch = Scratch::new("a_size_the_window_already_claims_is_still_asked_for");
+        let (mut app, window) = fullscreen_app(&scratch, "borderless");
+        send(&mut app, SetDisplay(windowed(1920, 1080)));
+        frames_take(&mut app, 0.6);
+        app.update();
+        // bevy_winit asks only for a size that differs from the last one.
+        assert_ne!(physical(&app, window), UVec2::new(1920, 1080));
+        frames_take(&mut app, 0.0);
+        app.update();
+        assert_eq!(shown(&app, window), plain(1920, 1080));
+        app.update();
+        assert_eq!(shown(&app, window), plain(1920, 1080));
+    }
+
+    #[test]
+    fn a_change_while_the_size_waits_replaces_or_drops_it() {
+        let scratch = Scratch::new("a_change_while_the_size_waits_replaces_or_drops_it");
+        let (mut app, window) = fullscreen_app(&scratch, "borderless");
+        send(&mut app, SetDisplay(windowed(1366, 768)));
+        // Already windowed, but the size is no more welcome than before.
+        send(&mut app, SetDisplay(windowed(1280, 720)));
+        assert_eq!(physical(&app, window), UVec2::new(1920, 1080));
+        report_size(&mut app, window, 1600, 900);
+        app.update();
+        assert_eq!(shown(&app, window), plain(1280, 720));
+
+        // Back to fullscreen before the window answered.
+        send(&mut app, RevertDisplay);
+        report_size(&mut app, window, 1920, 1080);
+        app.update();
+        send(&mut app, SetDisplay(windowed(1366, 768)));
+        let borderless = DisplaySettings {
+            mode: DisplayMode::Borderless,
+            ..windowed(1366, 768)
+        };
+        send(&mut app, SetDisplay(borderless));
+        frames_take(&mut app, 1.0);
+        app.update();
+        app.update();
+        assert_eq!(physical(&app, window), UVec2::new(1920, 1080));
+    }
+
+    #[test]
+    fn the_windows_monitor_comes_before_the_primary_one() {
+        let scratch = Scratch::new("the_windows_monitor_comes_before_the_primary_one");
+        scratch.put("display.size = 1920x1080\n");
+        let small = Monitor {
+            physical_width: 1280,
+            physical_height: 720,
+            video_modes: vec![mode(1280, 720, 75)],
+            ..full_hd()
+        };
+
+        let mut app = app(plugin_for_test(&scratch));
+        spawn_monitor(&mut app);
+        let second = app.world_mut().spawn(small).id();
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow, OnMonitor(second)))
+            .id();
+        app.update();
+        assert_eq!(shown(&app, window), plain(1280, 720));
+
+        // Its video modes, too.
+        let wanted = DisplaySettings {
+            mode: DisplayMode::Fullscreen,
+            ..windowed(1280, 720)
+        };
+        send(&mut app, SetDisplay(wanted));
+        let its_mode = VideoModeSelection::Specific(mode(1280, 720, 75));
+        assert_eq!(
+            shown(&app, window).0,
+            WindowMode::Fullscreen(MonitorSelection::Current, its_mode)
+        );
+
+        // Not yet on a monitor: the primary one.
+        app.world_mut().entity_mut(window).remove::<OnMonitor>();
+        send(&mut app, SetDisplay(wanted));
+        let primary_mode = VideoModeSelection::Specific(mode(1280, 720, 60));
+        assert_eq!(
+            shown(&app, window).0,
+            WindowMode::Fullscreen(MonitorSelection::Current, primary_mode)
+        );
     }
 
     #[test]
