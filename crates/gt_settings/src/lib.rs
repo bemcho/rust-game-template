@@ -7,6 +7,8 @@ mod countdown;
 #[cfg_attr(not(test), allow(dead_code))] // Nothing reads or writes the file yet.
 mod file;
 mod folder;
+#[cfg_attr(not(test), allow(dead_code))] // No screen draws the menu yet.
+mod menu;
 mod resolution;
 #[cfg_attr(not(test), allow(dead_code))] // Only the tests read `Schema` and `Values` yet.
 mod values;
