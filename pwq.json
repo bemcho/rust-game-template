@@ -1,0 +1,14 @@
+{
+  "phases": {
+    "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --no-run"]},
+    "test": {"run": ["cargo test --workspace \"$@\""]},
+    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]},
+    "build": {"run": ["cargo build --profile playtest -p dataviz"]},
+    "verify": {
+      "needs": "build",
+      "mem_gb": 12,
+      "run": ["/home/bemcho/Projects/agentic/XPerimental/dark-factory/integrations/roadside/walk/walk.sh -t dataviz -c \"$PWQ_TREE\" -b target/playtest/dataviz -r 'Game ready' -i 'shot:start down:a sleep:1 up:a shot:turned' \"$@\" -- --new"],
+      "keep": ["target/playtest/walk-*/**"]
+    }
+  }
+}
