@@ -225,6 +225,11 @@ mod tests {
         );
         // The max corner.
         assert!(f.raycast([128.0, 100.0, 128.0], down, 500.0).is_some());
+        // Along the max edge.
+        let along = normalize([0.0, -1.0, 1.0]);
+        let hit = f.raycast([128.0, 100.0, -100.0], along, 500.0).unwrap();
+        assert_eq!(hit[0], 128.0);
+        assert!((hit[1] - plane([hit[0], hit[2]])).abs() < 1e-3);
     }
 
     /// Against a brute-force march, in every direction over rough ground.
@@ -246,11 +251,15 @@ mod tests {
                 .find(|&t| at(t)[1] < f.height_at([at(t)[0], at(t)[2]]));
 
             let hit = f.raycast(origin, dir, 1000.0);
+            // Also a hit that the march stepped over must be on the ground.
+            if let Some(hit) = hit {
+                assert!(over_map(hit), "off the map from {origin:?}");
+                assert!((hit[1] - f.height_at([hit[0], hit[2]])).abs() < 1e-3);
+            }
             let Some(marched) = marched else { continue };
             let hit = hit.unwrap_or_else(|| panic!("missed from {origin:?} along {dir:?}"));
             let distance = (0..3).map(|i| (hit[i] - origin[i]) * dir[i]).sum::<f32>();
             assert!(distance <= marched + 1e-3, "late from {origin:?}");
-            assert!((hit[1] - f.height_at([hit[0], hit[2]])).abs() < 1e-3);
             hits += 1;
         }
         assert!(hits > 150, "{hits}");

@@ -106,6 +106,7 @@ impl Heightfield {
 
     /// Repairs and stitches `samples`, one for each point of the grid, row by row.
     pub(crate) fn from_samples(layout: Layout, mut samples: Vec<f32>) -> (Heightfield, Repaired) {
+        debug_assert_eq!(layout.validate(), Ok(()));
         let side = layout.samples_per_side();
         assert_eq!(samples.len(), side * side, "wrong number of samples");
         // Repair first, so that the stitch does not spread a bad value.
@@ -302,6 +303,17 @@ mod tests {
     #[should_panic(expected = "samples")]
     fn a_wrong_number_of_samples_panics() {
         Heightfield::from_samples(small(), vec![0.0; 129]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Layout.size")]
+    fn an_invalid_layout_panics_with_its_error() {
+        let empty = Layout {
+            size: 0.0,
+            ..Layout::default()
+        };
+        Heightfield::from_samples(empty, vec![0.0]);
     }
 
     #[test]
