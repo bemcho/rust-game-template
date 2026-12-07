@@ -2,7 +2,6 @@
 
 mod args;
 mod bindings;
-#[cfg_attr(not(test), allow(dead_code))] // Task 8's display confirm is the first user.
 mod countdown;
 mod file;
 mod folder;
@@ -15,9 +14,10 @@ mod values;
 pub use countdown::CONFIRM_SECONDS;
 pub use folder::data_folder;
 pub use plugin::{
-    Actions, Binding, Bindings, BoundAction, Capture, CaptureStart, PresetChanged, Rebind, Rebound,
-    ResetBindings, SetGameValue, SetPreset, SetVolume, Settings, SettingsChanged, SettingsOpen,
-    SettingsPlugin, SettingsSystems, capture_binding, display_name, settings_closed,
+    Actions, Binding, Bindings, BoundAction, Capture, CaptureStart, KeepDisplay, PendingDisplay,
+    PresetChanged, Rebind, Rebound, ResetBindings, RevertDisplay, SetDisplay, SetGameValue,
+    SetPreset, SetVolume, Settings, SettingsChanged, SettingsOpen, SettingsPlugin, SettingsSystems,
+    capture_binding, display_choices, display_name, settings_closed, startup_window,
 };
 pub use resolution::{WINDOWED_SIZES, resolution_choices, windowed_size_choices};
 pub use values::{Defaults, DisplayMode, DisplaySettings, PixelSize};

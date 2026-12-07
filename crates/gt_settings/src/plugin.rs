@@ -2,6 +2,7 @@
 //! messages, and the settings file, read in `build` and written on change.
 
 mod actions;
+mod display;
 mod keys;
 
 use std::hash::Hash;
@@ -19,6 +20,12 @@ use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_k
 
 use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};
+pub use display::{
+    KeepDisplay, PendingDisplay, RevertDisplay, SetDisplay, display_choices, startup_window,
+};
+use display::{
+    WindowOutdated, apply_keep_display, apply_set_display, apply_to_window, revert_display,
+};
 pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name};
 use keys::{binding_name, parse_binding};
 
@@ -27,6 +34,8 @@ type Entries = Vec<(String, String)>;
 
 const MASTER_LABEL: &str = "Master";
 const AUTO: &str = "Auto";
+/// The settings file in the game's data folder.
+const FILE_NAME: &str = "settings.txt";
 /// The agent playtest's quit key: never an action's.
 const RESERVED: [Binding; 1] = [Binding::Key(KeyCode::F12)];
 
@@ -82,7 +91,7 @@ pub struct Rebound<A> {
 /// In `PreUpdate`: `Apply` after Bevy's input, then `Actions`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsSystems {
-    /// The `Set*` and rebinding messages are applied and the file written.
+    /// The messages are applied, to the window too, and the file written.
     Apply,
     /// The actions are read from the input.
     Actions,
@@ -100,6 +109,7 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// What the window shows, kept or not (see [`PendingDisplay`]).
     pub fn display(&self) -> DisplaySettings {
         self.values.display
     }
@@ -407,7 +417,7 @@ impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
         match &self.file {
             Some(path) => Ok(path.clone()),
             None => data_folder(&self.game_id)
-                .map(|folder| folder.join("settings.txt"))
+                .map(|folder| folder.join(FILE_NAME))
                 .map_err(|error| error.to_string()),
         }
     }
@@ -459,6 +469,10 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             .insert_resource(loaded.bindings)
             .insert_resource(loaded.file)
             .init_resource::<Dirty>()
+            .init_resource::<WindowOutdated>()
+            .add_message::<SetDisplay>()
+            .add_message::<KeepDisplay>()
+            .add_message::<RevertDisplay>()
             .add_message::<SetVolume>()
             .add_message::<SetPreset>()
             .add_message::<SetGameValue>()
@@ -485,6 +499,15 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
                         apply_game_value,
                         // In this order, so "reset all, then bind" works in one frame.
                         (apply_reset_bindings::<A>, apply_rebind::<A>).chain(),
+                        // In this order, so "set, then keep" works in one frame,
+                        // and a late Keep still beats the countdown.
+                        (
+                            apply_set_display,
+                            apply_keep_display,
+                            revert_display,
+                            apply_to_window,
+                        )
+                            .chain(),
                     ),
                     write_settings::<A>,
                 )
@@ -600,6 +623,7 @@ pub(crate) fn write_settings<A: Copy + Eq + Send + Sync + 'static>(
     settings: Res<Settings>,
     bindings: Res<Bindings<A>>,
     file: Res<SettingsFile>,
+    pending: Option<Res<PendingDisplay>>,
     mut changed: MessageWriter<SettingsChanged>,
 ) {
     if !dirty.0 {
@@ -611,7 +635,12 @@ pub(crate) fn write_settings<A: Copy + Eq + Send + Sync + 'static>(
             .entries()
             .chain(file.unknown_keys.iter().cloned())
             .collect();
-        let entries = settings.values.to_entries(&file.schema, &keys);
+        let mut values = settings.values.clone();
+        // A display change nobody has kept yet is never stored.
+        if let Some(pending) = pending {
+            values.display = pending.previous();
+        }
+        let entries = values.to_entries(&file.schema, &keys);
         if let Err(error) = file::write_atomic(path, &file::render(&entries)) {
             warn!("Settings not saved: {error}");
         }

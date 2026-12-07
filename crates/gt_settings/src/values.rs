@@ -126,6 +126,7 @@ pub(crate) struct Schema {
 }
 
 /// Every setting, as the file holds it.
+#[derive(Clone)]
 pub(crate) struct Values {
     pub display: DisplaySettings,
     /// Master first, then the schema's channels in its order.

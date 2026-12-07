@@ -54,7 +54,6 @@ pub fn windowed_size_choices(monitor: PixelSize) -> Vec<PixelSize> {
 }
 
 /// `wanted` if the monitor can show it, else the largest window size offered.
-#[cfg_attr(not(test), allow(dead_code))] // Nothing applies a window size yet.
 pub(crate) fn fit_windowed_size(wanted: PixelSize, monitor: PixelSize) -> PixelSize {
     if wanted.fits(monitor) {
         return wanted;
