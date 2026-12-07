@@ -72,7 +72,7 @@ impl CellMap {
     pub(crate) fn query(&self, bounds: Bounds) -> impl Iterator<Item = u32> + '_ {
         let range = self.range(bounds);
         // A huge or infinite query covers far more cells than hold anything: visit the fewer.
-        self.query_cells(range, cell_total(range) > self.cells.len() as u128)
+        self.query_cells(range, cell_total(range) > self.cell_count() as u128)
     }
 
     /// `query` over a cell range, visiting either every cell of the range or, `by_occupied`,

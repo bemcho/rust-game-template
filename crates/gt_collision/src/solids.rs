@@ -3,12 +3,26 @@
 use std::collections::HashMap;
 
 use crate::cells::CellMap;
-use crate::shape::{self, Bounds, Footprint};
+use crate::shape::{self, Bounds, Footprint, Shape};
 
 /// `push_out` goes round twice: leaving one solid can put the point into another.
 const PUSH_PASSES: usize = 2;
 /// The most solids one pass pushes out of, the deepest first.
 const PUSH_SOLIDS: usize = 8;
+/// The largest radius or half size of a solid, in metres: one insert files it in every cell it
+/// covers.
+const MAX_SIZE: f32 = 1000.0;
+
+/// Whether the index can take `footprint`: a finite pose, and sizes from 0 to [`MAX_SIZE`].
+pub(crate) fn fits(footprint: &Footprint) -> bool {
+    let sizes = match footprint.shape() {
+        Shape::Circle { radius } => [radius, radius],
+        Shape::Rect { half } => half,
+    };
+    let [x, z] = footprint.center();
+    [x, z, footprint.yaw()].iter().all(|v| v.is_finite())
+        && sizes.iter().all(|size| (0.0..=MAX_SIZE).contains(size))
+}
 
 /// Footprints under the caller's keys, found by where they are.
 pub(crate) struct SolidGrid {
@@ -137,7 +151,6 @@ fn union((a_min, a_max): Bounds, (b_min, b_max): Bounds) -> Bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shape::Shape;
 
     struct Lcg(u64);
 
@@ -175,6 +188,31 @@ mod tests {
         let mut keys: Vec<u64> = found.map(|(key, _)| key).collect();
         keys.sort_unstable();
         keys
+    }
+
+    #[test]
+    fn fits_takes_sizes_up_to_the_cap() {
+        for good in [0.0, 1.0, 1000.0] {
+            assert!(fits(&circle(good, [0.0, 0.0])), "{good}");
+            assert!(fits(&rect([good, 1.0], [0.0, 0.0])), "{good}");
+            assert!(fits(&rect([1.0, good], [0.0, 0.0])), "{good}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, -1.0, 1000.1] {
+            assert!(!fits(&circle(bad, [0.0, 0.0])), "{bad}");
+            assert!(!fits(&rect([bad, 1.0], [0.0, 0.0])), "{bad}");
+            assert!(!fits(&rect([1.0, bad], [0.0, 0.0])), "{bad}");
+        }
+    }
+
+    #[test]
+    fn fits_takes_only_a_finite_pose() {
+        let shape = Shape::Circle { radius: 1.0 };
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for (center, yaw) in [([bad, 0.0], 0.0), ([0.0, bad], 0.0), ([0.0, 0.0], bad)] {
+                let footprint = Footprint::new(shape, center, yaw);
+                assert!(!fits(&footprint), "{center:?} {yaw}");
+            }
+        }
     }
 
     #[test]

@@ -9,6 +9,8 @@ use crate::shape::{self, Bounds};
 const COINCIDENT: f32 = 0.001;
 /// A heavier unit counts as this heavy, so that two of them still add up to a finite sum.
 const MAX_WEIGHT: f32 = 1.0e30;
+/// A unit with a larger radius is left out: every refill files it in each cell it covers.
+const MAX_RADIUS: f32 = 100.0;
 
 /// How hard units are pushed apart.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,9 +41,10 @@ pub(crate) struct UnitEntry {
 }
 
 impl UnitEntry {
-    /// A bad unit is left out, so that it cannot poison its neighbours.
-    fn is_valid(&self) -> bool {
-        self.pos.iter().all(|v| v.is_finite()) && self.radius.is_finite() && self.radius > 0.0
+    /// A bad unit is left out, so that it cannot poison its neighbours or stall a refill.
+    pub(crate) fn is_valid(&self) -> bool {
+        let radius = self.radius > 0.0 && self.radius <= MAX_RADIUS;
+        self.pos.iter().all(|v| v.is_finite()) && radius
     }
 
     fn bounds(&self) -> Bounds {
@@ -190,10 +193,13 @@ fn splitmix64(seed: u64) -> u64 {
     mixed ^ (mixed >> 31)
 }
 
-/// `vector` shortened to `length` if it is longer.
+/// `vector` shortened to `length` if it is longer; zero if it has no finite length, as under
+/// rules with a strength that is not finite.
 fn capped(vector: [f32; 2], length: f32) -> [f32; 2] {
     let found = vector[0].hypot(vector[1]);
-    if found > length {
+    if !found.is_finite() {
+        [0.0, 0.0]
+    } else if found > length {
         vector.map(|v| v * (length / found))
     } else {
         vector
@@ -434,12 +440,34 @@ mod tests {
             e(5, 0.2, 0.0, 0.0),
             e(6, 0.2, 0.0, f32::NAN),
             e(7, 0.2, 0.0, f32::INFINITY),
+            e(8, 0.2, 0.0, 100.1),
             b,
         ]);
         assert_eq!(grid.len(), 2);
         let found = [a, b].map(|unit| grid.separation(unit, rules(0.5, 100.0), DT));
         assert_pushes(found, [[-0.1, 0.0], [0.1, 0.0]]);
         assert_eq!(found.map(|push| push.pair_tests), [1, 1]);
+    }
+
+    #[test]
+    fn the_largest_unit_is_kept() {
+        assert_eq!(grid(&[e(1, 0.0, 0.0, 100.0)]).len(), 1);
+    }
+
+    #[test]
+    fn a_strength_that_is_not_finite_pushes_nothing() {
+        let a = e(1, 0.0, 0.0, 0.5);
+        let grid = grid(&[a, e(2, 0.6, 0.0, 0.5)]);
+        let lone = e(3, 50.0, 50.0, 0.5);
+        // The last is finite but overflows against a deep enough overlap.
+        for strength in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+            for unit in [a, lone] {
+                let push = grid.separation(unit, rules(strength, 6.0), DT).push;
+                assert!(push.iter().all(|v| v.is_finite()), "{strength}: {push:?}");
+            }
+        }
+        let push = grid.separation(a, rules(f32::NAN, 6.0), DT).push;
+        assert_eq!(push, [0.0, 0.0]);
     }
 
     #[test]
@@ -459,7 +487,7 @@ mod tests {
     fn stack_of_200_spreads() {
         let mut units: Vec<UnitEntry> = (0..200).map(|id| e(id, 0.0, 0.0, 0.5)).collect();
         let mut grid = UnitGrid::new(2.0);
-        // The cap moves a unit at most 0.1 m a step, and the settled disc is about 7 m wide.
+        // The cap moves a unit at most 0.1 m a step, and the settled disc is about 7 m in radius.
         for _ in 0..600 {
             grid.refill(units.iter().copied());
             let pushes: Vec<Push> = units
