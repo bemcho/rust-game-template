@@ -1,4 +1,5 @@
-//! The Bevy side: mouse input moves the orbit, and the orbit places the camera.
+//! The Bevy side: mouse and key input move the orbit, and the orbit places
+//! the camera.
 
 use bevy::input::mouse::{
     AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine,
@@ -15,6 +16,8 @@ use crate::Orbit;
 const ROTATE_SENSITIVITY: f32 = 0.004;
 /// Pan per unit of mouse motion, as a fraction of the orbit distance.
 const PAN_SENSITIVITY: f32 = 0.001;
+/// Radians per second the A and D keys turn the view.
+const KEY_TURN_RATE: f32 = 1.5;
 
 /// The rig's system, in `PostUpdate`. A game holds the rig, for UI, menus or
 /// pause, with a run condition:
@@ -27,8 +30,8 @@ pub struct OrbitCameraSystems;
 #[derive(Component, Default)]
 pub struct OrbitCamera(pub Orbit);
 
-/// Drives every [`OrbitCamera`]: left-drag rotates, middle or Shift+left drag
-/// pans, and the wheel zooms. Needs Bevy's input resources, and spawns nothing.
+/// Drives every [`OrbitCamera`]: left-drag or A and D rotate, middle or
+/// Shift+left drag pans, and the wheel zooms. Needs Bevy's input resources, and spawns nothing.
 /// [`OrbitCameraSystems`] turns it off while the game wants the mouse.
 pub struct OrbitCameraPlugin;
 
@@ -45,6 +48,7 @@ impl Plugin for OrbitCameraPlugin {
 }
 
 fn drive_orbit_cameras(
+    time: Res<Time>,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -58,7 +62,10 @@ fn drive_orbit_cameras(
     let lines = scroll.to_lines(&pixels_per_line).delta.y;
     // Screen y points down.
     let drag = motion.delta;
-    let moved = lines != 0.0 || ((left || panning) && drag != Vec2::ZERO);
+    // D swings the eye right, as dragging left does.
+    let turning = keys.pressed(KeyCode::KeyD) as i8 - keys.pressed(KeyCode::KeyA) as i8;
+    let key_turn = f32::from(turning) * KEY_TURN_RATE * time.delta_secs();
+    let moved = key_turn != 0.0 || lines != 0.0 || ((left || panning) && drag != Vec2::ZERO);
 
     for (mut camera, mut transform) in &mut cameras {
         // Only borrow mutably on input, so change detection stays meaningful.
@@ -70,6 +77,7 @@ fn drive_orbit_cameras(
             } else if left {
                 orbit.rotate(-drag.x * ROTATE_SENSITIVITY, drag.y * ROTATE_SENSITIVITY);
             }
+            orbit.rotate(key_turn, 0.0);
             orbit.zoom(lines);
         }
         let orbit = &camera.0;
@@ -82,7 +90,10 @@ fn drive_orbit_cameras(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::input::mouse::MouseScrollUnit;
+    use bevy::time::TimeUpdateStrategy;
 
     use super::*;
 
@@ -163,6 +174,28 @@ mod tests {
         let turned = drag(&[MouseButton::Left], &[], motion);
         assert!(turned.yaw < start.yaw && turned.pitch > start.pitch);
         assert_eq!(turned.focus, start.focus);
+    }
+
+    #[test]
+    fn a_and_d_turn_at_a_steady_rate() {
+        for (key, sign) in [(KeyCode::KeyA, -1.0), (KeyCode::KeyD, 1.0)] {
+            let (mut app, camera) = app();
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )));
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(key);
+            for _ in 0..3 {
+                frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+            }
+            let turned = orbit(&app, camera);
+            let seconds = app.world().resource::<Time>().elapsed_secs();
+            assert!(seconds > 0.0);
+            let expected = Orbit::default().yaw + sign * KEY_TURN_RATE * seconds;
+            assert!((turned.yaw - expected).abs() < 1e-4, "{key:?}: {turned:?}");
+            assert_eq!(turned.pitch, Orbit::default().pitch);
+        }
     }
 
     #[test]

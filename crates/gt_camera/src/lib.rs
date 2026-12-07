@@ -1,5 +1,6 @@
-//! An orbit camera rig: drag to turn around a focus point or to move it, and
-//! scroll to zoom. The game spawns the camera; the plugin only drives it.
+//! An orbit camera rig: drag (or hold A or D) to turn around a focus point,
+//! drag to move it, and scroll to zoom. The game spawns the camera; the plugin
+//! only drives it.
 
 mod orbit;
 mod plugin;
