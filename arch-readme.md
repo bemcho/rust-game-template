@@ -40,7 +40,7 @@ reference; this is the map.
 | | |
 |---|---|
 | Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`) |
-| Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityStepped { from, to }`; the `GovernorSystems` set |
+| Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`, `log_noun_plural`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityStepped { from, to }`; the `GovernorSystems` set |
 | Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }` |
 | Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER` |
 | Flags | `--allow-slow-gpu`, `--target-fps N`, `--gpu-quality N` (pins the level) |
@@ -57,10 +57,13 @@ reference; this is the map.
 - A start level you only know at run time (say, from the GPU you found) is
   `QualityStart { start, ceiling }`, inserted by the end of `Startup`
   (`ceiling: None` is the top rung). The governor starts over from it in
-  `PostStartup`; a pinned one ignores it and warns.
+  `PostStartup`; a pinned one ignores it and warns. That start sends no
+  `QualityStepped`: if you start high, do the starting rung's side effects by
+  reading `GpuQuality` in `PostStartup`, after `GovernorSystems`.
 - The log lines are `GPU: <log_noun> starts at <rung>` (in `PostStartup`) and
   `GPU: <log_noun> <from> -> <to> (<reason>)`; `log_noun` is `quality` unless
-  you set it.
+  you set it. For a plural noun set `log_noun_plural`, and the first line says
+  `start at`.
 - Every governor system is in `GovernorSystems`, in `First`, `PostStartup`,
   `Update`, `PostUpdate` and `Last`: order yours before or after it.
 - Lower `QualityCeiling` to step down at once, raise it to allow a climb: that

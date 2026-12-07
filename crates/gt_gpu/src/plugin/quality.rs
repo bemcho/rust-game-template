@@ -28,6 +28,10 @@ pub struct GpuQuality {
 /// `Startup`: in `PostStartup` the governor starts over from it, and its
 /// `ceiling` replaces [`QualityCeiling`]. Without it the plugin's `start` and
 /// `ceiling` stand. A pinned governor ignores it, with a warning.
+///
+/// Applying it sends no [`QualityStepped`]: a game that starts high does the
+/// starting rung's side effects by reading [`GpuQuality`] in `PostStartup`,
+/// after [`GovernorSystems`].
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QualityStart {
     /// Clamped to the ladder, and to the ceiling.
@@ -84,6 +88,9 @@ pub struct GpuGovernorPlugin<S: States> {
     pub size_shadow_maps: bool,
     /// What the start, step and ceiling log lines call the level.
     pub log_noun: &'static str,
+    /// Whether `log_noun` is a plural, so the start line says "start" instead
+    /// of "starts".
+    pub log_noun_plural: bool,
     /// Command-line problems, logged by `build` because `from_args` may run
     /// before logging exists.
     pub warnings: Vec<String>,
@@ -101,6 +108,7 @@ impl<S: States> GpuGovernorPlugin<S> {
             run_in,
             size_shadow_maps: true,
             log_noun: "quality",
+            log_noun_plural: false,
             warnings: Vec::new(),
         }
     }
@@ -185,6 +193,7 @@ impl<S: States> Plugin for GpuGovernorPlugin<S> {
                 pin: self.pin,
                 target_fps: self.target_fps,
                 log_noun: self.log_noun,
+                log_noun_plural: self.log_noun_plural,
             })
             .add_message::<QualityStepped>()
             .add_systems(First, note_main_frame_start.in_set(GovernorSystems))
@@ -227,11 +236,17 @@ struct Governed {
     pin: Option<usize>,
     target_fps: Option<f32>,
     log_noun: &'static str,
+    log_noun_plural: bool,
 }
 
 impl Governed {
     fn start_line(&self, level_name: &str) -> String {
-        format!("GPU: {} starts at {level_name}", self.log_noun)
+        let verb = if self.log_noun_plural {
+            "start"
+        } else {
+            "starts"
+        };
+        format!("GPU: {} {verb} at {level_name}", self.log_noun)
     }
 
     fn step_line(&self, step: Step, reason: &str) -> String {
@@ -596,12 +611,13 @@ mod tests {
     fn the_log_noun_names_the_start_and_step_lines() {
         let app = app_with(GpuGovernorPlugin {
             log_noun: "shadows",
+            log_noun_plural: true,
             ..GpuGovernorPlugin::new(TestState::Running)
         });
         let governed = app.world().resource::<Governed>();
         assert_eq!(
             governed.start_line("Balanced"),
-            "GPU: shadows starts at Balanced"
+            "GPU: shadows start at Balanced"
         );
         let step = Step { from: 2, to: 1 };
         assert_eq!(
@@ -609,8 +625,11 @@ mod tests {
             "GPU: shadows Balanced -> Reduced (why)"
         );
         assert_eq!(governed.ceiling_reason(1), "shadows ceiling 1");
-        let plain = GpuGovernorPlugin::new(TestState::Running);
-        assert_eq!(plain.log_noun, "quality");
+        let plain = app_with(GpuGovernorPlugin::new(TestState::Running));
+        assert_eq!(
+            plain.world().resource::<Governed>().start_line("Balanced"),
+            "GPU: quality starts at Balanced"
+        );
     }
 
     #[test]
@@ -635,6 +654,7 @@ mod tests {
         assert_eq!(world.resource::<DirectionalLightShadowMap>().size, 512);
         assert_eq!(world.resource::<GpuFrameTime>().ms, None);
         assert_eq!(world.resource::<MainCpuTime>().ms, 0.0);
+        assert!(world.resource::<MainCpuTime>().started.is_none());
     }
 
     #[test]
