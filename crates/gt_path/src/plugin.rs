@@ -347,7 +347,9 @@ fn steer(
             let distance = to_slot.length();
             let wanted = match field.direction(&grid, at.to_array(), slot.to_array(), radius) {
                 Steer::Direction(vector) => Vec2::from_array(vector),
-                Steer::Lost => to_slot.normalize_or_zero(),
+                // Out of the field: head straight for the slot, braking over the last two radii
+                // as the field does.
+                Steer::Lost => to_slot.normalize_or_zero() * (distance / (2.0 * radius)).min(1.0),
             };
             if distance < order.best {
                 order.best = distance;
@@ -428,6 +430,29 @@ mod tests {
 
         fn grid(&mut self) -> Mut<'_, NavGrid> {
             self.app.world_mut().resource_mut::<NavGrid>()
+        }
+
+        /// Walls a 5 m square round a unit at (0.5, 0.5) and gives it a plan to `slot`. The
+        /// field sees no way out of the square, so the unit is lost and its motor, which
+        /// refuses a step into a blocked cell, cannot move it.
+        fn lost_unit(&mut self, slot: Vec2) -> Entity {
+            let unit = self.spawn(0.5, 0.5);
+            self.grid().fill([-2.0, -2.0], [3.0, 3.0], |_| BLOCKED);
+            let grid = self.app.world().resource::<NavGrid>().0.clone();
+            let per_side = grid.tiles_per_side();
+            let tiles: Vec<[i32; 2]> = (0..per_side)
+                .flat_map(|z| (0..per_side).map(move |x| [x, z]))
+                .collect();
+            // The goal is 10 m away and open, well outside the square.
+            let field = Field::integrate(&grid, [74, 64], 1, &tiles, Vec::new(), 64.0);
+            self.app.world_mut().entity_mut(unit).insert(NavOrder {
+                id: 0,
+                target: slot,
+                plan: Some((slot, Arc::new(field))),
+                best: f32::INFINITY,
+                since_best: 0.0,
+            });
+            unit
         }
 
         fn order(&mut self, units: &[Entity], to: Vec2) {
@@ -562,6 +587,34 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_fallback_brakes_over_the_last_two_radii() {
+        let mut walk = Walk::new();
+        // 0.8 m from the slot, of a unit of 0.5 m radius, which brakes over its last metre.
+        let unit = walk.lost_unit(Vec2::new(1.3, 0.5));
+        walk.step();
+        let direction = walk.direction(unit);
+        assert!((direction.length() - 0.8).abs() < 0.001, "{direction:?}");
+        assert!(direction.normalize().dot(Vec2::X) >= 0.999, "{direction:?}");
+        assert!(walk.arrived.is_empty());
+    }
+
+    #[test]
+    fn a_unit_that_cannot_get_closer_settles_and_arrives() {
+        let mut walk = Walk::new();
+        // 1.5 m from its slot: past half a radius, inside four radii, and unable to move.
+        let unit = walk.lost_unit(Vec2::new(2.0, 0.5));
+        let mut frames = 0;
+        while walk.arrived.is_empty() && frames < 20 {
+            walk.step();
+            frames += 1;
+        }
+        // One second without gain, in frames of 100 ms, and then the arrival.
+        assert!((10..=12).contains(&frames), "{frames} frames");
+        walk.assert_arrived(&[unit]);
+        assert_eq!(walk.arrived, vec![unit]);
+    }
+
+    #[test]
     fn a_newer_order_replaces_the_older() {
         let mut walk = Walk::new();
         let unit = walk.spawn(0.5, 0.5);
@@ -596,6 +649,15 @@ mod tests {
         }
         assert_eq!(walk.stats().running, 1);
         walk.app.world_mut().resource_mut::<PollEnabled>().0 = true;
+        walk.step();
+        // The first order's plan has been polled now, and must not have been applied to units
+        // on a newer order, whose own plan has not come in.
+        assert_eq!(walk.stats().planned, 1);
+        for &unit in &units {
+            let order = walk.app.world().get::<NavOrder>(unit).unwrap();
+            assert!(order.slot().is_none(), "{unit:?} took the stale plan");
+            assert!(order.target().x > 18.0, "{unit:?} lost its newer order");
+        }
         walk.assert_arrived(&units);
         assert!(walk.stats().planned <= 2);
         assert!(units.iter().all(|&unit| walk.position(unit).x > 17.0));
