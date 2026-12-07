@@ -103,6 +103,9 @@ impl DatavizPlugin {
 impl Plugin for DatavizPlugin {
     fn build(&self, app: &mut App) {
         let args = &self.args;
+        if self.data_file.is_none() && args.iter().any(|arg| arg == "--data") {
+            warn!("--data needs a file name; showing the sample");
+        }
         let viewing = AppState::Viewing;
         let save = SavePlugin {
             autosave_every: Some(Duration::from_secs(60)),
@@ -249,7 +252,9 @@ fn fill_trace_columns(
     quality: Res<GpuQuality>,
     mut columns: ResMut<TraceColumns>,
 ) {
-    if let Some(ms) = gpu.ms {
+    // Empty on a frame with no new measurement, so a repeat does not pass
+    // for one.
+    if let (true, Some(ms)) = (gpu.fresh, gpu.ms) {
         columns.set("gpu_ms", format_args!("{ms:.2}"));
     }
     columns.set("quality", quality.name);
