@@ -649,7 +649,7 @@ mod tests {
         }
         assert_eq!(walk.stats().running, 1);
         walk.app.world_mut().resource_mut::<PollEnabled>().0 = true;
-        walk.step();
+        walk.until(|walk| walk.stats().planned == 1);
         // The first order's plan has been polled now, and must not have been applied to units
         // on a newer order, whose own plan has not come in.
         assert_eq!(walk.stats().planned, 1);
