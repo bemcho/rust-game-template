@@ -9,7 +9,7 @@ pub const OPEN: u8 = 1;
 
 /// Cells along one side of a tile.
 pub(crate) const TILE: i32 = 32;
-const TILE_CELLS: usize = (TILE * TILE) as usize;
+pub(crate) const TILE_CELLS: usize = (TILE * TILE) as usize;
 /// The most cells along one side of a map: a cell's index then fits an `i32`.
 const MAX_SIDE: i32 = 1 << 15;
 
@@ -368,22 +368,22 @@ fn center_of(low: [f32; 2], cell: f32, c: [i32; 2]) -> [f32; 2] {
 }
 
 /// Where a cell of the map sits in its tile's arrays.
-fn within_tile(c: [i32; 2]) -> usize {
+pub(crate) fn within_tile(c: [i32; 2]) -> usize {
     ((c[1] % TILE) * TILE + c[0] % TILE) as usize
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::f32::consts::SQRT_2;
     use std::sync::Arc;
 
     use super::*;
 
     /// A linear congruential generator: the same seed gives the same map.
-    struct Lcg(u32);
+    pub(crate) struct Lcg(pub(crate) u32);
 
     impl Lcg {
-        fn below(&mut self, bound: u32) -> u32 {
+        pub(crate) fn below(&mut self, bound: u32) -> u32 {
             self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (self.0 >> 16) % bound
         }
