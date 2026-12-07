@@ -57,7 +57,8 @@ impl Plugin for CollisionPlugin {
             .init_resource::<WarnedSolids>()
             .init_resource::<WarnedUnits>()
             .add_message::<SolidsChanged>()
-            .add_observer(queue_removed_solid)
+            .add_observer(on_solid_removed)
+            .add_observer(on_unit_removed)
             .add_systems(
                 PreUpdate,
                 (index_solids, refill_units, separate_units, count_indexed)
@@ -71,7 +72,8 @@ impl Plugin for CollisionPlugin {
 /// indices and separations that match the positions it moves from. They run in every state,
 /// loading included. To hold them, as while paused:
 /// `app.configure_sets(PreUpdate, CollisionSystems.run_if(...))`; the indices, separations and
-/// stats then keep their last values, and no change to a solid is lost.
+/// stats then keep their last values, and no change to a solid is lost. Removals and despawns
+/// are seen through an `On<Remove<Solid>>` observer, and queue up until the systems run again.
 ///
 /// They read each `GlobalTransform` as the last propagation left it. So an entity spawned
 /// earlier in the same frame (in `First` or `PreUpdate`) is seen at its unpropagated transform
@@ -181,15 +183,25 @@ struct Rules(SeparationRules);
 #[derive(Resource, Default)]
 struct RemovedSolids(Vec<Entity>);
 
-/// The entities already warned about, so that each is named only once.
+/// The entities already warned about, so that each is named only once. An entity is forgotten
+/// when its component goes, so that the sets do not grow for good.
 #[derive(Resource, Default)]
 struct WarnedSolids(HashSet<Entity>);
 
 #[derive(Resource, Default)]
 struct WarnedUnits(HashSet<Entity>);
 
-fn queue_removed_solid(event: On<Remove<Solid>>, mut removed: ResMut<RemovedSolids>) {
+fn on_solid_removed(
+    event: On<Remove<Solid>>,
+    mut removed: ResMut<RemovedSolids>,
+    mut warned: ResMut<WarnedSolids>,
+) {
     removed.0.push(event.entity);
+    warned.0.remove(&event.entity);
+}
+
+fn on_unit_removed(event: On<Remove<Unit>>, mut warned: ResMut<WarnedUnits>) {
+    warned.0.remove(&event.entity);
 }
 
 /// What can change a solid's footprint.
@@ -260,6 +272,7 @@ fn separate_units(
     stats.max_overlap = f32::from_bits(max_overlap.into_inner());
 }
 
+/// Fills the counts of [`CollisionStats`]; `separate_units` fills the other two fields.
 fn count_indexed(
     solids: Res<SolidIndex>,
     units: Res<UnitIndex>,
@@ -555,6 +568,31 @@ mod tests {
         let warned = &app.world().resource::<WarnedSolids>().0;
         assert_eq!(warned.len(), bad.len());
         assert!(bad.iter().all(|entity| warned.contains(entity)));
+
+        // Moved, a bad solid is looked at again: it is neither indexed nor noted twice.
+        app.world_mut()
+            .get_mut::<Transform>(bad[0])
+            .unwrap()
+            .translation
+            .x = 0.5;
+        update_twice(&mut app);
+        assert_eq!(solids_around(&app, 0.0, 0.0), [good]);
+        assert_eq!(take_seen(&mut app), []);
+        assert_eq!(app.world().resource::<WarnedSolids>().0.len(), bad.len());
+    }
+
+    /// A game that keeps spawning bad entities must not grow the warned sets for good.
+    #[test]
+    fn warnings_are_forgotten_with_their_components() {
+        let mut app = app();
+        let solid = spawn(&mut app, circle(f32::NAN), at(0.0, 0.0));
+        let unit = spawn(&mut app, Unit::new(0.0), at(0.0, 0.0));
+        update_twice(&mut app);
+        app.world_mut().despawn(solid);
+        app.world_mut().entity_mut(unit).remove::<Unit>();
+        update_twice(&mut app);
+        assert!(app.world().resource::<WarnedSolids>().0.is_empty());
+        assert!(app.world().resource::<WarnedUnits>().0.is_empty());
     }
 
     #[test]
