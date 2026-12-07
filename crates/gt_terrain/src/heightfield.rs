@@ -182,7 +182,6 @@ pub(crate) fn sample_rows(
 }
 
 /// The sample rows cut into one range per tile row, to build them in parallel.
-#[cfg_attr(not(test), expect(dead_code, reason = "the plugin will use it"))]
 pub(crate) fn row_chunks(layout: &Layout) -> Vec<Range<usize>> {
     let cells = layout.cells_per_tile();
     let tiles = layout.tiles_per_side() as usize;

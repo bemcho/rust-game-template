@@ -2,16 +2,18 @@
 
 mod heightfield;
 mod layout;
-#[cfg_attr(not(test), expect(dead_code, reason = "the plugin will use it"))]
 mod mesh;
 pub mod noise;
+mod plugin;
 mod raycast;
-#[cfg_attr(not(test), expect(dead_code, reason = "the plugin will use it"))]
 mod stream;
 
 pub use heightfield::Heightfield;
 pub use layout::Layout;
 pub use mesh::Tier;
+pub use plugin::{
+    TerrainChunk, TerrainFocus, TerrainHeights, TerrainPlugin, TerrainStats, TerrainSystems,
+};
 
 /// What the crate's tests share.
 #[cfg(test)]

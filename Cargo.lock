@@ -3032,6 +3032,9 @@ dependencies = [
 [[package]]
 name = "gt_terrain"
 version = "0.1.0"
+dependencies = [
+ "bevy",
+]
 
 [[package]]
 name = "guillotiere"

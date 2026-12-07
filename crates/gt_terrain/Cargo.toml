@@ -5,3 +5,4 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bevy = { workspace = true, features = ["bevy_light", "bevy_log"] }
