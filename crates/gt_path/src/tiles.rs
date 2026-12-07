@@ -81,7 +81,8 @@ impl<T: Copy> TileMap<T> {
     }
 }
 
-fn tile_of(c: [i32; 2]) -> [i32; 2] {
+/// The tile a cell lies in.
+pub(crate) fn tile_of(c: [i32; 2]) -> [i32; 2] {
     c.map(|v| v.div_euclid(TILE))
 }
 
