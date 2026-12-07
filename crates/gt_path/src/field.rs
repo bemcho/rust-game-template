@@ -19,7 +19,8 @@ const REJOIN: i32 = 2;
 /// Where a [`Field`] sends a unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Steer {
-    /// The way to go on the (x, z) plane, of length 1, or less as the unit brakes for its slot.
+    /// The way to go on the (x, z) plane, of length 1, or less as the unit brakes for its slot
+    /// or for the goal. A motor's step is to be as much shorter.
     Direction([f32; 2]),
     /// The field knows no way from here: the unit needs a new plan.
     Lost,
@@ -100,29 +101,39 @@ impl Field {
     }
 
     /// Where a unit of `radius` metres at `at` goes on its way to `slot`, over the `grid` as it
-    /// is now. It brakes over the last two radii before the slot.
+    /// is now. It brakes over the last two radii before the slot, and before the goal's centre
+    /// while that is where it heads.
     ///
-    /// A unit that sees its slot, no farther off than slots are spread, heads straight for it.
-    /// Walking a clear line keeps it clear and only brings the slot nearer, so it does not turn
-    /// back; and from the goal's centre every slot spread in sight of it is in sight and range.
-    /// (A motor with long steps can bounce over that centre without standing where a line that
-    /// grazes a corner is clear.) The straight line may cross slow ground.
+    /// A unit that sees its slot, no farther off than slots are spread (and a cell more), heads
+    /// straight for it. Walking a clear line keeps it clear and only brings the slot nearer, so
+    /// it does not turn back; and from at or beside the goal's centre every slot spread in sight
+    /// of it is in range. The straight line may cross slow ground.
     pub fn direction(&self, grid: &Grid, at: [f32; 2], slot: [f32; 2], radius: f32) -> Steer {
         let Some(cell) = grid.cell_of(at) else {
             return Steer::Direction(back_onto_the_map(grid, at));
         };
-        let to_slot = (slot[0] - at[0]).hypot(slot[1] - at[1]);
+        let to_slot = apart(at, slot);
         if to_slot == 0.0 {
             return Steer::Direction([0.0, 0.0]);
         }
-        let target = if to_slot <= self.max_spread && grid.segment_clear(at, slot, self.class) {
+        // A cell more than the spread: a unit beside the goal's centre can be that much farther
+        // from an outermost slot than the centre is.
+        let in_range = to_slot <= self.max_spread + grid.cell_size();
+        let target = if in_range && grid.segment_clear(at, slot, self.class) {
             slot
         } else if let Some(aim) = self.aim(grid, at, cell) {
             grid.center(aim)
         } else {
             return Steer::Lost;
         };
-        let speed = (to_slot / (2.0 * radius)).min(1.0);
+        // Long steps would bounce over the goal's centre, and a slot whose line from there
+        // grazes a corner is only in sight from very near it: brake for the centre too.
+        let ahead = if target == self.goal {
+            to_slot.min(apart(at, self.goal))
+        } else {
+            to_slot
+        };
+        let speed = (ahead / (2.0 * radius)).min(1.0);
         Steer::Direction(unit_vector(at, target).map(|v| v * speed))
     }
 
@@ -221,12 +232,16 @@ fn back_onto_the_map(grid: &Grid, at: [f32; 2]) -> [f32; 2] {
     unit_vector(at, inside)
 }
 
+/// The distance between two points.
+fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
 /// The direction from `from` to `to` with length 1; zero when there is none.
 fn unit_vector(from: [f32; 2], to: [f32; 2]) -> [f32; 2] {
-    let way = [to[0] - from[0], to[1] - from[1]];
-    let length = way[0].hypot(way[1]);
+    let length = apart(from, to);
     if length > 0.0 {
-        way.map(|v| v / length)
+        [0, 1].map(|k| (to[k] - from[k]) / length)
     } else {
         [0.0, 0.0]
     }
@@ -297,7 +312,8 @@ mod tests {
         }
     }
 
-    /// Whether a unit of 0.5 m that steps 0.5 m at a time comes within 1 m of `slot`.
+    /// Whether a unit of 0.5 m, with steps of 0.5 m or less as it brakes, comes within 1 m of
+    /// `slot`.
     fn walks_to(field: &Field, grid: &Grid, at: [f32; 2], slot: [f32; 2]) -> bool {
         walks(field, grid, at, slot, |_| true)
     }
@@ -315,11 +331,10 @@ mod tests {
                 return true;
             }
             let [x, z] = heading(field.direction(grid, at, slot, 0.5));
-            let length = x.hypot(z);
-            if length == 0.0 {
+            if [x, z] == [0.0, 0.0] {
                 return false;
             }
-            let next = [at[0] + x / length * 0.5, at[1] + z / length * 0.5];
+            let next = [at[0] + x * 0.5, at[1] + z * 0.5];
             if may_stand(next) {
                 at = next;
             }
@@ -639,6 +654,36 @@ mod tests {
             assert!(start <= end && middle > end, "{start} {middle} {end}");
             assert!(grid.line_clear(GOAL, grid.cell_of(slot).unwrap(), class));
             assert!(walks_to(&field, &grid, from, slot), "class {class}");
+        }
+    }
+
+    #[test]
+    fn long_steps_do_not_bounce_over_the_goal_centre() {
+        // The line from the goal's centre to the slot passes 1 cm from a block corner on each
+        // side, so from 0.25 m beside the centre, on either side, the slot is hidden.
+        let mut grid = open_map();
+        paint(&mut grid, 151..153, 129..133, BLOCKED);
+        paint(&mut grid, 154..156, 125..129, BLOCKED);
+        let field = field_to(&grid, GOAL, 1);
+        let slot = [178.5, 129.5];
+        assert!(grid.segment_clear(field.goal(), slot, 1));
+        for from in [[128.5, 128.25], [128.5, 128.75]] {
+            assert!(!grid.segment_clear(from, slot, 1), "{from:?}");
+            assert!(walks_to(&field, &grid, from, slot), "from {from:?}");
+        }
+    }
+
+    #[test]
+    fn a_slot_spread_exactly_to_the_range_is_headed_for_from_beside_the_goal() {
+        let grid = open_map();
+        let field = field_to(&grid, GOAL, 1);
+        let slot = [field.goal()[0] + MAX_SPREAD, field.goal()[1]];
+        // Behind the goal's centre and beside it, or only beside: both farther off than the spread.
+        for at in [[128.25, 128.75], [128.5, 128.75]] {
+            let to = [slot[0] - at[0], slot[1] - at[1]];
+            let [x, z] = heading(field.direction(&grid, at, slot, 0.5));
+            let along = (x * to[0] + z * to[1]) / to[0].hypot(to[1]);
+            assert!(along >= 0.9999, "from {at:?}: [{x}, {z}]");
         }
     }
 

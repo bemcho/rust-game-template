@@ -251,7 +251,8 @@ impl Grid {
     /// touches is passable for `class`. A point on an edge is in the cell [`Grid::cell_of`] says.
     pub(crate) fn segment_clear(&self, a: [f32; 2], b: [f32; 2], class: u8) -> bool {
         let passable = |c| self.passable_cell(c, class);
-        // In cells, rounded as in `cell_of`; the products below are then exact in `f64`.
+        // In cells, rounded as in `cell_of`. In `f64` the products below are exact for lines
+        // from centre to centre.
         let in_cells = |at: [f32; 2]| [0, 1].map(|k| f64::from((at[k] - self.low[k]) / self.cell));
         let (from, to) = (in_cells(a), in_cells(b));
         let length = [0, 1].map(|k| (to[k] - from[k]).abs());
