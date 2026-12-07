@@ -67,7 +67,7 @@ From a clean, committed worktree, with
 | `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
 | `gate` | fmt, clippy, all tests |
 | `build` | `cargo build --profile playtest -p dataviz` |
-| `verify` | `build`, then a scripted walk of dataviz with the shots `start` and `turned` (needs 12 GiB free RAM) |
+| `verify` | `build`, then a scripted walk of dataviz with the shots `start`, `turned`, `settings`, `rebound`; checks the stored rebind and one save from the new key (needs 12 GiB free RAM) |
 
 ## Agent playtest contract
 
@@ -77,22 +77,37 @@ Any game built from the template keeps these, so the walker can drive it:
 - With `--agent-playtest` it logs `Agent playtest quit shortcut: F12` and F12
   quits while in that state.
 - `--trace-frames <FILE>` writes one CSV row per in-game frame.
-- Saves go under `$XDG_DATA_HOME` (Linux), which the walker points at a scratch
-  folder. Set it too in a hand-run playtest, so the player's saves stay as they
-  were.
+- Saves and settings go under `$XDG_DATA_HOME` (Linux), which the walker points
+  at a scratch folder. Set it too in a hand-run playtest, so the player's files
+  stay as they were.
 
 The dataviz walk without the queue, from the repository root:
 
 ```bash
 cargo build --profile playtest -p dataviz
+data=target/playtest/walk-dataviz/data/rust-game-template-dataviz
+rm -f "$data/settings.txt"   # the walker keeps it, with the last run's rebind
 ~/Projects/agentic/XPerimental/dark-factory/integrations/roadside/walk/walk.sh \
   -t dataviz -c "$PWD" -b target/playtest/dataviz -r 'Game ready' \
-  -i 'shot:start down:a sleep:1 up:a shot:turned' -- --new
+  -i 'shot:start down:a sleep:1 up:a shot:turned
+      key:Escape:0.1 sleep:1 shot:settings
+      down:a sleep:1 up:a
+      key:Tab:0.1 key:Tab:0.1 key:Tab:0.1 sleep:0.3
+      key:Return:0.1 sleep:0.3 key:F6:0.1 sleep:0.3
+      key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:0.5
+      key:Escape:0.1 sleep:0.5 key:F5:0.1 sleep:0.5 key:F6:0.1 sleep:1 shot:rebound' -- --new
+# Save was rebound to F6, and only F6 saved.
+grep -qx 'keys.save = F6' "$data/settings.txt"
+test "$(grep -c 'Saved the view to Player(1)' target/playtest/walk-dataviz/game.log)" = 1
 ```
 
-The shots and `game.log` land in `target/playtest/walk-dataviz/`. Add `-f`
-before `--` for `frames.csv` (through the queue: `pwq verify -- -f`). Walker
-changes go into dark-factory, never into a copy here.
+The shots and `game.log` land in `target/playtest/walk-dataviz/`: `start` is the
+view at the start, `turned` the view after A turned it, `settings` the screen
+over that view, and `rebound` the closed screen after the rebind. A is held again
+while the screen is open, so `rebound` must show the same view as `settings`:
+the camera is held under the screen. Add `-f` before `--` for `frames.csv`
+(through the queue: `pwq verify -- -f`). Walker changes go into dark-factory,
+never into a copy here.
 
 A passing test run does not prove rendering, shaders or the feel of a control:
 walk the starter and look at the shots.

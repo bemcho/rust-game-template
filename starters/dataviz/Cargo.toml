@@ -10,12 +10,14 @@ license.workspace = true
 # renderer with PBR, post-processing and gizmos, glTF and its animation,
 # scenes, picking, ktx2 and zstd textures. More than dataviz uses, kept on
 # purpose: a starter grows into a game, and a named profile survives Bevy
-# upgrades better than a hand-picked list.
-bevy = { workspace = true, features = ["3d"] }
+# upgrades better than a hand-picked list. The profile has no UI renderer, so
+# `bevy_ui_render` is added to draw gt_settings' screen.
+bevy = { workspace = true, features = ["3d", "bevy_ui_render"] }
 gt_camera = { path = "../../crates/gt_camera" }
 gt_gpu = { path = "../../crates/gt_gpu" }
 gt_playtest = { path = "../../crates/gt_playtest" }
 gt_save = { path = "../../crates/gt_save" }
+gt_settings = { path = "../../crates/gt_settings" }
 serde.workspace = true
 
 [features]

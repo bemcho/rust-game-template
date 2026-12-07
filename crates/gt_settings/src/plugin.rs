@@ -1,0 +1,1148 @@
+//! The Bevy side: the plugin, the `Settings` and `Bindings` resources, the
+//! messages, and the settings file, read in `build` and written on change.
+
+mod actions;
+mod audio;
+mod display;
+mod keys;
+#[cfg(feature = "screen")]
+mod screen;
+
+use std::hash::Hash;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use bevy::input::InputSystems;
+use bevy::prelude::*;
+use bevy::transform::TransformSystems;
+use bevy::window::WindowResized;
+
+use crate::args::flag_value;
+use crate::bindings::{ActionDef, BindingTable, RebindError};
+use crate::file;
+use crate::folder::data_folder;
+use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key};
+
+use actions::read_actions;
+pub use actions::{Actions, SettingsOpen, settings_closed};
+pub use audio::{BaseVolume, ManualVolume, VolumeChannel};
+use audio::{apply_volumes, set_pending_volumes};
+use display::{
+    HeldSize, WindowOutdated, apply_held_size, apply_keep_display, apply_set_display,
+    apply_to_window, revert_display,
+};
+pub use display::{
+    KeepDisplay, PendingDisplay, RevertDisplay, SetDisplay, display_choices, startup_window,
+};
+pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name};
+use keys::{binding_name, parse_binding};
+#[cfg(feature = "screen")]
+pub use screen::{ScreenStyle, ScreenTexts};
+
+/// `key = value` pairs of the file.
+type Entries = Vec<(String, String)>;
+
+const MASTER_LABEL: &str = "Master";
+const AUTO: &str = "Auto";
+/// The settings file in the game's data folder.
+const FILE_NAME: &str = "settings.txt";
+/// The agent playtest's quit key: never an action's.
+const RESERVED: [Binding; 1] = [Binding::Key(KeyCode::F12)];
+
+/// Set a volume channel (`"master"` included), from 0 to 1.
+#[derive(Message, Clone, Debug, PartialEq)]
+pub struct SetVolume {
+    pub channel: String,
+    pub value: f32,
+}
+
+/// Choose a graphics preset by its index, where 0 is Auto.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetPreset(pub usize);
+
+/// Store one of the game's own values, written as `game.<key>`. A key with
+/// `=`, `#` or a space, or a value with `#` or a line break, is refused.
+#[derive(Message, Clone, Debug, PartialEq, Eq)]
+pub struct SetGameValue {
+    pub key: String,
+    pub value: String,
+}
+
+/// The graphics preset now in use. Also sent once at startup.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresetChanged(pub usize);
+
+/// A change was applied (and the file written, if it can be).
+#[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SettingsChanged;
+
+/// Bind `binding` to `action`. The action of the same group that had it takes
+/// `action`'s old binding. F12, and a binding that has no name in the file, are
+/// refused.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rebind<A> {
+    pub action: A,
+    pub binding: Binding,
+}
+
+/// Give one action its default binding again, swapping as [`Rebind`] does, or
+/// all of them (`None`).
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResetBindings<A>(pub Option<A>);
+
+/// A [`Rebind`] was applied.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rebound<A> {
+    pub action: A,
+    /// The action that took `action`'s old binding.
+    pub swapped_with: Option<A>,
+}
+
+/// Open the settings screen. The built-in one opens on it; with
+/// [`SettingsPlugin::no_screen`], or without the `screen` feature, nothing
+/// built in does, and a game's own screen can listen for it.
+#[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenSettings;
+
+/// The settings screen closed: sent by the built-in one, and by a game's own
+/// screen if it likes.
+#[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SettingsClosed;
+
+/// In `PreUpdate`: `Apply` after Bevy's input, then `Actions`.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsSystems {
+    /// The messages are applied, to the window too, and the file written.
+    Apply,
+    /// The actions are read from the input.
+    Actions,
+}
+
+/// The current settings. Read them at any time; change them with the
+/// messages, so that one place applies them and writes the file.
+#[derive(Resource)]
+pub struct Settings {
+    pub(crate) values: Values,
+    /// Name and label of each volume channel, master first.
+    channels: Vec<(String, String)>,
+    /// The graphics preset labels, `Auto` first.
+    presets: Vec<String>,
+}
+
+impl Settings {
+    /// What the window shows, kept or not (see [`PendingDisplay`]).
+    pub fn display(&self) -> DisplaySettings {
+        self.values.display
+    }
+
+    /// The channel's own volume, if there is such a channel.
+    pub fn volume(&self, channel: &str) -> Option<f32> {
+        self.values.volume(channel)
+    }
+
+    /// How loud a sound on this channel plays: master times the channel. An
+    /// unknown channel plays at master.
+    pub fn gain(&self, channel: &str) -> f32 {
+        self.values.gain(channel)
+    }
+
+    /// The graphics preset's index, where 0 is Auto.
+    pub fn preset(&self) -> usize {
+        self.values.preset
+    }
+
+    pub fn preset_labels(&self) -> &[String] {
+        &self.presets
+    }
+
+    /// Each volume channel's name and label, master first.
+    pub fn channels(&self) -> &[(String, String)] {
+        &self.channels
+    }
+
+    pub fn game_value(&self, key: &str) -> Option<&str> {
+        self.values.game_value(key)
+    }
+}
+
+/// Which binding each of the game's actions has.
+#[derive(Resource)]
+pub struct Bindings<A: Send + Sync + 'static> {
+    pub(crate) table: BindingTable<A, Binding>,
+}
+
+/// An action as the screen lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundAction<A> {
+    pub action: A,
+    /// The name in the settings file.
+    pub name: String,
+    pub label: String,
+    pub group: String,
+    pub binding: Binding,
+    pub default: Binding,
+}
+
+impl<A: Copy + Eq + Send + Sync + 'static> Bindings<A> {
+    /// Panics on an action the game never declared.
+    pub fn binding(&self, action: A) -> Binding {
+        self.table
+            .binding(action)
+            .expect("gt_settings: an action that was never declared has no binding")
+    }
+
+    /// Every action with its binding, in declaration order.
+    pub fn iter(&self) -> impl Iterator<Item = BoundAction<A>> + '_ {
+        self.table.bound().map(|(def, binding)| BoundAction {
+            action: def.action,
+            name: def.name.clone(),
+            label: def.label.clone(),
+            group: def.group.clone(),
+            binding,
+            default: def.default,
+        })
+    }
+
+    /// The `keys.*` entries to write, one per action in declaration order.
+    /// (`build` and `Rebind` take no binding without a name.)
+    fn entries(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.table
+            .bound()
+            .filter_map(|(def, binding)| Some((def.name.clone(), binding_name(binding)?)))
+    }
+}
+
+/// Where the settings are written, and what the writing needs besides the
+/// values.
+#[derive(Resource)]
+pub(crate) struct SettingsFile {
+    /// The file, or why there is none (nothing is written then).
+    pub path: Result<PathBuf, String>,
+    pub schema: Schema,
+    /// Stored `keys.*` entries that name no declared action, written back as
+    /// they were.
+    pub unknown_keys: Entries,
+}
+
+/// Set when a change is applied; the file is written once at the end of
+/// `SettingsSystems::Apply`.
+#[derive(Resource, Default)]
+pub(crate) struct Dirty(pub bool);
+
+/// Player settings kept in a settings file: display, volumes, the graphics
+/// preset, the game's own values and the bindings of the game's actions `A`
+/// (use `()` for a game without any).
+///
+/// The file is `settings.txt` in the game's data folder, or the one
+/// `--settings FILE` or [`Self::file`] names.
+///
+/// It owns the volume of every sound without [`ManualVolume`]:
+/// `PlaybackSettings::volume` and `GlobalVolume` are replaced by
+/// [`BaseVolume`] times master times the sound's [`VolumeChannel`].
+///
+/// With the `screen` feature (on by default) it opens a settings screen on
+/// [`OpenSettings`]; see `screen` and [`Self::no_screen`].
+pub struct SettingsPlugin<A> {
+    game_id: String,
+    file: Option<PathBuf>,
+    actions: Vec<ActionDef<A, Binding>>,
+    /// Name and label of each volume channel besides master.
+    channels: Vec<(String, String)>,
+    /// The game's preset labels; the crate puts `Auto` first.
+    presets: Vec<String>,
+    defaults: Defaults,
+    /// The built-in screen's style, or `None` for no screen.
+    #[cfg(feature = "screen")]
+    screen: Option<ScreenStyle>,
+}
+
+impl<A> SettingsPlugin<A> {
+    /// No actions, only the master volume, no presets but Auto.
+    pub fn new(game_id: impl Into<String>) -> Self {
+        Self {
+            game_id: game_id.into(),
+            file: None,
+            actions: Vec::new(),
+            channels: Vec::new(),
+            presets: Vec::new(),
+            defaults: Defaults::default(),
+            #[cfg(feature = "screen")]
+            screen: Some(ScreenStyle::default()),
+        }
+    }
+
+    /// [`Self::new`], with the file `--settings FILE` names, if `args` has it.
+    pub fn from_args(args: impl IntoIterator<Item = String>, game_id: impl Into<String>) -> Self {
+        let args: Vec<String> = args.into_iter().collect();
+        let plugin = Self::new(game_id);
+        match flag_value(&args, "--settings") {
+            Some(path) => plugin.file(path),
+            None => plugin,
+        }
+    }
+
+    /// Keeps the settings in this file instead of the data folder's.
+    pub fn file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.file = Some(path.into());
+        self
+    }
+
+    /// An action in the unnamed group. `name` is its key in the file; it is
+    /// also its label until [`Self::label`] gives another.
+    pub fn action(self, name: &str, action: A, binding: Binding) -> Self {
+        self.action_in("", name, action, binding)
+    }
+
+    /// An action in `group`: bindings clash only within a group.
+    pub fn action_in(mut self, group: &str, name: &str, action: A, binding: Binding) -> Self {
+        self.actions.push(ActionDef {
+            action,
+            name: name.into(),
+            label: name.into(),
+            group: group.into(),
+            default: binding,
+        });
+        self
+    }
+
+    /// The text the screen shows for the action named `name`.
+    pub fn label(mut self, name: &str, text: &str) -> Self {
+        let def = self.actions.iter_mut().find(|def| def.name == name);
+        let def = def.unwrap_or_else(|| panic!("gt_settings: no action named {name:?} to label"));
+        def.label = text.into();
+        self
+    }
+
+    /// A volume channel besides master, which is always there.
+    pub fn volume_channel(mut self, name: &str, label: &str) -> Self {
+        assert!(
+            name != MASTER,
+            "gt_settings: the master volume channel is always there; do not declare it"
+        );
+        assert!(
+            self.channels.iter().all(|(known, _)| known != name),
+            "gt_settings: volume channel {name:?} declared twice"
+        );
+        self.channels.push((name.into(), label.into()));
+        self
+    }
+
+    /// The graphics preset labels, after `Auto`, which the crate puts first.
+    pub fn graphics_presets(mut self, labels: &[&str]) -> Self {
+        self.presets = labels.iter().map(|&label| label.into()).collect();
+        self
+    }
+
+    pub fn defaults(mut self, defaults: Defaults) -> Self {
+        self.defaults = defaults;
+        self
+    }
+
+    /// The built-in settings screen, in this style. It is on by default, in
+    /// [`ScreenStyle::default`].
+    #[cfg(feature = "screen")]
+    pub fn screen(mut self, style: ScreenStyle) -> Self {
+        self.screen = Some(style);
+        self
+    }
+
+    /// No built-in settings screen: the game draws its own, or none.
+    #[cfg(feature = "screen")]
+    pub fn no_screen(mut self) -> Self {
+        self.screen = None;
+        self
+    }
+
+    /// No built-in settings screen; without the `screen` feature there is none
+    /// anyway.
+    #[cfg(not(feature = "screen"))]
+    pub fn no_screen(self) -> Self {
+        self
+    }
+}
+
+/// What `build` reads: the resources, and a warning for each thing it could
+/// not take.
+struct Loaded<A: Send + Sync + 'static> {
+    settings: Settings,
+    bindings: Bindings<A>,
+    file: SettingsFile,
+    warnings: Vec<String>,
+}
+
+impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
+    /// Panics on what the game declared wrongly.
+    fn load(&self) -> Loaded<A> {
+        self.load_from(self.path())
+    }
+
+    /// [`Self::load`] from this file, or with why there is none.
+    fn load_from(&self, path: Result<PathBuf, String>) -> Loaded<A> {
+        self.check_names();
+        let mut table = BindingTable::new(self.actions.clone(), RESERVED.to_vec())
+            .unwrap_or_else(|error| panic!("gt_settings: {error}"));
+        let schema = self.schema();
+        let mut warnings = Vec::new();
+        let text = match &path {
+            Ok(path) => read_text(path, &mut warnings),
+            Err(error) => {
+                warnings.push(format!("Settings cannot be kept: {error}"));
+                String::new()
+            }
+        };
+        let (entries, parse_warnings) = file::parse(&text);
+        let (mut values, value_warnings) = Values::from_entries(entries, &schema);
+        warnings.extend(parse_warnings.into_iter().chain(value_warnings));
+        let (stored, unknown_keys) =
+            self.split_keys(std::mem::take(&mut values.keys), &mut warnings);
+        warnings.extend(table.load(&stored));
+
+        let master = (MASTER.to_owned(), MASTER_LABEL.to_owned());
+        Loaded {
+            settings: Settings {
+                values,
+                channels: std::iter::once(master)
+                    .chain(self.channels.iter().cloned())
+                    .collect(),
+                presets: schema.presets.clone(),
+            },
+            bindings: Bindings { table },
+            file: SettingsFile {
+                path,
+                schema,
+                unknown_keys,
+            },
+            warnings,
+        }
+    }
+
+    /// Panics on a name or a default binding the file could not hold: the
+    /// player's choice would be lost on the next start.
+    fn check_names(&self) {
+        let check = |what: &str, name: &str| {
+            assert!(
+                is_file_key(name),
+                "gt_settings: {what} name {name:?} is empty or holds `=`, `#` or a space"
+            );
+        };
+        for def in &self.actions {
+            check("action", &def.name);
+            assert!(
+                binding_name(def.default).is_some(),
+                "gt_settings: action {} defaults to {}, which has no name in the file",
+                def.name,
+                display_name(def.default)
+            );
+        }
+        for (name, _) in &self.channels {
+            check("volume channel", name);
+        }
+    }
+
+    /// Panics on a default preset that is not one.
+    fn schema(&self) -> Schema {
+        let presets: Vec<String> = std::iter::once(AUTO.to_owned())
+            .chain(self.presets.iter().cloned())
+            .collect();
+        let mut defaults = self.defaults;
+        assert!(
+            defaults.preset < presets.len(),
+            "gt_settings: the default preset {} is not one of the {} presets (Auto included)",
+            defaults.preset,
+            presets.len()
+        );
+        defaults.master_volume = defaults.master_volume.clamp(0.0, 1.0);
+        Schema {
+            channels: self.channels.iter().map(|(name, _)| name.clone()).collect(),
+            presets,
+            defaults,
+        }
+    }
+
+    fn path(&self) -> Result<PathBuf, String> {
+        match &self.file {
+            Some(path) => Ok(path.clone()),
+            None => data_folder(&self.game_id)
+                .map(|folder| folder.join(FILE_NAME))
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    /// The stored bindings of declared actions, and the entries that name no
+    /// declared action, kept as they are. A name that is no binding warns and
+    /// leaves the default.
+    fn split_keys(
+        &self,
+        keys: Entries,
+        warnings: &mut Vec<String>,
+    ) -> (Vec<(String, Binding)>, Entries) {
+        let mut stored = Vec::new();
+        let mut unknown = Vec::new();
+        for (name, text) in keys {
+            if !self.actions.iter().any(|def| def.name == name) {
+                unknown.push((name, text));
+            } else if let Some(binding) = parse_binding(&text) {
+                stored.push((name, binding));
+            } else {
+                warnings.push(format!(
+                    "settings: keys.{name} = {text}: not a key name; using the default"
+                ));
+            }
+        }
+        (stored, unknown)
+    }
+}
+
+/// The file's text; none if it is missing or cannot be read.
+fn read_text(path: &Path, warnings: &mut Vec<String>) -> String {
+    match file::read(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            warnings.push(format!("Settings cannot be read: {error}"));
+            String::new()
+        }
+    }
+}
+
+impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
+    fn build(&self, app: &mut App) {
+        let loaded = self.load();
+        for warning in &loaded.warnings {
+            warn!("{warning}");
+        }
+        app.insert_resource(loaded.settings)
+            .insert_resource(loaded.bindings)
+            .insert_resource(loaded.file)
+            .init_resource::<Dirty>()
+            .init_resource::<WindowOutdated>()
+            .init_resource::<HeldSize>()
+            .add_message::<SetDisplay>()
+            .add_message::<KeepDisplay>()
+            .add_message::<RevertDisplay>()
+            // Also Bevy's window plugin's to add.
+            .add_message::<WindowResized>()
+            .add_message::<SetVolume>()
+            .add_message::<SetPreset>()
+            .add_message::<SetGameValue>()
+            .add_message::<PresetChanged>()
+            .add_message::<SettingsChanged>()
+            .add_message::<Rebind<A>>()
+            .add_message::<ResetBindings<A>>()
+            .add_message::<Rebound<A>>()
+            .add_message::<OpenSettings>()
+            .add_message::<SettingsClosed>()
+            .init_resource::<Actions<A>>()
+            .configure_sets(
+                PreUpdate,
+                (
+                    SettingsSystems::Apply.after(InputSystems),
+                    SettingsSystems::Actions.after(SettingsSystems::Apply),
+                ),
+            )
+            .add_systems(Startup, announce_preset)
+            // Bevy creates the sinks in `PostUpdate`, in a private set that runs
+            // after transform propagation: a waiting sound is given its volume
+            // before that, so that it starts at it.
+            .add_systems(
+                PostUpdate,
+                set_pending_volumes.before(TransformSystems::Propagate),
+            )
+            // `Last` is after the sinks: live changes, and sinks the game
+            // inserts itself.
+            .add_systems(Last, apply_volumes)
+            .add_systems(
+                PreUpdate,
+                (
+                    (
+                        apply_volume,
+                        apply_preset,
+                        apply_game_value,
+                        // In this order, so "reset all, then bind" works in one frame.
+                        (apply_reset_bindings::<A>, apply_rebind::<A>).chain(),
+                        // In this order, so "set, then keep" works in one frame,
+                        // and a late Keep still beats the countdown.
+                        (
+                            apply_set_display,
+                            apply_keep_display,
+                            revert_display,
+                            apply_held_size,
+                            apply_to_window,
+                        )
+                            .chain(),
+                    ),
+                    write_settings::<A>,
+                )
+                    .chain()
+                    .in_set(SettingsSystems::Apply),
+            )
+            .add_systems(
+                PreUpdate,
+                read_actions::<A>.in_set(SettingsSystems::Actions),
+            );
+        #[cfg(feature = "screen")]
+        if let Some(style) = &self.screen {
+            screen::add::<A>(app, style.clone());
+        }
+    }
+}
+
+/// So the game sets up the stored preset the same way as a changed one.
+fn announce_preset(settings: Res<Settings>, mut changed: MessageWriter<PresetChanged>) {
+    changed.write(PresetChanged(settings.preset()));
+}
+
+fn apply_volume(
+    mut requests: MessageReader<SetVolume>,
+    mut settings: ResMut<Settings>,
+    mut dirty: ResMut<Dirty>,
+) {
+    for SetVolume { channel, value } in requests.read() {
+        match settings.values.set_volume(channel, *value) {
+            Ok(()) => dirty.0 = true,
+            Err(problem) => warn!("{problem}"),
+        }
+    }
+}
+
+fn apply_preset(
+    mut requests: MessageReader<SetPreset>,
+    mut settings: ResMut<Settings>,
+    mut dirty: ResMut<Dirty>,
+    mut changed: MessageWriter<PresetChanged>,
+) {
+    for &SetPreset(preset) in requests.read() {
+        if preset < settings.presets.len() {
+            settings.values.preset = preset;
+            dirty.0 = true;
+            changed.write(PresetChanged(preset));
+        } else {
+            warn!("settings: there is no graphics preset {preset}; ignored");
+        }
+    }
+}
+
+fn apply_game_value(
+    mut requests: MessageReader<SetGameValue>,
+    mut settings: ResMut<Settings>,
+    mut dirty: ResMut<Dirty>,
+) {
+    for SetGameValue { key, value } in requests.read() {
+        match settings.values.set_game_value(key, value) {
+            Ok(()) => dirty.0 = true,
+            Err(problem) => warn!("{problem}"),
+        }
+    }
+}
+
+fn apply_reset_bindings<A: Copy + Eq + Send + Sync + 'static>(
+    mut requests: MessageReader<ResetBindings<A>>,
+    mut bindings: ResMut<Bindings<A>>,
+    mut dirty: ResMut<Dirty>,
+) {
+    for &ResetBindings(action) in requests.read() {
+        if action.is_some_and(|action| bindings.table.binding(action).is_none()) {
+            warn!("settings: a reset of an action that was never declared; ignored");
+            continue;
+        }
+        bindings.table.reset(action);
+        dirty.0 = true;
+    }
+}
+
+fn apply_rebind<A: Copy + Eq + Send + Sync + 'static>(
+    mut requests: MessageReader<Rebind<A>>,
+    mut bindings: ResMut<Bindings<A>>,
+    mut dirty: ResMut<Dirty>,
+    mut rebound: MessageWriter<Rebound<A>>,
+) {
+    for &Rebind { action, binding } in requests.read() {
+        if binding_name(binding).is_none() {
+            warn!(
+                "settings: {} has no name in the file; ignored",
+                display_name(binding)
+            );
+            continue;
+        }
+        match bindings.table.rebind(action, binding) {
+            Ok(swapped_with) => {
+                dirty.0 = true;
+                rebound.write(Rebound {
+                    action,
+                    swapped_with,
+                });
+            }
+            Err(RebindError::Reserved) => warn!(
+                "settings: {} can never be bound; ignored",
+                display_name(binding)
+            ),
+            Err(RebindError::UnknownAction) => {
+                warn!("settings: a rebind of an action that was never declared; ignored")
+            }
+        }
+    }
+}
+
+/// Writes the file once, after every change of the frame is applied.
+pub(crate) fn write_settings<A: Copy + Eq + Send + Sync + 'static>(
+    mut dirty: ResMut<Dirty>,
+    settings: Res<Settings>,
+    bindings: Res<Bindings<A>>,
+    file: Res<SettingsFile>,
+    pending: Option<Res<PendingDisplay>>,
+    mut changed: MessageWriter<SettingsChanged>,
+) {
+    if !dirty.0 {
+        return;
+    }
+    dirty.0 = false;
+    if let Ok(path) = &file.path {
+        let keys: Vec<_> = bindings
+            .entries()
+            .chain(file.unknown_keys.iter().cloned())
+            .collect();
+        let mut values = settings.values.clone();
+        // A display change nobody has kept yet is never stored.
+        if let Some(pending) = pending {
+            values.display = pending.previous();
+        }
+        let entries = values.to_entries(&file.schema, &keys);
+        if let Err(error) = file::write_atomic(path, &file::render(&entries)) {
+            warn!("Settings not saved: {error}");
+        }
+    }
+    changed.write(SettingsChanged);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use bevy::input::keyboard::{Key, KeyboardInput};
+    use bevy::input::{ButtonState, InputPlugin};
+
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(super) enum TestAction {
+        Jump,
+        Crouch,
+        Drive,
+    }
+    use TestAction::*;
+
+    const SPACE: Binding = Binding::Key(KeyCode::Space);
+
+    /// A folder of the test's own, removed when the test ends.
+    pub(super) struct Scratch(PathBuf);
+
+    impl Scratch {
+        pub(super) fn new(test: &str) -> Self {
+            let name = format!("gt_settings-plugin-{}-{test}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+
+        pub(super) fn file(&self) -> PathBuf {
+            self.0.join("settings.txt")
+        }
+
+        pub(super) fn put(&self, text: &str) {
+            fs::create_dir_all(&self.0).expect("made");
+            fs::write(self.file(), text).expect("written");
+        }
+
+        /// The file's text; empty if there is none.
+        pub(super) fn text(&self) -> String {
+            fs::read_to_string(self.file()).unwrap_or_default()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Jump and crouch in the unnamed group, drive in its own; a music channel;
+    /// the presets Auto, Low and High.
+    pub(super) fn plugin_for_test(scratch: &Scratch) -> SettingsPlugin<TestAction> {
+        SettingsPlugin::new("test-game")
+            .file(scratch.file())
+            .action("jump", Jump, SPACE)
+            .action("crouch", Crouch, Binding::Key(KeyCode::KeyC))
+            .action_in("drive", "drive.forward", Drive, Binding::Key(KeyCode::KeyW))
+            .volume_channel("music", "Music")
+            .graphics_presets(&["Low", "High"])
+            .no_screen()
+    }
+
+    /// Every message the plugin sent, collected each frame.
+    #[derive(Resource, Default)]
+    pub(super) struct Seen {
+        pub(super) presets: Vec<usize>,
+        pub(super) changes: usize,
+    }
+
+    fn collect(
+        mut seen: ResMut<Seen>,
+        mut presets: MessageReader<PresetChanged>,
+        mut changes: MessageReader<SettingsChanged>,
+    ) {
+        seen.presets.extend(presets.read().map(|changed| changed.0));
+        seen.changes += changes.read().count();
+    }
+
+    /// The app after its first frame.
+    pub(super) fn app(plugin: SettingsPlugin<TestAction>) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, InputPlugin))
+            .init_resource::<Seen>()
+            .add_systems(Update, collect)
+            .add_plugins(plugin);
+        app.update();
+        app
+    }
+
+    /// Puts a key press or release in for the next frame.
+    pub(super) fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key: Key::Dead(None),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    /// Sends `message` and runs one frame.
+    pub(super) fn send<M: Message>(app: &mut App, message: M) {
+        app.world_mut().write_message(message);
+        app.update();
+    }
+
+    fn settings(app: &App) -> &Settings {
+        app.world().resource::<Settings>()
+    }
+
+    pub(super) fn seen(app: &App) -> &Seen {
+        app.world().resource::<Seen>()
+    }
+
+    fn bindings(app: &App) -> &Bindings<TestAction> {
+        app.world().resource::<Bindings<TestAction>>()
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|&item| item.into()).collect()
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_defaults() {
+        let scratch = Scratch::new("a_missing_file_gives_the_defaults");
+        let app = app(plugin_for_test(&scratch));
+        let settings = settings(&app);
+        assert_eq!(settings.display(), DisplaySettings::default());
+        assert_eq!(settings.volume("master"), Some(1.0));
+        assert_eq!(settings.volume("music"), Some(1.0));
+        assert_eq!(settings.preset(), 0);
+        assert_eq!(settings.preset_labels(), strings(&["Auto", "Low", "High"]));
+        let channels = [("master", "Master"), ("music", "Music")]
+            .map(|(name, label)| (name.to_owned(), label.to_owned()));
+        assert_eq!(settings.channels(), channels);
+        assert_eq!(settings.game_value("language"), None);
+        assert_eq!(bindings(&app).binding(Jump), SPACE);
+        // Nothing changed, so nothing is written.
+        assert!(!scratch.0.exists());
+        assert_eq!(seen(&app).changes, 0);
+    }
+
+    #[test]
+    fn a_corrupt_line_warns_and_keeps_the_others() {
+        let scratch = Scratch::new("a_corrupt_line_warns_and_keeps_the_others");
+        scratch.put("display.vsync = off\nvolume.master = loud\n");
+        let warnings = plugin_for_test(&scratch).load().warnings;
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("volume.master = loud"), "{warnings:?}");
+
+        let app = app(plugin_for_test(&scratch));
+        assert!(!settings(&app).display().vsync);
+        assert_eq!(settings(&app).volume("master"), Some(1.0));
+    }
+
+    #[test]
+    fn an_unknown_key_survives_a_write() {
+        let scratch = Scratch::new("an_unknown_key_survives_a_write");
+        scratch.put("future.thing = 7\nkeys.fly = KeyF\n");
+        let mut app = app(plugin_for_test(&scratch));
+        send(
+            &mut app,
+            SetVolume {
+                channel: "music".into(),
+                value: 0.5,
+            },
+        );
+        let text = scratch.text();
+        for line in ["volume.music = 0.50", "keys.fly = KeyF", "future.thing = 7"] {
+            assert!(text.contains(line), "{line} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn set_volume_updates_settings_and_writes_the_file() {
+        let scratch = Scratch::new("set_volume_updates_settings_and_writes_the_file");
+        let mut app = app(plugin_for_test(&scratch));
+        send(
+            &mut app,
+            SetVolume {
+                channel: "master".into(),
+                value: 0.25,
+            },
+        );
+        assert_eq!(settings(&app).volume("master"), Some(0.25));
+        assert_eq!(settings(&app).gain("music"), 0.25);
+        assert_eq!(seen(&app).changes, 1);
+        assert_eq!(
+            scratch.text(),
+            "# Written by the game; safe to edit while it is not running.\n\
+             version = 1\n\
+             display.mode = windowed\n\
+             display.size = 1280x720\n\
+             display.vsync = on\n\
+             volume.master = 0.25\n\
+             volume.music = 1.00\n\
+             graphics.preset = Auto\n\
+             keys.jump = Space\n\
+             keys.crouch = KeyC\n\
+             keys.drive.forward = KeyW\n"
+        );
+
+        // Written once, not every frame; an unknown channel changes nothing.
+        app.update();
+        send(
+            &mut app,
+            SetVolume {
+                channel: "voice".into(),
+                value: 0.5,
+            },
+        );
+        assert_eq!(seen(&app).changes, 1);
+    }
+
+    #[test]
+    fn set_preset_sends_preset_changed() {
+        let scratch = Scratch::new("set_preset_sends_preset_changed");
+        let mut app = app(plugin_for_test(&scratch));
+        send(&mut app, SetPreset(2));
+        assert_eq!(settings(&app).preset(), 2);
+        assert_eq!(seen(&app).presets, [0, 2]);
+        assert!(scratch.text().contains("graphics.preset = High\n"));
+
+        send(&mut app, SetPreset(3));
+        assert_eq!(settings(&app).preset(), 2);
+        assert_eq!(seen(&app).presets, [0, 2]);
+        assert_eq!(seen(&app).changes, 1);
+    }
+
+    #[test]
+    fn preset_changed_is_sent_at_startup_with_the_stored_preset() {
+        let scratch = Scratch::new("preset_changed_is_sent_at_startup_with_the_stored_preset");
+        scratch.put("graphics.preset = Low\n");
+        let mut app = app(plugin_for_test(&scratch));
+        app.update();
+        assert_eq!(seen(&app).presets, [1]);
+        // Reading is no change: the file stays as it was.
+        assert_eq!(seen(&app).changes, 0);
+        assert_eq!(scratch.text(), "graphics.preset = Low\n");
+    }
+
+    #[test]
+    fn set_game_value_is_stored_and_read_back() {
+        let scratch = Scratch::new("set_game_value_is_stored_and_read_back");
+        let mut app = app(plugin_for_test(&scratch));
+        let value = |key: &str, value: &str| SetGameValue {
+            key: key.into(),
+            value: value.into(),
+        };
+        send(&mut app, value("language", "en"));
+        assert_eq!(settings(&app).game_value("language"), Some("en"));
+        assert!(scratch.text().contains("game.language = en\n"));
+
+        for refused in [value("language", "de # x"), value("language", "de\nx")] {
+            send(&mut app, refused);
+        }
+        send(&mut app, value("a b", "1"));
+        assert_eq!(settings(&app).game_value("language"), Some("en"));
+        assert_eq!(seen(&app).changes, 1);
+
+        let again = self::app(plugin_for_test(&scratch));
+        assert_eq!(settings(&again).game_value("language"), Some("en"));
+    }
+
+    #[test]
+    fn stored_bindings_load_and_bad_ones_fall_back() {
+        let scratch = Scratch::new("stored_bindings_load_and_bad_ones_fall_back");
+        scratch.put("keys.jump = KeyJ\nkeys.crouch = Banana\nkeys.drive.forward = F12\n");
+        let plugin = plugin_for_test(&scratch).label("jump", "Jump");
+        assert_eq!(plugin.load().warnings.len(), 2);
+
+        let app = app(plugin);
+        let bindings = bindings(&app);
+        assert_eq!(bindings.binding(Jump), Binding::Key(KeyCode::KeyJ));
+        assert_eq!(bindings.binding(Crouch), Binding::Key(KeyCode::KeyC));
+        assert_eq!(bindings.binding(Drive), Binding::Key(KeyCode::KeyW));
+        let listed: Vec<_> = bindings.iter().collect();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(
+            listed[0],
+            BoundAction {
+                action: Jump,
+                name: "jump".into(),
+                label: "Jump".into(),
+                group: "".into(),
+                binding: Binding::Key(KeyCode::KeyJ),
+                default: SPACE,
+            }
+        );
+        assert_eq!(listed[2].group, "drive");
+        assert_eq!(listed[2].label, "drive.forward");
+    }
+
+    #[test]
+    fn from_args_reads_only_settings_file() {
+        let file = |args: &[&str]| {
+            let args = args.iter().map(|arg| arg.to_string());
+            SettingsPlugin::<()>::from_args(args, "test-game").file
+        };
+        assert_eq!(
+            file(&["game", "--new", "--settings", "/x/s.txt"]),
+            Some(PathBuf::from("/x/s.txt"))
+        );
+        assert_eq!(file(&["game", "--new"]), None);
+        assert_eq!(file(&["game", "--settings"]), None);
+        assert_eq!(file(&["game", "--settings", "--new"]), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings:")]
+    fn a_duplicate_default_in_a_group_panics_in_build() {
+        let scratch = Scratch::new("a_duplicate_default_in_a_group_panics_in_build");
+        let _ = app(plugin_for_test(&scratch).action("leap", Crouch, SPACE));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings:")]
+    fn a_default_preset_that_is_none_panics_in_build() {
+        let scratch = Scratch::new("a_default_preset_that_is_none_panics_in_build");
+        let defaults = Defaults {
+            preset: 3,
+            ..Defaults::default()
+        };
+        let _ = app(plugin_for_test(&scratch).defaults(defaults));
+    }
+
+    #[test]
+    fn the_default_master_volume_is_held_within_0_and_1() {
+        let scratch = Scratch::new("the_default_master_volume_is_held_within_0_and_1");
+        let defaults = Defaults {
+            master_volume: 2.0,
+            ..Defaults::default()
+        };
+        let app = app(plugin_for_test(&scratch).defaults(defaults));
+        assert_eq!(settings(&app).volume("master"), Some(1.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: the master volume channel")]
+    fn declaring_master_panics() {
+        let _ = SettingsPlugin::<()>::new("test-game").volume_channel("master", "All");
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: volume channel \"music\" declared twice")]
+    fn a_repeated_channel_panics() {
+        let _ = SettingsPlugin::<()>::new("test-game")
+            .volume_channel("music", "Music")
+            .volume_channel("music", "Tunes");
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: action name \"a=b\"")]
+    fn an_action_name_the_file_cannot_hold_panics_in_build() {
+        let scratch = Scratch::new("an_action_name_the_file_cannot_hold_panics_in_build");
+        let binding = Binding::Key(KeyCode::KeyL);
+        let _ = app(plugin_for_test(&scratch).action_in("x", "a=b", Crouch, binding));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: volume channel name \"the voices\"")]
+    fn a_channel_name_the_file_cannot_hold_panics_in_build() {
+        let scratch = Scratch::new("a_channel_name_the_file_cannot_hold_panics_in_build");
+        let _ = app(plugin_for_test(&scratch).volume_channel("the voices", "Voices"));
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "gt_settings: action add defaults to NumpadAdd, which has no name in the file"
+    )]
+    fn a_default_binding_the_file_cannot_name_panics_in_build() {
+        let scratch = Scratch::new("a_default_binding_the_file_cannot_name_panics_in_build");
+        let plugin = SettingsPlugin::new("test-game").file(scratch.file());
+        let _ = app(plugin.action("add", Jump, Binding::Key(KeyCode::NumpadAdd)));
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_costs_only_its_line() {
+        let scratch = Scratch::new("a_byte_that_is_not_utf8_costs_only_its_line");
+        scratch.put("");
+        fs::write(
+            scratch.file(),
+            b"volume.master = \xff\ndisplay.vsync = off\ngame.name = Ren\xe9\n",
+        )
+        .expect("written");
+        let mut app = app(plugin_for_test(&scratch));
+        assert!(!settings(&app).display().vsync);
+        assert_eq!(settings(&app).game_value("name"), Some("Ren\u{fffd}"));
+
+        send(&mut app, SetPreset(1));
+        let text = scratch.text();
+        for line in ["display.vsync = off", "game.name = Ren\u{fffd}"] {
+            assert!(text.contains(line), "{line} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn without_a_path_the_defaults_apply_and_nothing_is_written() {
+        let scratch = Scratch::new("without_a_path_the_defaults_apply_and_nothing_is_written");
+        let no_folder = || Err("no data folder".to_owned());
+        let loaded = plugin_for_test(&scratch).load_from(no_folder());
+        assert_eq!(loaded.warnings, ["Settings cannot be kept: no data folder"]);
+        assert_eq!(loaded.settings.display(), DisplaySettings::default());
+
+        let mut app = app(plugin_for_test(&scratch));
+        app.world_mut().resource_mut::<SettingsFile>().path = no_folder();
+        send(&mut app, SetPreset(1));
+        assert_eq!(settings(&app).preset(), 1);
+        assert_eq!(seen(&app).changes, 1);
+        assert!(!scratch.0.exists());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_warns_and_gives_the_defaults() {
+        let scratch = Scratch::new("a_file_that_cannot_be_read_warns_and_gives_the_defaults");
+        scratch.put("display.vsync = off\n");
+        // A folder is there, and cannot be read as a file.
+        let loaded = plugin_for_test(&scratch).file(scratch.0.clone()).load();
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(loaded.warnings[0].starts_with("Settings cannot be read:"));
+        assert_eq!(loaded.settings.display(), DisplaySettings::default());
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: no action named \"fly\" to label")]
+    fn labelling_an_unknown_action_panics() {
+        let _ = SettingsPlugin::<()>::new("test-game").label("fly", "Fly");
+    }
+}

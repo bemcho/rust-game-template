@@ -1,0 +1,617 @@
+//! The settings screen's behaviour: tabs, rows, staged edits and what they ask the game to do.
+//! The screen draws `rows()`, feeds `input` and carries out the effects.
+
+use crate::bindings::BindingTable;
+use crate::values::{DisplayMode, DisplaySettings, PixelSize, Values};
+
+const VOLUME_STEP: f32 = 0.05;
+/// In the order of the enum, which indexes it.
+const MODES: [DisplayMode; 3] = [
+    DisplayMode::Windowed,
+    DisplayMode::Borderless,
+    DisplayMode::Fullscreen,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Display,
+    Audio,
+    Graphics,
+    Controls,
+}
+
+impl Tab {
+    /// In the order of the enum, which indexes it.
+    pub(crate) const ALL: [Tab; 4] = [Tab::Display, Tab::Audio, Tab::Graphics, Tab::Controls];
+
+    fn step(self, forward: bool) -> Tab {
+        Self::ALL[wrap(self as usize, Self::ALL.len(), forward)]
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MenuInput {
+    Up,
+    Down,
+    Left,
+    Right,
+    NextTab,
+    PrevTab,
+    Enter,
+    Delete,
+    Back,
+    /// A click on a row: selects it and acts as Enter.
+    Row(usize),
+    /// Selects a row and does nothing else, as a click beside its value does.
+    Select(usize),
+    /// A click on a tab.
+    Tab(Tab),
+}
+
+/// What the screen has to do after an input.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Effect<A, K> {
+    SetVolume {
+        channel: String,
+        value: f32,
+    },
+    SetDisplay(DisplaySettings),
+    SetPreset(usize),
+    Rebind(A, K),
+    /// Read the next press and hand it to `captured`.
+    StartCapture,
+    Keep,
+    Revert,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowKind {
+    Header,
+    Value,
+    Action,
+    Button,
+}
+
+#[derive(Debug)]
+pub(crate) struct Row {
+    pub label: String,
+    pub value: String,
+    pub kind: RowKind,
+}
+
+/// The sizes offered in each mode that has a choice.
+pub(crate) struct DisplayChoices {
+    pub fullscreen: Vec<PixelSize>,
+    pub windowed: Vec<PixelSize>,
+}
+
+/// The texts of the rows and the note.
+pub(crate) struct MenuTexts {
+    pub mode: String,
+    pub resolution: String,
+    pub vsync: String,
+    pub master: String,
+    pub preset: String,
+    pub reset_all: String,
+    pub apply: String,
+    pub back: String,
+    pub keep: String,
+    pub revert: String,
+    /// The resolution of a borderless window.
+    pub monitor: String,
+    pub on: String,
+    pub off: String,
+    pub windowed: String,
+    pub borderless: String,
+    pub fullscreen: String,
+    /// `{label}` stands for the action that got the other key.
+    pub swapped: String,
+}
+
+impl Default for MenuTexts {
+    fn default() -> Self {
+        Self {
+            mode: "Mode".into(),
+            resolution: "Resolution".into(),
+            vsync: "VSync".into(),
+            master: "Master".into(),
+            preset: "Preset".into(),
+            reset_all: "Reset all".into(),
+            apply: "Apply".into(),
+            back: "Back".into(),
+            keep: "Keep".into(),
+            revert: "Revert".into(),
+            monitor: "Monitor".into(),
+            on: "on".into(),
+            off: "off".into(),
+            windowed: "windowed".into(),
+            borderless: "borderless".into(),
+            fullscreen: "fullscreen".into(),
+            swapped: "Swapped with {label}".into(),
+        }
+    }
+}
+
+/// What a row stands for, from which its text and what it does follow.
+#[derive(Clone)]
+enum Item {
+    Mode,
+    Resolution,
+    VSync,
+    /// An index into the channels.
+    Volume(usize),
+    Preset,
+    Header(String),
+    /// An index into the binding table's actions.
+    Action(usize),
+    ResetAll,
+    Apply,
+    Back,
+    Keep,
+    Revert,
+}
+
+/// The values the screen edits.
+#[derive(Clone)]
+struct Draft<A, K> {
+    display: DisplaySettings,
+    /// In the order of the channels.
+    volumes: Vec<f32>,
+    preset: usize,
+    table: BindingTable<A, K>,
+}
+
+pub(crate) struct Menu<A, K> {
+    /// Name and label, master first.
+    channels: Vec<(String, String)>,
+    presets: Vec<String>,
+    choices: DisplayChoices,
+    key_text: fn(&K) -> String,
+    texts: MenuTexts,
+    /// What the screen shows.
+    staged: Draft<A, K>,
+    /// What the game has: as opened, or as last applied.
+    applied: Draft<A, K>,
+    tab: Tab,
+    row: usize,
+    /// The action waiting for its new key.
+    capturing: Option<A>,
+    /// While a display change waits to be kept: the selected one of Keep and Revert.
+    confirm: Option<usize>,
+    /// The display to show again if the applied one is not kept.
+    unkept: Option<DisplaySettings>,
+    note: Option<String>,
+}
+
+impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
+    pub(crate) fn open(
+        values: &Values,
+        channel_labels: &[(String, String)],
+        presets: &[String],
+        table: &BindingTable<A, K>,
+        choices: DisplayChoices,
+        key_text: fn(&K) -> String,
+        texts: MenuTexts,
+    ) -> Self {
+        let mut channels = channel_labels.to_vec();
+        if let Some((_, label)) = channels.first_mut() {
+            label.clone_from(&texts.master);
+        }
+        let draft = Draft {
+            display: values.display,
+            volumes: channels
+                .iter()
+                .map(|(name, _)| values.volume(name).unwrap_or(1.0))
+                .collect(),
+            preset: values.preset,
+            table: table.clone(),
+        };
+        Self {
+            channels,
+            presets: presets.to_vec(),
+            choices,
+            key_text,
+            texts,
+            staged: draft.clone(),
+            applied: draft,
+            tab: Tab::Display,
+            row: 0,
+            capturing: None,
+            confirm: None,
+            unkept: None,
+            note: None,
+        }
+    }
+
+    pub(crate) fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    /// An index into `rows()`.
+    pub(crate) fn selected(&self) -> usize {
+        self.confirm.unwrap_or(self.row)
+    }
+
+    /// The tab's rows, or Keep and Revert while a display change waits.
+    pub(crate) fn rows(&self) -> Vec<Row> {
+        self.items().iter().map(|item| self.draw(item)).collect()
+    }
+
+    /// What the last input has to tell the player.
+    pub(crate) fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    pub(crate) fn input(&mut self, input: MenuInput) -> Vec<Effect<A, K>> {
+        if self.capturing.is_some() {
+            return Vec::new();
+        }
+        self.note = None;
+        if self.confirm.is_some() {
+            return self.confirm_input(input);
+        }
+        match input {
+            MenuInput::Up => self.move_selection(false),
+            MenuInput::Down => self.move_selection(true),
+            MenuInput::Left => return self.change(false),
+            MenuInput::Right => return self.change(true),
+            MenuInput::NextTab => self.show(self.tab.step(true)),
+            MenuInput::PrevTab => self.show(self.tab.step(false)),
+            MenuInput::Tab(tab) => self.show(tab),
+            MenuInput::Enter => return self.enter(),
+            MenuInput::Delete => self.reset_selected(),
+            MenuInput::Back => return self.back(),
+            MenuInput::Row(row) => return self.click(row),
+            MenuInput::Select(row) => {
+                self.select_row(row);
+            }
+        }
+        Vec::new()
+    }
+
+    /// The press the capture read, or `None` if it was cancelled.
+    pub(crate) fn captured(&mut self, key: Option<K>) -> Vec<Effect<A, K>> {
+        if let (Some(action), Some(key)) = (self.capturing.take(), key) {
+            self.bind(action, key);
+        }
+        Vec::new()
+    }
+
+    /// The menu was opened on a display nobody has kept yet: `previous` is
+    /// what to show if nobody does.
+    pub(crate) fn not_kept(&mut self, previous: DisplaySettings) {
+        self.unkept = Some(previous);
+    }
+
+    /// Whether a display change is waiting to be kept. Safe to call every frame.
+    /// When the wait ends without Keep, the screen shows the old display again.
+    /// The choice starts on Revert, so two quick Enters after Apply keep
+    /// nothing the player may not see.
+    pub(crate) fn confirming(&mut self, on: bool) {
+        if on {
+            self.confirm.get_or_insert(1);
+        } else if self.confirm.take().is_some()
+            && let Some(display) = self.unkept.take()
+        {
+            self.staged.display = display;
+            self.applied.display = display;
+        }
+    }
+
+    fn items(&self) -> Vec<Item> {
+        if self.confirm.is_some() {
+            return vec![Item::Keep, Item::Revert];
+        }
+        let mut items = match self.tab {
+            Tab::Display => vec![Item::Mode, Item::Resolution, Item::VSync],
+            Tab::Audio => (0..self.channels.len()).map(Item::Volume).collect(),
+            Tab::Graphics => vec![Item::Preset],
+            Tab::Controls => self.control_items(),
+        };
+        items.extend([Item::Apply, Item::Back]);
+        items
+    }
+
+    /// The actions under their group's header, then Reset all. The unnamed
+    /// group has no header, so it comes first.
+    fn control_items(&self) -> Vec<Item> {
+        let defs = self.staged.table.defs();
+        let mut groups = vec![""];
+        for def in defs {
+            if !groups.contains(&def.group.as_str()) {
+                groups.push(&def.group);
+            }
+        }
+        let mut items = Vec::new();
+        for group in groups {
+            if !group.is_empty() {
+                items.push(Item::Header(group.to_owned()));
+            }
+            let in_group = (0..defs.len()).filter(|&i| defs[i].group == group);
+            items.extend(in_group.map(Item::Action));
+        }
+        items.push(Item::ResetAll);
+        items
+    }
+
+    fn draw(&self, item: &Item) -> Row {
+        use RowKind::{Action, Button, Header, Value};
+        let texts = &self.texts;
+        let display = self.staged.display;
+        let (label, value, kind) = match item {
+            Item::Mode => (&texts.mode, self.mode_text().clone(), Value),
+            Item::Resolution => {
+                let size = match display.mode {
+                    DisplayMode::Borderless => texts.monitor.clone(),
+                    _ => display.size.to_string(),
+                };
+                (&texts.resolution, size, Value)
+            }
+            Item::VSync => {
+                let switch = if display.vsync { &texts.on } else { &texts.off };
+                (&texts.vsync, switch.clone(), Value)
+            }
+            Item::Volume(channel) => {
+                let percent = format!("{:.0}%", self.staged.volumes[*channel] * 100.0);
+                (&self.channels[*channel].1, percent, Value)
+            }
+            Item::Preset => {
+                let preset = self.presets[self.staged.preset].clone();
+                (&texts.preset, preset, Value)
+            }
+            Item::Header(group) => (group, String::new(), Header),
+            Item::Action(index) => {
+                let def = &self.staged.table.defs()[*index];
+                let key = self.staged.table.binding(def.action);
+                let key = key.map(|key| (self.key_text)(&key)).unwrap_or_default();
+                (&def.label, key, Action)
+            }
+            Item::ResetAll => (&texts.reset_all, String::new(), Button),
+            Item::Apply => (&texts.apply, String::new(), Button),
+            Item::Back => (&texts.back, String::new(), Button),
+            Item::Keep => (&texts.keep, String::new(), Button),
+            Item::Revert => (&texts.revert, String::new(), Button),
+        };
+        Row {
+            label: label.clone(),
+            value,
+            kind,
+        }
+    }
+
+    fn mode_text(&self) -> &String {
+        match self.staged.display.mode {
+            DisplayMode::Windowed => &self.texts.windowed,
+            DisplayMode::Borderless => &self.texts.borderless,
+            DisplayMode::Fullscreen => &self.texts.fullscreen,
+        }
+    }
+
+    fn selected_item(&self) -> Item {
+        self.items().swap_remove(self.selected())
+    }
+
+    fn select(&mut self, row: usize) {
+        match &mut self.confirm {
+            Some(choice) => *choice = row,
+            None => self.row = row,
+        }
+    }
+
+    /// Up or down, wrapping and passing over headers.
+    fn move_selection(&mut self, forward: bool) {
+        let items = self.items();
+        loop {
+            self.row = wrap(self.row, items.len(), forward);
+            if !matches!(items[self.row], Item::Header(_)) {
+                break;
+            }
+        }
+    }
+
+    fn show(&mut self, tab: Tab) {
+        self.tab = tab;
+        let items = self.items();
+        let first = items
+            .iter()
+            .position(|item| !matches!(item, Item::Header(_)));
+        self.row = first.unwrap_or(0);
+    }
+
+    fn click(&mut self, row: usize) -> Vec<Effect<A, K>> {
+        if self.select_row(row) {
+            self.enter()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether there is such a row to select; a header is none.
+    fn select_row(&mut self, row: usize) -> bool {
+        match self.items().get(row) {
+            None | Some(Item::Header(_)) => false,
+            Some(_) => {
+                self.select(row);
+                true
+            }
+        }
+    }
+
+    /// While confirming, only Keep and Revert can be chosen.
+    fn confirm_input(&mut self, input: MenuInput) -> Vec<Effect<A, K>> {
+        match input {
+            // Keep is drawn above Revert, so Up and Down move between them too.
+            MenuInput::Left | MenuInput::Up => self.select(0),
+            MenuInput::Right | MenuInput::Down => self.select(1),
+            MenuInput::Enter => return self.enter(),
+            MenuInput::Row(row) => return self.click(row),
+            MenuInput::Select(row) => {
+                self.select_row(row);
+            }
+            MenuInput::Back => return vec![Effect::Revert],
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn enter(&mut self) -> Vec<Effect<A, K>> {
+        match self.selected_item() {
+            Item::Action(index) => {
+                self.capturing = Some(self.staged.table.defs()[index].action);
+                vec![Effect::StartCapture]
+            }
+            Item::ResetAll => {
+                self.staged.table.reset(None);
+                Vec::new()
+            }
+            Item::Apply => self.apply(),
+            Item::Back => self.back(),
+            Item::Keep => {
+                self.unkept = None;
+                vec![Effect::Keep]
+            }
+            Item::Revert => vec![Effect::Revert],
+            // Values change with Left and Right.
+            _ => Vec::new(),
+        }
+    }
+
+    /// Left or right on a value. Only a volume takes effect at once.
+    fn change(&mut self, forward: bool) -> Vec<Effect<A, K>> {
+        match self.selected_item() {
+            Item::Mode => {
+                let mode = &mut self.staged.display.mode;
+                *mode = MODES[wrap(*mode as usize, MODES.len(), forward)];
+                self.offer_size();
+            }
+            Item::Resolution => self.change_resolution(forward),
+            Item::VSync => self.staged.display.vsync = !self.staged.display.vsync,
+            Item::Volume(channel) => return self.change_volume(channel, forward),
+            Item::Preset => {
+                let preset = &mut self.staged.preset;
+                *preset = wrap(*preset, self.presets.len(), forward);
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    /// The sizes the staged mode offers; borderless has no choice.
+    fn sizes(&self) -> &[PixelSize] {
+        match self.staged.display.mode {
+            DisplayMode::Fullscreen => self.choices.fullscreen.as_slice(),
+            DisplayMode::Windowed => self.choices.windowed.as_slice(),
+            DisplayMode::Borderless => &[],
+        }
+    }
+
+    /// After a mode change: a size the new mode does not offer becomes the
+    /// nearest one by area (the later in the list on a tie).
+    fn offer_size(&mut self) {
+        let current = self.staged.display.size;
+        let area = |size: PixelSize| u64::from(size.width) * u64::from(size.height);
+        let sizes = self.sizes();
+        if sizes.contains(&current) {
+            return;
+        }
+        let nearest = sizes
+            .iter()
+            .rev()
+            .min_by_key(|&&size| area(size).abs_diff(area(current)));
+        if let Some(&size) = nearest {
+            self.staged.display.size = size;
+        }
+    }
+
+    fn change_resolution(&mut self, forward: bool) {
+        let sizes = self.sizes();
+        let current = self.staged.display.size;
+        let next = match sizes.iter().position(|&size| size == current) {
+            Some(at) => wrap(at, sizes.len(), forward),
+            None if forward => 0,
+            None => sizes.len().saturating_sub(1),
+        };
+        if let Some(&size) = sizes.get(next) {
+            self.staged.display.size = size;
+        }
+    }
+
+    fn change_volume(&mut self, channel: usize, forward: bool) -> Vec<Effect<A, K>> {
+        let step = if forward { VOLUME_STEP } else { -VOLUME_STEP };
+        let old = self.staged.volumes[channel];
+        // Whole hundredths, as the file holds them, so a step there and back is no change.
+        let value = (((old + step) * 100.0).round() / 100.0).clamp(0.0, 1.0);
+        if value == old {
+            return Vec::new();
+        }
+        self.staged.volumes[channel] = value;
+        vec![self.set_volume(channel, value)]
+    }
+
+    fn set_volume(&self, channel: usize, value: f32) -> Effect<A, K> {
+        Effect::SetVolume {
+            channel: self.channels[channel].0.clone(),
+            value,
+        }
+    }
+
+    /// Stages `key` for `action`, and says so if another action gave it up.
+    fn bind(&mut self, action: A, key: K) {
+        // A reserved key is refused, which leaves the binding as it was.
+        let Ok(Some(other)) = self.staged.table.rebind(action, key) else {
+            return;
+        };
+        if let Some(def) = self.staged.table.defs().iter().find(|d| d.action == other) {
+            self.note = Some(self.texts.swapped.replace("{label}", &def.label));
+        }
+    }
+
+    fn reset_selected(&mut self) {
+        if let Item::Action(index) = self.selected_item() {
+            let def = &self.staged.table.defs()[index];
+            self.bind(def.action, def.default);
+        }
+    }
+
+    /// Sends what is staged and not yet live. Volumes already are.
+    fn apply(&mut self) -> Vec<Effect<A, K>> {
+        let mut effects = Vec::new();
+        if self.staged.display != self.applied.display {
+            self.unkept = Some(self.applied.display);
+            effects.push(Effect::SetDisplay(self.staged.display));
+        }
+        if self.staged.preset != self.applied.preset {
+            effects.push(Effect::SetPreset(self.staged.preset));
+        }
+        // In declaration order, these rebinds and their swaps end at the staged table.
+        for ((def, key), (_, old)) in self.staged.table.bound().zip(self.applied.table.bound()) {
+            if key != old {
+                effects.push(Effect::Rebind(def.action, key));
+            }
+        }
+        self.applied = self.staged.clone();
+        effects
+    }
+
+    /// Drops what was not applied. The volumes heard live go back.
+    fn back(&mut self) -> Vec<Effect<A, K>> {
+        let volumes = self.staged.volumes.iter().zip(&self.applied.volumes);
+        let mut effects: Vec<_> = volumes
+            .enumerate()
+            .filter(|(_, (staged, applied))| staged != applied)
+            .map(|(channel, (_, &applied))| self.set_volume(channel, applied))
+            .collect();
+        effects.push(Effect::Close);
+        effects
+    }
+}
+
+/// The index one `forward` or back from `at` among `count`, wrapping.
+fn wrap(at: usize, count: usize, forward: bool) -> usize {
+    let step = if forward { 1 } else { count - 1 };
+    (at + step) % count
+}
+
+#[cfg(test)]
+mod tests;
