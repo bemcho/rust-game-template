@@ -97,7 +97,8 @@ pub struct TerrainFocus {
 
 /// The ground of one tile: one entity per tile for the whole run.
 ///
-/// A change of detail swaps its `Mesh3d` and `tier` in place.
+/// A change of detail swaps its `Mesh3d` and `tier` in place. The plugin
+/// spawns the chunks; despawning one is not supported.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerrainChunk {
     /// The tile's x and z index, counted from the map's min corner.

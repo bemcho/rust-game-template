@@ -14,8 +14,8 @@ pub(crate) struct Focus {
 ///
 /// A tile is wanted when its square comes within a focus's radius. One in
 /// `fine` (shown fine, or being built) is kept up to half a tile farther, so
-/// that a focus resting on the line does not load and drop it over and over. A radius that is not a
-/// positive, finite number wants nothing.
+/// that a focus resting on the line does not load and drop it over and over.
+/// A radius that is not a positive, finite number wants nothing.
 pub(crate) fn wanted_tiles(
     layout: &Layout,
     foci: &[Focus],
