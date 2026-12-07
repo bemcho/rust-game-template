@@ -45,6 +45,13 @@ pub struct PixelSize {
     pub height: u32,
 }
 
+impl PixelSize {
+    /// Whether neither side is longer than `other`'s.
+    pub(crate) fn fits(self, other: PixelSize) -> bool {
+        self.width <= other.width && self.height <= other.height
+    }
+}
+
 impl FromStr for PixelSize {
     type Err = &'static str;
 
@@ -385,6 +392,17 @@ game.language = en
         assert_eq!(values.game, entries(&[("language", "en")]));
         assert!(values.other.is_empty(), "{:?}", values.other);
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn display_mode_text_round_trips() {
+        for mode in [
+            DisplayMode::Windowed,
+            DisplayMode::Borderless,
+            DisplayMode::Fullscreen,
+        ] {
+            assert_eq!(mode.to_string().parse(), Ok(mode));
+        }
     }
 
     #[test]
