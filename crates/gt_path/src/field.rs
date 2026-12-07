@@ -11,8 +11,6 @@ use crate::tiles::{TileMap, tile_of};
 
 /// The distance of a cell the field did not reach.
 const UNREACHED: u32 = u32::MAX;
-/// How near its slot, in metres, a unit that sees it heads straight there.
-const SLOT_RANGE: f32 = 16.0;
 /// How many cells down the field a unit looks for the farthest one it can head straight to.
 const LOOK_AHEAD: usize = 8;
 /// How far, in cells, a unit off the field looks for a way back onto it.
@@ -34,6 +32,8 @@ pub struct Field {
     /// The cost from each cell of the corridor to the goal.
     distances: TileMap<u32>,
     path: Vec<[f32; 2]>,
+    /// How far from the goal, in metres, a slot may be spread.
+    max_spread: f32,
 }
 
 /// The tiles a plan covers, in tile coordinates, sorted: those of the path's and the units'
@@ -60,12 +60,14 @@ pub(crate) fn corridor(
 impl Field {
     /// The field to `goal`, a cell passable for `class`, over the cells of `tiles`. A step
     /// costs what it does in A*, and `path` is the A* path the tiles were taken round.
+    /// `max_spread` is the distance the slots round the goal were spread within.
     pub(crate) fn integrate(
         grid: &Grid,
         goal: [i32; 2],
         class: u8,
         tiles: &[[i32; 2]],
         path: Vec<[f32; 2]>,
+        max_spread: f32,
     ) -> Field {
         debug_assert!(grid.passable_cell(goal, class), "{goal:?} is not passable");
         let mut distances = TileMap::new(grid.tiles_per_side(), UNREACHED);
@@ -93,11 +95,18 @@ impl Field {
             goal: grid.center(goal),
             distances,
             path,
+            max_spread,
         }
     }
 
     /// Where a unit of `radius` metres at `at` goes on its way to `slot`, over the `grid` as it
     /// is now. It brakes over the last two radii before the slot.
+    ///
+    /// A unit that sees its slot, no farther off than slots are spread, heads straight for it.
+    /// Walking a clear line keeps it clear and only brings the slot nearer, so it does not turn
+    /// back; and from the goal's centre every slot spread in sight of it is in sight and range.
+    /// (A motor with long steps can bounce over that centre without standing where a line that
+    /// grazes a corner is clear.) The straight line may cross slow ground.
     pub fn direction(&self, grid: &Grid, at: [f32; 2], slot: [f32; 2], radius: f32) -> Steer {
         let Some(cell) = grid.cell_of(at) else {
             return Steer::Direction(back_onto_the_map(grid, at));
@@ -106,7 +115,7 @@ impl Field {
         if to_slot == 0.0 {
             return Steer::Direction([0.0, 0.0]);
         }
-        let target = if self.heads_for_slot(grid, at, cell, slot, to_slot) {
+        let target = if to_slot <= self.max_spread && grid.segment_clear(at, slot, self.class) {
             slot
         } else if let Some(aim) = self.aim(grid, at, cell) {
             grid.center(aim)
@@ -154,28 +163,6 @@ impl Field {
                 max: tile,
             })
         })
-    }
-
-    /// Whether a unit at `at`, on `cell`, heads straight for its slot: it sees it from where it
-    /// stands, and it is near it or already as near the goal as the slot is. (The slots of a
-    /// large group lie farther than [`SLOT_RANGE`] past the goal, where the field alone would
-    /// hold a unit at the goal.)
-    fn heads_for_slot(
-        &self,
-        grid: &Grid,
-        at: [f32; 2],
-        cell: [i32; 2],
-        slot: [f32; 2],
-        to_slot: f32,
-    ) -> bool {
-        let Some(slot_cell) = grid.cell_of(slot) else {
-            return false;
-        };
-        let as_near_the_goal = || {
-            let distances = self.distance(cell).zip(self.distance(slot_cell));
-            distances.is_some_and(|(here, there)| here <= there)
-        };
-        (to_slot <= SLOT_RANGE || as_near_the_goal()) && grid.segment_clear(at, slot, self.class)
     }
 
     /// The cell to head for from `at`, on `cell`: on the field, the farthest one down it that
@@ -254,6 +241,7 @@ mod tests {
 
     const SIDE: i32 = 256;
     const GOAL: [i32; 2] = [128, 128];
+    const MAX_SPREAD: f32 = 64.0;
 
     /// A 256 x 256 map of 1 m cells; cell `[x, z]` starts at `(x, z)`.
     fn open_map() -> Grid {
@@ -292,7 +280,8 @@ mod tests {
 
     /// The field to `goal` over the whole map.
     fn field_to(grid: &Grid, goal: [i32; 2], class: u8) -> Field {
-        Field::integrate(grid, goal, class, &all_tiles(), vec![grid.center(goal)])
+        let path = vec![grid.center(goal)];
+        Field::integrate(grid, goal, class, &all_tiles(), path, MAX_SPREAD)
     }
 
     fn reached(field: &Field) -> Vec<[i32; 2]> {
@@ -500,7 +489,7 @@ mod tests {
         let tiles = [[3, 4], [4, 4], [5, 4]];
         let path: Vec<[f32; 2]> = (100..=180).map(|x| grid.center([x, 140])).collect();
         let path_bytes = size_of_val(path.as_slice());
-        let field = Field::integrate(&grid, [180, 140], 1, &tiles, path.clone());
+        let field = Field::integrate(&grid, [180, 140], 1, &tiles, path.clone(), MAX_SPREAD);
         for c in all_cells() {
             let inside = tiles.contains(&c.map(|v| v / 32));
             assert_eq!(field.distance(c).is_some(), inside, "{c:?}");
@@ -518,7 +507,8 @@ mod tests {
         let rect = |min, max| CellRect { min, max };
         for class in [1, 2] {
             // The tile of cells 96..=127 by 128..=159.
-            let field = Field::integrate(&grid, [100, 140], class, &[[3, 4]], Vec::new());
+            let tile = [[3, 4]];
+            let field = Field::integrate(&grid, [100, 140], class, &tile, Vec::new(), MAX_SPREAD);
             let reach = i32::from(class);
             assert!(field.touches(&rect([127, 159], [140, 170])));
             assert!(field.touches(&rect([0, 0], [255, 255])));
@@ -636,8 +626,34 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_between_goal_and_straight_line_does_not_make_a_unit_loop() {
+        // The unit and its slot see each other past the far side of a wall, where the way to the
+        // goal is longer than from either end of the line.
+        let mut grid = open_map();
+        paint(&mut grid, 113..144, 96..98, BLOCKED);
+        let (from, slot) = ([108.5, 94.5], [148.5, 94.5]);
+        for class in [1, 2] {
+            let field = field_to(&grid, GOAL, class);
+            let [start, middle, end] = [from, [128.5, 94.5], slot]
+                .map(|at| field.distance(grid.cell_of(at).unwrap()).unwrap());
+            assert!(start <= end && middle > end, "{start} {middle} {end}");
+            assert!(grid.line_clear(GOAL, grid.cell_of(slot).unwrap(), class));
+            assert!(walks_to(&field, &grid, from, slot), "class {class}");
+        }
+    }
+
+    #[test]
+    fn a_slot_in_sight_beyond_the_spread_is_left_to_the_field() {
+        let grid = open_map();
+        let field = field_to(&grid, GOAL, 1);
+        // 112 m off: the unit heads down the field, due +z, not across to the slot.
+        let steer = field.direction(&grid, [128.5, 20.5], [158.5, 128.5], 0.5);
+        assert_eq!(steer, Steer::Direction([0.0, 1.0]));
+    }
+
+    #[test]
     fn a_slot_far_past_the_goal_is_still_reached() {
-        // A large group's outer slots are more than 16 m from the goal.
+        // A large group's outer slots are tens of metres from the goal.
         let grid = open_map();
         let field = field_to(&grid, GOAL, 1);
         for slot in [[158.5, 128.5], [128.5, 90.5], [150.5, 160.5]] {
