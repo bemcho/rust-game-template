@@ -33,6 +33,8 @@ pub struct Field {
     /// The cost from each cell of the corridor to the goal.
     distances: TileMap<u32>,
     path: Vec<[f32; 2]>,
+    /// How many cells the distances were worked out for.
+    cells: usize,
     /// How far from the goal, in metres, a slot may be spread.
     max_spread: f32,
 }
@@ -77,11 +79,13 @@ impl Field {
         }
         distances.set(goal, 0);
         let mut open = BinaryHeap::from([Reverse((0, goal))]);
+        let mut cells = 0;
         while let Some(Reverse((so_far, c))) = open.pop() {
             // A cell is pushed again when a cheaper way from it turns up.
             if so_far > distances.get(c) {
                 continue;
             }
+            cells += 1;
             for (from, diagonal) in neighbours(grid, c, class) {
                 // The search runs backwards: the unit's step from `from` enters `c`.
                 let cost = so_far.saturating_add(step_cost(grid, c, diagonal));
@@ -96,6 +100,7 @@ impl Field {
             goal: grid.center(goal),
             distances,
             path,
+            cells,
             max_spread,
         }
     }
@@ -156,6 +161,11 @@ impl Field {
     pub(crate) fn distance(&self, c: [i32; 2]) -> Option<u32> {
         let distance = self.distances.get(c);
         (distance != UNREACHED).then_some(distance)
+    }
+
+    /// How many cells the field reached.
+    pub(crate) fn cells(&self) -> usize {
+        self.cells
     }
 
     /// The size class the field was built for.
@@ -233,7 +243,7 @@ fn back_onto_the_map(grid: &Grid, at: [f32; 2]) -> [f32; 2] {
 }
 
 /// The distance between two points.
-fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
+pub(crate) fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
     (b[0] - a[0]).hypot(b[1] - a[1])
 }
 
@@ -505,6 +515,7 @@ mod tests {
         let path: Vec<[f32; 2]> = (100..=180).map(|x| grid.center([x, 140])).collect();
         let path_bytes = size_of_val(path.as_slice());
         let field = Field::integrate(&grid, [180, 140], 1, &tiles, path.clone(), MAX_SPREAD);
+        assert_eq!(field.cells(), 3 * 1024);
         for c in all_cells() {
             let inside = tiles.contains(&c.map(|v| v / 32));
             assert_eq!(field.distance(c).is_some(), inside, "{c:?}");

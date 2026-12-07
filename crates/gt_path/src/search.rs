@@ -109,6 +109,13 @@ pub(crate) struct Path {
     pub expanded: usize,
 }
 
+impl Path {
+    /// The last cell: the goal, or as near as the search got.
+    pub(crate) fn end(&self) -> [i32; 2] {
+        *self.cells.last().expect("a path holds its start")
+    }
+}
+
 /// The cost of the cheapest path from `a` to `b` over open ground with nothing in the way.
 fn heuristic(a: [i32; 2], b: [i32; 2]) -> u32 {
     let [x, z] = [0, 1].map(|k| a[k].abs_diff(b[k]));
