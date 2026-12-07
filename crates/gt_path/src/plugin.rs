@@ -6,6 +6,9 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 
+mod replan;
+
+use crate::grid::CellRect;
 use crate::plan::{millis_since, now};
 use crate::{Agent, Field, Grid, Limits, OrderPlan, Steer, UnitPlan, plan_order};
 
@@ -53,13 +56,16 @@ impl Plugin for PathPlugin {
         .add_message::<MoveOrder>()
         .add_message::<Arrived>()
         .add_message::<PathFailed>()
+        .add_message::<replan::LostUnit>()
         .add_systems(
             Update,
             (
+                replan::drain_changes,
                 poll_tasks.in_set(PollTasks),
                 read_orders,
                 start_tasks,
                 steer,
+                replan::queue_lost,
                 report_stats,
             )
                 .chain()
@@ -107,6 +113,7 @@ pub struct NavOrder {
     plan: Option<(Vec2, Arc<Field>)>,
     best: f32,
     since_best: f32,
+    next_lost_replan: f64,
 }
 
 impl NavOrder {
@@ -178,13 +185,14 @@ struct RunningOrder {
     id: u64,
     units: Vec<Entity>,
     task: Task<(OrderPlan, f32)>,
+    changes: Vec<CellRect>,
 }
 
 fn poll_tasks(
     mut commands: Commands,
     mut orders: ResMut<Orders>,
     mut stats: ResMut<NavStats>,
-    mut units: Query<&mut NavOrder, With<NavAgent>>,
+    mut units: Query<(Entity, &mut NavOrder), With<NavAgent>>,
     mut failed: MessageWriter<PathFailed>,
 ) {
     let mut i = 0;
@@ -200,8 +208,10 @@ fn poll_tasks(
             warn!("Path order {} reached the search expansion cap", running.id);
         }
 
+        let mut touched = replan::TouchedFields::new(&running.changes);
+        let mut rerun = false;
         for (unit, plan) in running.units.into_iter().zip(plan.units) {
-            let Ok(mut order) = units.get_mut(unit) else {
+            let Ok((_, mut order)) = units.get_mut(unit) else {
                 continue;
             };
             if order.id != running.id {
@@ -209,15 +219,20 @@ fn poll_tasks(
             }
             match plan {
                 UnitPlan::Route { slot, field } => {
+                    rerun |= touched.contains(&field);
                     order.plan = Some((Vec2::from_array(slot), field));
                     order.best = f32::INFINITY;
                     order.since_best = 0.0;
                 }
                 UnitPlan::Failed => {
+                    order.plan = None;
                     failed.write(PathFailed { unit });
                     commands.entity(unit).remove::<NavOrder>();
                 }
             }
+        }
+        if rerun {
+            replan::queue_groups(&mut orders, units.iter(), &HashSet::from([running.id]));
         }
     }
 }
@@ -226,7 +241,7 @@ fn read_orders(
     mut commands: Commands,
     mut messages: MessageReader<MoveOrder>,
     mut orders: ResMut<Orders>,
-    agents: Query<&NavAgent>,
+    agents: Query<(&NavAgent, Option<&NavOrder>)>,
     mut warned: Local<HashSet<Entity>>,
 ) {
     for message in messages.read() {
@@ -234,7 +249,7 @@ fn read_orders(
         let mut units = Vec::new();
         let id = orders.next_id;
         for &unit in &message.units {
-            let Ok(agent) = agents.get(unit) else {
+            let Ok((agent, previous)) = agents.get(unit) else {
                 continue;
             };
             if !seen.insert(unit) {
@@ -252,6 +267,7 @@ fn read_orders(
                 plan: None,
                 best: f32::INFINITY,
                 since_best: 0.0,
+                next_lost_replan: previous.map_or(0.0, |order| order.next_lost_replan),
             });
             units.push(unit);
         }
@@ -274,9 +290,16 @@ fn start_tasks(
     mut failed: MessageWriter<PathFailed>,
 ) {
     while orders.running.len() < orders.cap {
-        let Some(queued) = orders.queued.pop_front() else {
+        // Serialize replans of one order, so a group refresh cannot race a
+        // one-unit refresh with the same id. Other orders can still use free slots.
+        let Some(index) = orders
+            .queued
+            .iter()
+            .position(|queued| !orders.running.iter().any(|running| running.id == queued.id))
+        else {
             break;
         };
+        let queued = orders.queued.remove(index).unwrap();
         let mut units = Vec::new();
         let mut starts = Vec::new();
         for unit in queued.units {
@@ -313,6 +336,7 @@ fn start_tasks(
             id: queued.id,
             units,
             task,
+            changes: Vec::new(),
         });
     }
 }
@@ -345,12 +369,20 @@ fn steer(
             let radius = agent.radius.max(0.001);
             let to_slot = *slot - at;
             let distance = to_slot.length();
-            let wanted = match field.direction(&grid, at.to_array(), slot.to_array(), radius) {
+            let steering = field.direction(&grid, at.to_array(), slot.to_array(), radius);
+            let wanted = match steering {
                 Steer::Direction(vector) => Vec2::from_array(vector),
                 // Out of the field: head straight for the slot, braking over the last two radii
                 // as the field does.
                 Steer::Lost => to_slot.normalize_or_zero() * (distance / (2.0 * radius)).min(1.0),
             };
+            let elapsed = time.elapsed_secs_f64();
+            let needs_replan = elapsed >= order.next_lost_replan
+                && (matches!(steering, Steer::Lost)
+                    || grid
+                        .cell_of(at.to_array())
+                        .and_then(|cell| field.distance(cell))
+                        .is_none());
             if distance < order.best {
                 order.best = distance;
                 order.since_best = 0.0;
@@ -365,6 +397,14 @@ fn steer(
                 });
             } else {
                 direction.0 = wanted;
+                // Rejoining or a clear shortcut can supply a direction even when
+                // the unit has no distance in its field.
+                if needs_replan {
+                    order.next_lost_replan = elapsed + 1.0;
+                    commands.command_scope(|mut commands| {
+                        commands.write_message(replan::LostUnit { unit, id: order.id });
+                    });
+                }
             }
         });
     stats.steer_ms = millis_since(started);
@@ -394,8 +434,8 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
 
-    struct Walk {
-        app: App,
+    pub(super) struct Walk {
+        pub(super) app: App,
         arrived: Vec<Entity>,
         failed: Vec<Entity>,
         slots: HashMap<Entity, Vec2>,
@@ -406,7 +446,7 @@ mod tests {
             Self::with_plugin(PathPlugin::new([-64.0, -64.0], 128.0))
         }
 
-        fn with_plugin(plugin: PathPlugin) -> Self {
+        pub(super) fn with_plugin(plugin: PathPlugin) -> Self {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, TransformPlugin, plugin))
                 .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -421,14 +461,14 @@ mod tests {
             }
         }
 
-        fn spawn(&mut self, x: f32, z: f32) -> Entity {
+        pub(super) fn spawn(&mut self, x: f32, z: f32) -> Entity {
             self.app
                 .world_mut()
                 .spawn((NavAgent { radius: 0.5 }, Transform::from_xyz(x, 0.0, z)))
                 .id()
         }
 
-        fn grid(&mut self) -> Mut<'_, NavGrid> {
+        pub(super) fn grid(&mut self) -> Mut<'_, NavGrid> {
             self.app.world_mut().resource_mut::<NavGrid>()
         }
 
@@ -436,6 +476,8 @@ mod tests {
         /// field sees no way out of the square, so the unit is lost and its motor, which
         /// refuses a step into a blocked cell, cannot move it.
         fn lost_unit(&mut self, slot: Vec2) -> Entity {
+            // This fixture tests steering/settling in isolation, not replanning.
+            self.app.world_mut().resource_mut::<Orders>().cap = 0;
             let unit = self.spawn(0.5, 0.5);
             self.grid().fill([-2.0, -2.0], [3.0, 3.0], |_| BLOCKED);
             let grid = self.app.world().resource::<NavGrid>().0.clone();
@@ -451,18 +493,19 @@ mod tests {
                 plan: Some((slot, Arc::new(field))),
                 best: f32::INFINITY,
                 since_best: 0.0,
+                next_lost_replan: 0.0,
             });
             unit
         }
 
-        fn order(&mut self, units: &[Entity], to: Vec2) {
+        pub(super) fn order(&mut self, units: &[Entity], to: Vec2) {
             self.app.world_mut().write_message(MoveOrder {
                 units: units.to_vec(),
                 to,
             });
         }
 
-        fn step(&mut self) {
+        pub(super) fn step(&mut self) {
             self.app.update();
             let world = self.app.world_mut();
             self.arrived.extend(
@@ -486,17 +529,33 @@ mod tests {
             std::thread::yield_now();
         }
 
+        // Do not advance simulated frames while waiting for an async task to finish.
+        // Tests that exercise a pending task explicitly use step() instead.
+        pub(super) fn step_after_tasks(&mut self) {
+            while self
+                .app
+                .world()
+                .resource::<Orders>()
+                .running
+                .iter()
+                .any(|running| !running.task.is_finished())
+            {
+                std::thread::yield_now();
+            }
+            self.step();
+        }
+
         fn until(&mut self, condition: impl Fn(&Self) -> bool) {
             for _ in 0..2000 {
                 if condition(self) {
                     return;
                 }
-                self.step();
+                self.step_after_tasks();
             }
             assert!(condition(self), "condition not reached in 2000 frames");
         }
 
-        fn stats(&self) -> &NavStats {
+        pub(super) fn stats(&self) -> &NavStats {
             self.app.world().resource::<NavStats>()
         }
 
@@ -513,7 +572,7 @@ mod tests {
             self.app.world().get::<NavDirection>(unit).unwrap().0
         }
 
-        fn assert_arrived(&mut self, units: &[Entity]) {
+        pub(super) fn assert_arrived(&mut self, units: &[Entity]) {
             self.until(|walk| walk.arrived.len() >= units.len());
             for _ in 0..5 {
                 self.step();

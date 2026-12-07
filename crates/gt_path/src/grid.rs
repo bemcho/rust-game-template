@@ -289,13 +289,12 @@ impl Grid {
     }
 
     /// How many fills have changed the grid.
-    #[allow(dead_code)] // Used by the next task, replanning on grid changes.
+    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
 
     /// The rectangles filled since the last call.
-    #[allow(dead_code)] // Used by the next task, replanning on grid changes.
     pub(crate) fn take_changes(&mut self) -> Vec<CellRect> {
         std::mem::take(&mut self.changes)
     }

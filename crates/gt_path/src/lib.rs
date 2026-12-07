@@ -1,8 +1,6 @@
 //! Paths for many units at once: a walk grid, background group orders, and shared
 //! flow fields that steer units to their slots.
 
-// Until replanning uses the remaining crate-side field surface.
-#[allow(dead_code)]
 mod field;
 mod grid;
 mod plan;

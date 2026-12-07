@@ -174,6 +174,7 @@ impl Field {
     }
 
     /// The size class the field was built for.
+    #[cfg(test)]
     pub(crate) fn class(&self) -> u8 {
         self.class
     }
