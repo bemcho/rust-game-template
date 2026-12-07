@@ -15,9 +15,9 @@ pub use countdown::CONFIRM_SECONDS;
 pub use folder::data_folder;
 pub use plugin::{
     Actions, BaseVolume, Binding, Bindings, BoundAction, Capture, CaptureStart, KeepDisplay,
-    PendingDisplay, PresetChanged, Rebind, Rebound, ResetBindings, RevertDisplay, SetDisplay,
-    SetGameValue, SetPreset, SetVolume, Settings, SettingsChanged, SettingsOpen, SettingsPlugin,
-    SettingsSystems, VolumeChannel, capture_binding, display_choices, display_name,
+    ManualVolume, PendingDisplay, PresetChanged, Rebind, Rebound, ResetBindings, RevertDisplay,
+    SetDisplay, SetGameValue, SetPreset, SetVolume, Settings, SettingsChanged, SettingsOpen,
+    SettingsPlugin, SettingsSystems, VolumeChannel, capture_binding, display_choices, display_name,
     settings_closed, startup_window,
 };
 pub use resolution::{WINDOWED_SIZES, resolution_choices, windowed_size_choices};

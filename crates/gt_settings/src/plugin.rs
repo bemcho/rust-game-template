@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::input::InputSystems;
 use bevy::prelude::*;
+use bevy::transform::TransformSystems;
 use bevy::window::WindowResized;
 
 use crate::args::flag_value;
@@ -22,8 +23,8 @@ use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_k
 
 use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};
-use audio::apply_volumes;
-pub use audio::{BaseVolume, VolumeChannel};
+pub use audio::{BaseVolume, ManualVolume, VolumeChannel};
+use audio::{apply_volumes, set_pending_volumes};
 use display::{
     HeldSize, WindowOutdated, apply_held_size, apply_keep_display, apply_set_display,
     apply_to_window, revert_display,
@@ -219,6 +220,10 @@ pub(crate) struct Dirty(pub bool);
 ///
 /// The file is `settings.txt` in the game's data folder, or the one
 /// `--settings FILE` or [`Self::file`] names.
+///
+/// It owns the volume of every sound without [`ManualVolume`]:
+/// `PlaybackSettings::volume` and `GlobalVolume` are replaced by
+/// [`BaseVolume`] times master times the sound's [`VolumeChannel`].
 pub struct SettingsPlugin<A> {
     game_id: String,
     file: Option<PathBuf>,
@@ -498,9 +503,15 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
                 ),
             )
             .add_systems(Startup, announce_preset)
-            // Bevy creates the sinks in `PostUpdate`, in a set it keeps private.
-            // `Last` is after them, so a new sound gets its volume in its first
-            // frame.
+            // Bevy creates the sinks in `PostUpdate`, in a private set that runs
+            // after transform propagation: a waiting sound is given its volume
+            // before that, so that it starts at it.
+            .add_systems(
+                PostUpdate,
+                set_pending_volumes.before(TransformSystems::Propagate),
+            )
+            // `Last` is after the sinks: live changes, and sinks the game
+            // inserts itself.
             .add_systems(Last, apply_volumes)
             .add_systems(
                 PreUpdate,

@@ -1,5 +1,6 @@
-//! Volume channels: each playing sound is set to its base volume times master
-//! times its channel.
+//! Volume channels. The crate owns the volume of every sound without
+//! [`ManualVolume`]: its base volume times master times its channel, which
+//! replaces `PlaybackSettings::volume` and `GlobalVolume`.
 
 use bevy::audio::{AudioSinkPlayback, Volume};
 use bevy::ecs::query::QueryItem;
@@ -11,12 +12,13 @@ use crate::values::MASTER;
 /// The volume channel a sound plays on, by a name declared with
 /// [`SettingsPlugin::volume_channel`](super::SettingsPlugin::volume_channel).
 /// A sound without it, or on a name never declared, follows master only.
+/// Removing it from a playing sound takes effect at the next settings change.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct VolumeChannel(pub String);
 
 /// A sound's own volume, linear, before master and its channel. A fade or a
-/// falloff writes this, never the sink: the plugin sets the sink, which
-/// replaces `PlaybackSettings::volume` and `GlobalVolume`.
+/// falloff writes this, never the sink: the plugin sets the sink.
+/// Removing it from a playing sound takes effect at the next settings change.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct BaseVolume(pub f32);
 
@@ -26,6 +28,11 @@ impl Default for BaseVolume {
     }
 }
 
+/// The game sets this sound's volume itself; multiply in
+/// [`Settings::gain`]`(channel)`.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ManualVolume;
+
 /// A playing sound: its channel, its base volume and its sink of either kind.
 type Sound = (
     Option<&'static VolumeChannel>,
@@ -33,18 +40,48 @@ type Sound = (
     AnyOf<(&'static mut AudioSink, &'static mut SpatialAudioSink)>,
 );
 
+/// A sound whose volume the crate sets.
+type Owned = Without<ManualVolume>;
+
+/// A sound that has no sink yet. `PlaybackSettings` comes with an
+/// `AudioPlayer` of every source type.
+type Pending = (Without<AudioSink>, Without<SpatialAudioSink>, Owned);
+
 /// A sound whose volume may be out of date though the settings are not.
-type Outdated = Or<(
-    Added<AudioSink>,
-    Added<SpatialAudioSink>,
-    Changed<BaseVolume>,
-    Changed<VolumeChannel>,
-)>;
+type Outdated = (
+    Or<(
+        Added<AudioSink>,
+        Added<SpatialAudioSink>,
+        Changed<BaseVolume>,
+        Changed<VolumeChannel>,
+    )>,
+    Owned,
+);
+
+/// Gives each sound still waiting for its sink the volume to start at.
+pub(super) fn set_pending_volumes(
+    settings: Res<Settings>,
+    mut sounds: Query<
+        (
+            Option<&VolumeChannel>,
+            Option<&BaseVolume>,
+            &mut PlaybackSettings,
+        ),
+        Pending,
+    >,
+) {
+    for (channel, base, mut playback) in &mut sounds {
+        let volume = volume_of(&settings, channel, base);
+        if playback.volume != volume {
+            playback.volume = volume;
+        }
+    }
+}
 
 /// Sets every sound after a change of the settings, else only the outdated ones.
 pub(super) fn apply_volumes(
     settings: Res<Settings>,
-    mut sounds: ParamSet<(Query<Sound>, Query<Sound, Outdated>)>,
+    mut sounds: ParamSet<(Query<Sound, Owned>, Query<Sound, Outdated>)>,
 ) {
     if settings.is_changed() {
         for sound in &mut sounds.p0() {
@@ -58,15 +95,24 @@ pub(super) fn apply_volumes(
 }
 
 fn set_gain(settings: &Settings, (channel, base, (sink, spatial)): QueryItem<Sound>) {
-    let channel = channel.map_or(MASTER, |channel| channel.0.as_str());
-    let base = base.copied().unwrap_or_default();
-    let volume = Volume::Linear(base.0 * settings.gain(channel));
+    let volume = volume_of(settings, channel, base);
     if let Some(mut sink) = sink {
         sink.set_volume(volume);
     }
     if let Some(mut sink) = spatial {
         sink.set_volume(volume);
     }
+}
+
+/// Base volume times master times the channel.
+fn volume_of(
+    settings: &Settings,
+    channel: Option<&VolumeChannel>,
+    base: Option<&BaseVolume>,
+) -> Volume {
+    let channel = channel.map_or(MASTER, |channel| channel.0.as_str());
+    let base = base.copied().unwrap_or_default();
+    Volume::Linear(base.0 * settings.gain(channel))
 }
 
 #[cfg(test)]
@@ -197,6 +243,48 @@ mod tests {
         assert_eq!(volume(&app), 0.6);
         set_volume(&mut app, "music", 0.3);
         assert_eq!(volume(&app), 0.3);
+    }
+
+    #[test]
+    fn a_manual_sound_keeps_its_volume() {
+        let scratch = Scratch::new("a_manual_sound_keeps_its_volume");
+        let mut app = app_with_music(&scratch);
+        let sound = play(&mut app, (music(), ManualVolume));
+        assert_eq!(volume(&app, sound), 1.0);
+        set_volume(&mut app, "music", 0.3);
+        assert_eq!(volume(&app, sound), 1.0);
+    }
+
+    /// The volume Bevy would start a waiting sound at.
+    #[derive(Component)]
+    struct StartsAt(f32);
+
+    /// Reads where Bevy creates the sinks: after transform propagation.
+    fn read_pending(mut commands: Commands, pending: Query<(Entity, &PlaybackSettings)>) {
+        for (sound, settings) in &pending {
+            let volume = settings.volume.to_linear();
+            commands.entity(sound).insert(StartsAt(volume));
+        }
+    }
+
+    #[test]
+    fn a_pending_sound_starts_at_its_gain() {
+        let scratch = Scratch::new("a_pending_sound_starts_at_its_gain");
+        let mut app = app_with_music(&scratch);
+        app.add_systems(PostUpdate, read_pending.after(TransformSystems::Propagate));
+        let song = || AudioPlayer::<AudioSource>(Handle::default());
+        let quiet = PlaybackSettings::ONCE.with_volume(Volume::Linear(0.9));
+        let world = app.world_mut();
+        let faded = world.spawn((song(), music(), BaseVolume(0.5))).id();
+        // Any source type, not only `AudioSource`.
+        let tone = AudioPlayer::<Pitch>(Handle::default());
+        let tone = world.spawn((tone, quiet, music())).id();
+        let manual = world.spawn((song(), quiet, music(), ManualVolume)).id();
+        app.update();
+        for (sound, expected) in [(faded, 0.3), (tone, 0.6), (manual, 0.9)] {
+            let starts_at = app.world().get::<StartsAt>(sound).expect("read");
+            assert_eq!(starts_at.0, expected);
+        }
     }
 
     /// The sound waiting for its sink.
