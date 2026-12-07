@@ -40,19 +40,29 @@ reference; this is the map.
 | | |
 |---|---|
 | Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`) |
-| Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`; `QualityCeiling`, `QualityStepped { from, to }` |
+| Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityStepped { from, to }`; the `GovernorSystems` set |
 | Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }` |
 | Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER` |
 | Flags | `--allow-slow-gpu`, `--target-fps N`, `--gpu-quality N` (pins the level) |
 
 - The check refuses a CPU renderer, or a non-discrete GPU while the machine has
-  an NVIDIA device it is not using (read from sysfs, Linux only).
+  an NVIDIA device it is not using (read from sysfs, Linux only). Its refusal
+  also goes to a desktop dialog: zenity, else kdialog, else `notify-send`.
 - `GpuFrameTime` comes with the governor plugin, not the check. Without
   timestamp queries it stays `None`, and GPU time does not move the level; only
   a `QualityCeiling` change does.
 - GPU time moves the level only while in `run_in`, so leaving that state (a
   pause) freezes it. A `QualityCeiling` change applies in any state, so during
   a pause it still steps the level and sends `QualityStepped`.
+- A start level you only know at run time (say, from the GPU you found) is
+  `QualityStart { start, ceiling }`, inserted by the end of `Startup`
+  (`ceiling: None` is the top rung). The governor starts over from it in
+  `PostStartup`; a pinned one ignores it and warns.
+- The log lines are `GPU: <log_noun> starts at <rung>` (in `PostStartup`) and
+  `GPU: <log_noun> <from> -> <to> (<reason>)`; `log_noun` is `quality` unless
+  you set it.
+- Every governor system is in `GovernorSystems`, in `First`, `PostStartup`,
+  `Update`, `PostUpdate` and `Last`: order yours before or after it.
 - Lower `QualityCeiling` to step down at once, raise it to allow a climb: that
   is how a game gates a rung on its own condition. Do the side effects of a
   step on `QualityStepped`.

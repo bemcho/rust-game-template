@@ -11,13 +11,16 @@ mod gpu_time;
 mod quality;
 
 pub use gpu_time::GpuFrameTime;
-pub use quality::{GpuGovernorPlugin, GpuQuality, QualityCeiling, QualityStepped};
+pub use quality::{
+    GovernorSystems, GpuGovernorPlugin, GpuQuality, QualityCeiling, QualityStart, QualityStepped,
+};
 
 const SYSFS_PCI: &str = "/sys/bus/pci/devices";
 
 /// Logs the GPU wgpu chose and refuses to run on the wrong one (see
 /// [`verdict`]): the message goes to the log, stderr and, on Linux, a desktop
-/// dialog, and the app exits with an error. Add it after `DefaultPlugins`.
+/// dialog (zenity, else kdialog, else a `notify-send` notification), and the
+/// app exits with an error. Add it after `DefaultPlugins`.
 ///
 /// The machine's display devices are read on Linux only; elsewhere just the
 /// adapter's type is judged. Without a renderer nothing is checked.

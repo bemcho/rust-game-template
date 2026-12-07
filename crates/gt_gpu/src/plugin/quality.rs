@@ -15,13 +15,31 @@ use crate::args::{flag_value, has_flag};
 use crate::governor::{DEFAULT_LADDER, DEFAULT_START, Governor, Rung, Step, frame_budget_ms};
 
 /// The quality level in use and its rung's name. Output: a game steers it
-/// with [`QualityCeiling`] and [`GpuGovernorPlugin::pin`]. Writing here only
-/// re-sizes the shadow maps; the governor ignores it.
+/// with [`QualityStart`], [`QualityCeiling`] and [`GpuGovernorPlugin::pin`].
+/// Writing here only re-sizes the shadow maps; the governor ignores it.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuQuality {
     pub level: usize,
     pub name: &'static str,
 }
+
+/// Where the governor starts, for a game that knows only after its plugins
+/// are built (say, once it has judged the GPU). Insert it by the end of
+/// `Startup`: in `PostStartup` the governor starts over from it, and its
+/// `ceiling` replaces [`QualityCeiling`]. Without it the plugin's `start` and
+/// `ceiling` stand. A pinned governor ignores it, with a warning.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QualityStart {
+    /// Clamped to the ladder, and to the ceiling.
+    pub start: usize,
+    /// Clamped to the ladder; `None` is the top rung.
+    pub ceiling: Option<usize>,
+}
+
+/// Every system of the governor, in each schedule it has one (`First`,
+/// `PostStartup`, `Update`, `PostUpdate` and `Last`), to order against.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GovernorSystems;
 
 /// The highest level the governor may use. The game may change it at any
 /// time: lowering it under the level steps down at once (and bars the old
@@ -40,7 +58,9 @@ pub struct QualityStepped {
 /// Steps a quality ladder with the GPU's measured headroom while in `run_in`.
 ///
 /// Read [`GpuQuality`] for the level, cap it with [`QualityCeiling`], and
-/// listen for [`QualityStepped`]. With `size_shadow_maps` the plugin itself
+/// listen for [`QualityStepped`]. A level known only at run time comes as
+/// [`QualityStart`], and the plugin's systems are in [`GovernorSystems`]. The
+/// start level is logged in `PostStartup`. With `size_shadow_maps` the plugin itself
 /// gives `DirectionalLightShadowMap` the rung's size. GPU time comes from
 /// `RenderDiagnosticsPlugin` (added when missing); without timestamp queries
 /// the level stays where it started. Add it after `DefaultPlugins`.
@@ -62,6 +82,8 @@ pub struct GpuGovernorPlugin<S: States> {
     pub target_fps: Option<f32>,
     pub run_in: S,
     pub size_shadow_maps: bool,
+    /// What the start, step and ceiling log lines call the level.
+    pub log_noun: &'static str,
     /// Command-line problems, logged by `build` because `from_args` may run
     /// before logging exists.
     pub warnings: Vec<String>,
@@ -78,6 +100,7 @@ impl<S: States> GpuGovernorPlugin<S> {
             target_fps: None,
             run_in,
             size_shadow_maps: true,
+            log_noun: "quality",
             warnings: Vec::new(),
         }
     }
@@ -148,8 +171,6 @@ impl<S: States> Plugin for GpuGovernorPlugin<S> {
         if let Some(pin) = self.pin.filter(|&pin| pin != level) {
             warn!("pin {pin} is past the ladder or its ceiling; pinned at {level}");
         }
-        info!("GPU: quality starts at {name}");
-
         if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
             app.add_plugins(RenderDiagnosticsPlugin);
         }
@@ -163,30 +184,36 @@ impl<S: States> Plugin for GpuGovernorPlugin<S> {
                 ladder: self.ladder.clone(),
                 pin: self.pin,
                 target_fps: self.target_fps,
+                log_noun: self.log_noun,
             })
             .add_message::<QualityStepped>()
-            .add_systems(First, note_main_frame_start)
-            .add_systems(Last, note_main_cpu_time)
+            .add_systems(First, note_main_frame_start.in_set(GovernorSystems))
+            .add_systems(PostStartup, start_quality.in_set(GovernorSystems))
+            .add_systems(Last, note_main_cpu_time.in_set(GovernorSystems))
             .add_systems(
                 Update,
                 (
                     read_gpu_frame_time,
                     apply_quality_ceiling.run_if(resource_changed::<QualityCeiling>),
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(GovernorSystems),
             );
         if self.pin.is_none() {
             app.add_systems(
                 Update,
                 govern_gpu_quality
                     .after(apply_quality_ceiling)
-                    .run_if(in_state(self.run_in.clone())),
+                    .run_if(in_state(self.run_in.clone()))
+                    .in_set(GovernorSystems),
             );
         }
         if self.size_shadow_maps {
             app.add_systems(
                 PostUpdate,
-                size_shadow_maps.run_if(resource_changed::<GpuQuality>),
+                size_shadow_maps
+                    .run_if(resource_changed::<GpuQuality>)
+                    .in_set(GovernorSystems),
             );
         }
     }
@@ -199,9 +226,23 @@ struct Governed {
     ladder: Vec<Rung>,
     pin: Option<usize>,
     target_fps: Option<f32>,
+    log_noun: &'static str,
 }
 
 impl Governed {
+    fn start_line(&self, level_name: &str) -> String {
+        format!("GPU: {} starts at {level_name}", self.log_noun)
+    }
+
+    fn step_line(&self, step: Step, reason: &str) -> String {
+        let (from, to) = (self.ladder[step.from].name, self.ladder[step.to].name);
+        format!("GPU: {} {from} -> {to} ({reason})", self.log_noun)
+    }
+
+    fn ceiling_reason(&self, ceiling: usize) -> String {
+        format!("{} ceiling {ceiling}", self.log_noun)
+    }
+
     /// Makes a step public: the level, the message and the log.
     fn announce(
         &self,
@@ -210,11 +251,10 @@ impl Governed {
         quality: &mut GpuQuality,
         stepped: &mut MessageWriter<QualityStepped>,
     ) {
-        let (from, to) = (self.ladder[step.from].name, self.ladder[step.to].name);
-        info!("GPU: quality {from} -> {to} ({reason})");
+        info!("{}", self.step_line(step, reason));
         *quality = GpuQuality {
             level: step.to,
-            name: to,
+            name: self.ladder[step.to].name,
         };
         stepped.write(QualityStepped {
             from: step.from,
@@ -242,6 +282,32 @@ fn note_main_cpu_time(mut cpu: ResMut<MainCpuTime>) {
     }
 }
 
+/// Starts over from the game's [`QualityStart`], if it inserted one, and logs
+/// the level the game starts at.
+fn start_quality(
+    wanted: Option<Res<QualityStart>>,
+    mut governed: ResMut<Governed>,
+    mut quality: ResMut<GpuQuality>,
+    mut ceiling: ResMut<QualityCeiling>,
+) {
+    match (wanted, governed.pin) {
+        (Some(_), Some(_)) => warn!("QualityStart is ignored: the level is pinned"),
+        (Some(wanted), None) => {
+            let rungs = governed.ladder.len();
+            let top = wanted.ceiling.unwrap_or(rungs - 1).min(rungs - 1);
+            governed.governor = Governor::new(rungs, wanted.start, top);
+            let level = governed.governor.level();
+            *quality = GpuQuality {
+                level,
+                name: governed.ladder[level].name,
+            };
+            *ceiling = QualityCeiling(top);
+        }
+        (None, _) => {}
+    }
+    info!("{}", governed.start_line(quality.name));
+}
+
 /// The game moved the ceiling: step down to it when the level is above, and
 /// take a pinned level back up when it allows.
 fn apply_quality_ceiling(
@@ -257,7 +323,7 @@ fn apply_quality_ceiling(
         None => governed.governor.set_ceiling(ceiling.0, now),
     };
     if let Some(step) = step {
-        let reason = format!("quality ceiling {}", ceiling.0);
+        let reason = governed.ceiling_reason(ceiling.0);
         governed.announce(step, &reason, &mut quality, &mut stepped);
     }
 }
@@ -453,6 +519,122 @@ mod tests {
         app.update();
         assert_eq!(steps(&mut app), [QualityStepped { from: 1, to: 3 }]);
         assert_eq!(level(&app), 3);
+    }
+
+    /// An app whose game inserts `start` in `Startup`, after its first frame.
+    fn started_with(plugin: GpuGovernorPlugin<TestState>, start: QualityStart) -> App {
+        let mut app = app_with(plugin);
+        app.add_systems(Startup, move |mut commands: Commands| {
+            commands.insert_resource(start)
+        });
+        app.update();
+        app
+    }
+
+    fn ceiling(app: &App) -> usize {
+        app.world().resource::<QualityCeiling>().0
+    }
+
+    #[test]
+    fn a_quality_start_inserted_at_startup_sets_the_level_and_ceiling() {
+        // The plugin's own ceiling is lower: the governor starts over.
+        let plugin = GpuGovernorPlugin {
+            start: 0,
+            ceiling: 1,
+            ..GpuGovernorPlugin::new(TestState::Running)
+        };
+        let start = QualityStart {
+            start: 3,
+            ceiling: Some(3),
+        };
+        let mut app = started_with(plugin.clone(), start);
+        assert_eq!(level(&app), 3);
+        assert_eq!(app.world().resource::<GpuQuality>().name, "High");
+        assert_eq!(ceiling(&app), 3);
+        assert!(run_frames(&mut app, 10, 1.0).is_empty(), "no climb past 3");
+
+        let start = QualityStart {
+            start: 3,
+            ceiling: None,
+        };
+        let mut app = started_with(plugin, start);
+        assert_eq!(ceiling(&app), DEFAULT_LADDER.len() - 1);
+        assert_eq!(
+            run_frames(&mut app, 8, 1.0),
+            [QualityStepped { from: 3, to: 4 }]
+        );
+    }
+
+    #[test]
+    fn a_quality_start_is_clamped_to_the_ladder() {
+        let start = QualityStart {
+            start: 9,
+            ceiling: Some(9),
+        };
+        let app = started_with(GpuGovernorPlugin::new(TestState::Running), start);
+        let top = DEFAULT_LADDER.len() - 1;
+        assert_eq!((level(&app), ceiling(&app)), (top, top));
+    }
+
+    #[test]
+    fn a_pinned_governor_ignores_quality_start() {
+        let plugin = GpuGovernorPlugin {
+            pin: Some(1),
+            ..GpuGovernorPlugin::new(TestState::Running)
+        };
+        let start = QualityStart {
+            start: 3,
+            ceiling: Some(3),
+        };
+        let mut app = started_with(plugin, start);
+        assert_eq!(level(&app), 1);
+        assert_eq!(ceiling(&app), DEFAULT_LADDER.len() - 1);
+        assert!(steps(&mut app).is_empty());
+    }
+
+    #[test]
+    fn the_log_noun_names_the_start_and_step_lines() {
+        let app = app_with(GpuGovernorPlugin {
+            log_noun: "shadows",
+            ..GpuGovernorPlugin::new(TestState::Running)
+        });
+        let governed = app.world().resource::<Governed>();
+        assert_eq!(
+            governed.start_line("Balanced"),
+            "GPU: shadows starts at Balanced"
+        );
+        let step = Step { from: 2, to: 1 };
+        assert_eq!(
+            governed.step_line(step, "why"),
+            "GPU: shadows Balanced -> Reduced (why)"
+        );
+        assert_eq!(governed.ceiling_reason(1), "shadows ceiling 1");
+        let plain = GpuGovernorPlugin::new(TestState::Running);
+        assert_eq!(plain.log_noun, "quality");
+    }
+
+    #[test]
+    fn governor_systems_hold_the_whole_governor() {
+        let mut app = app_with(GpuGovernorPlugin::new(TestState::Running));
+        let never = || false;
+        app.configure_sets(First, GovernorSystems.run_if(never))
+            .configure_sets(PostStartup, GovernorSystems.run_if(never))
+            .configure_sets(Update, GovernorSystems.run_if(never))
+            .configure_sets(PostUpdate, GovernorSystems.run_if(never))
+            .configure_sets(Last, GovernorSystems.run_if(never))
+            .insert_resource(QualityStart {
+                start: 3,
+                ceiling: None,
+            })
+            .insert_resource(DirectionalLightShadowMap { size: 512 });
+        assert!(run_frames(&mut app, 4, 30.0).is_empty());
+        app.insert_resource(QualityCeiling(0));
+        assert!(run_frames(&mut app, 1, 30.0).is_empty());
+        assert_eq!(level(&app), DEFAULT_START);
+        let world = app.world();
+        assert_eq!(world.resource::<DirectionalLightShadowMap>().size, 512);
+        assert_eq!(world.resource::<GpuFrameTime>().ms, None);
+        assert_eq!(world.resource::<MainCpuTime>().ms, 0.0);
     }
 
     #[test]
