@@ -349,6 +349,18 @@ mod tests {
     }
 
     #[test]
+    fn the_fallback_takes_the_cheaper_of_equally_near_cells() {
+        let mut grid = open_map();
+        paint(&mut grid, 86..95, 86..95, BLOCKED);
+        paint(&mut grid, 87..94, 87..94, OPEN);
+        // Four cells are equally near the enclosed goal. From this side [90, 95] is the cheapest
+        // to reach and also has the highest index, so cost must be compared before the index.
+        let path = search(&grid, [90, 120], [90, 90], 1);
+        assert!(!path.complete && !path.capped);
+        assert_eq!(path.cells.last(), Some(&[90, 95]));
+    }
+
+    #[test]
     fn the_expansion_cap_is_honoured() {
         let grid = walled_map();
         let path = astar(&grid, [20, 50], [100, 50], 1, 100);
