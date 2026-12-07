@@ -15,7 +15,7 @@ pub(crate) struct Focus {
 /// A tile is wanted when its square comes within a focus's radius. One that is
 /// `fine` already is kept up to half a tile farther, so that a focus resting on
 /// the line does not load and drop it over and over. A radius that is not a
-/// positive number wants nothing.
+/// positive, finite number wants nothing.
 pub(crate) fn wanted_tiles(
     layout: &Layout,
     foci: &[Focus],
@@ -134,9 +134,9 @@ mod tests {
         // Well outside the radius, but within half a tile more: kept.
         assert!(step(64.0 - 10.0));
         assert!(!wanted([64.0 - 10.0, 64.0], 65.0, &HashSet::new()).contains(&[17, 16]));
-        assert!(step(64.0));
-        // Farther than that: dropped.
-        assert!(!step(64.0 - 70.0));
+        // Kept up to the radius plus half a tile, 129 m from the tile's edge at x = 128.
+        assert!(step(-1.0));
+        assert!(!step(-1.1));
     }
 
     #[test]
