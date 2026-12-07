@@ -7,5 +7,8 @@ mod cells;
 mod shape;
 #[cfg_attr(not(test), expect(dead_code))]
 mod solids;
+#[cfg_attr(not(test), expect(dead_code))]
+mod units;
 
 pub use shape::{Footprint, Shape};
+pub use units::SeparationRules;

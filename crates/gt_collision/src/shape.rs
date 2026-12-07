@@ -15,6 +15,19 @@ pub enum Shape {
 /// Min and max corners of an axis-aligned rectangle on the ground.
 pub(crate) type Bounds = ([f32; 2], [f32; 2]);
 
+/// The rectangle with corners `a` and `b`, given in any order.
+pub(crate) fn ordered(a: [f32; 2], b: [f32; 2]) -> Bounds {
+    (
+        [a[0].min(b[0]), a[1].min(b[1])],
+        [a[0].max(b[0]), a[1].max(b[1])],
+    )
+}
+
+/// Whether two rectangles overlap or touch.
+pub(crate) fn meet((a_min, a_max): Bounds, (b_min, b_max): Bounds) -> bool {
+    (0..2).all(|axis| a_min[axis] <= b_max[axis] && a_max[axis] >= b_min[axis])
+}
+
 /// A [`Shape`] posed on the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Footprint {

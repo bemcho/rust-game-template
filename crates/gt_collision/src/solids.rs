@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::cells::CellMap;
-use crate::shape::{Bounds, Footprint};
+use crate::shape::{self, Bounds, Footprint};
 
 /// `push_out` goes round twice: leaving one solid can put the point into another.
 const PUSH_PASSES: usize = 2;
@@ -69,14 +69,9 @@ impl SolidGrid {
         a: [f32; 2],
         b: [f32; 2],
     ) -> impl Iterator<Item = (u64, Footprint)> + '_ {
-        let (min, max) = (
-            [a[0].min(b[0]), a[1].min(b[1])],
-            [a[0].max(b[0]), a[1].max(b[1])],
-        );
-        self.candidates((min, max)).filter(move |(_, footprint)| {
-            let (low, high) = footprint.bounds();
-            (0..2).all(|axis| low[axis] <= max[axis] && high[axis] >= min[axis])
-        })
+        let rect = shape::ordered(a, b);
+        self.candidates(rect)
+            .filter(move |(_, footprint)| shape::meet(footprint.bounds(), rect))
     }
 
     /// Solids closer to `point` than `reach`.
