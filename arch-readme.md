@@ -243,7 +243,9 @@ The doc comments there are the reference; this is the map.
   An unreachable goal (or a search that hits its expansion cap) sends units
   as close as the search got, spreading slots there. Units arrive within
   half their radius of the slot, or within four radii after one second
-  without getting closer; the plugin removes their order and zeros direction.
+  without getting closer, only if the slot still fits the unit on the current
+  grid. A refresh of the same slot preserves settling progress. On arrival
+  the plugin removes the order and zeros direction.
 - **Where C can fail:** see the section of that name in the
   `2026-12-07-gt-path-design.md` spec for the measured triggers for HPA*,
   component labels, and other extensions. The corridor approach trades

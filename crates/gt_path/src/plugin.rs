@@ -220,9 +220,14 @@ fn poll_tasks(
             match plan {
                 UnitPlan::Route { slot, field } => {
                     rerun |= touched.contains(&field);
-                    order.plan = Some((Vec2::from_array(slot), field));
-                    order.best = f32::INFINITY;
-                    order.since_best = 0.0;
+                    let slot = Vec2::from_array(slot);
+                    // Arrival progress belongs to the slot, not to the field
+                    // leading to it. A lost-unit refresh may keep that same slot.
+                    if order.slot() != Some(slot) {
+                        order.best = f32::INFINITY;
+                        order.since_best = 0.0;
+                    }
+                    order.plan = Some((slot, field));
                 }
                 UnitPlan::Failed => {
                     order.plan = None;
@@ -367,7 +372,8 @@ fn steer(
 
             // A positive brake distance, even for a malformed zero-radius unit.
             let radius = agent.radius.max(0.001);
-            let to_slot = *slot - at;
+            let slot = *slot;
+            let to_slot = slot - at;
             let distance = to_slot.length();
             let steering = field.direction(&grid, at.to_array(), slot.to_array(), radius);
             let wanted = match steering {
@@ -389,7 +395,11 @@ fn steer(
             } else {
                 order.since_best += dt;
             }
-            if distance <= 0.5 * radius || (distance <= 4.0 * radius && order.since_best >= 1.0) {
+            let close_or_settled =
+                distance <= 0.5 * radius || (distance <= 4.0 * radius && order.since_best >= 1.0);
+            // A live plan or a newly polled snapshot may have an invalid slot
+            // while the grid-change refresh is still pending.
+            if close_or_settled && grid.passable(slot.to_array(), agent.radius) {
                 direction.0 = Vec2::ZERO;
                 commands.command_scope(|mut commands| {
                     commands.entity(unit).remove::<NavOrder>();
@@ -432,11 +442,11 @@ mod tests {
     use crate::{BLOCKED, OPEN};
     use bevy::time::TimeUpdateStrategy;
     use std::collections::HashMap;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     pub(super) struct Walk {
         pub(super) app: App,
-        arrived: Vec<Entity>,
+        pub(super) arrived: Vec<Entity>,
         failed: Vec<Entity>,
         slots: HashMap<Entity, Vec2>,
     }
@@ -476,7 +486,7 @@ mod tests {
         /// field sees no way out of the square, so the unit is lost and its motor, which
         /// refuses a step into a blocked cell, cannot move it.
         fn lost_unit(&mut self, slot: Vec2) -> Entity {
-            // This fixture tests steering/settling in isolation, not replanning.
+            // This fixture tests the lost steering fallback, not replanning.
             self.app.world_mut().resource_mut::<Orders>().cap = 0;
             let unit = self.spawn(0.5, 0.5);
             self.grid().fill([-2.0, -2.0], [3.0, 3.0], |_| BLOCKED);
@@ -532,16 +542,14 @@ mod tests {
         // Do not advance simulated frames while waiting for an async task to finish.
         // Tests that exercise a pending task explicitly use step() instead.
         pub(super) fn step_after_tasks(&mut self) {
-            while self
-                .app
-                .world()
-                .resource::<Orders>()
-                .running
-                .iter()
-                .any(|running| !running.task.is_finished())
-            {
-                std::thread::yield_now();
-            }
+            wait_for_tasks(Instant::now() + Duration::from_secs(30), || {
+                self.app
+                    .world()
+                    .resource::<Orders>()
+                    .running
+                    .iter()
+                    .any(|running| !running.task.is_finished())
+            });
             self.step();
         }
 
@@ -559,7 +567,7 @@ mod tests {
             self.app.world().resource::<NavStats>()
         }
 
-        fn position(&self, unit: Entity) -> Vec2 {
+        pub(super) fn position(&self, unit: Entity) -> Vec2 {
             self.app
                 .world()
                 .get::<Transform>(unit)
@@ -586,6 +594,25 @@ mod tests {
                 assert!(self.position(unit).distance(self.slots[&unit]) <= 2.0);
             }
         }
+    }
+
+    fn wait_for_tasks(deadline: Instant, mut pending: impl FnMut() -> bool) {
+        while pending() {
+            assert!(
+                Instant::now() < deadline,
+                "path tasks did not finish before the deadline"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "path tasks did not finish before the deadline")]
+    fn waiting_for_tasks_has_a_deadline() {
+        // A finite stand-in for a task that is still running at the deadline:
+        // without the timeout this returns rather than hanging the RED test.
+        let mut pending = true;
+        wait_for_tasks(Instant::now(), || std::mem::take(&mut pending));
     }
 
     fn motor(grid: Res<NavGrid>, mut units: Query<(&NavDirection, &mut Transform)>) {
@@ -655,22 +682,6 @@ mod tests {
         assert!((direction.length() - 0.8).abs() < 0.001, "{direction:?}");
         assert!(direction.normalize().dot(Vec2::X) >= 0.999, "{direction:?}");
         assert!(walk.arrived.is_empty());
-    }
-
-    #[test]
-    fn a_unit_that_cannot_get_closer_settles_and_arrives() {
-        let mut walk = Walk::new();
-        // 1.5 m from its slot: past half a radius, inside four radii, and unable to move.
-        let unit = walk.lost_unit(Vec2::new(2.0, 0.5));
-        let mut frames = 0;
-        while walk.arrived.is_empty() && frames < 20 {
-            walk.step();
-            frames += 1;
-        }
-        // One second without gain, in frames of 100 ms, and then the arrival.
-        assert!((10..=12).contains(&frames), "{frames} frames");
-        walk.assert_arrived(&[unit]);
-        assert_eq!(walk.arrived, vec![unit]);
     }
 
     #[test]

@@ -176,8 +176,8 @@ mod tests {
         });
     }
 
-    fn fresh_fields(walk: &mut Walk, units: &[Entity], old: &[Arc<Field>]) {
-        for _ in 0..20 {
+    fn fresh_fields(walk: &mut Walk, units: &[Entity], old: &[Arc<Field>], frames_elapsed: usize) {
+        for _ in frames_elapsed..20 {
             walk.step_after_tasks();
             if units
                 .iter()
@@ -212,13 +212,26 @@ mod tests {
         for (&unit, before) in units.iter().zip(&old) {
             assert!(Arc::ptr_eq(&field(&walk, unit), before));
         }
-        fresh_fields(&mut walk, &units, &old);
+        fresh_fields(&mut walk, &units, &old, 1);
         for unit in units {
             assert_eq!(order_id(&walk, unit), id);
             assert_clear_path(&mut walk, unit);
         }
         walk.assert_arrived(&units);
         assert_eq!(walk.stats().planned, 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "no fresh fields within 20 frames")]
+    fn refresh_wait_counts_frames_already_elapsed() {
+        let mut walk = walk();
+        let units = route(&mut walk);
+        let old = units.map(|unit| field(&walk, unit));
+        wall(&mut walk);
+        walk.step_after_tasks();
+        // The old fields are still in use, with a replacement ready to poll.
+        // If the frame budget is exhausted, the helper must not advance again.
+        fresh_fields(&mut walk, &units, &old, 20);
     }
 
     #[test]
@@ -253,7 +266,7 @@ mod tests {
                 .iter()
                 .any(|&at| walk.grid().cost_at(at) == BLOCKED)
         );
-        fresh_fields(&mut walk, &[unit], &[old]);
+        fresh_fields(&mut walk, &[unit], &[old], 1);
         assert_clear_path(&mut walk, unit);
         assert_eq!(walk.stats().planned, 2);
     }
@@ -315,7 +328,7 @@ mod tests {
             (slot + Vec2::splat(2.0)).to_array(),
             |_| BLOCKED,
         );
-        fresh_fields(&mut walk, &units, &old);
+        fresh_fields(&mut walk, &units, &old, 0);
         let slot = walk
             .app
             .world()
@@ -328,13 +341,98 @@ mod tests {
     }
 
     #[test]
+    fn a_building_over_a_slot_prevents_arrival_before_respreading() {
+        let mut walk = walk();
+        let unit = walk.spawn(-60.5, -48.5);
+        walk.step();
+        walk.order(&[unit], TARGET);
+        walk.step_after_tasks();
+        walk.step_after_tasks();
+        let old = field(&walk, unit);
+        let id = order_id(&walk, unit);
+        let slot = walk
+            .app
+            .world()
+            .get::<NavOrder>(unit)
+            .unwrap()
+            .slot()
+            .unwrap();
+        teleport(&mut walk, unit, slot - Vec2::new(0.1, 0.0));
+        walk.grid().fill(
+            (slot - Vec2::splat(2.0)).to_array(),
+            (slot + Vec2::splat(2.0)).to_array(),
+            |_| BLOCKED,
+        );
+        assert!(!walk.grid().passable(slot.to_array(), 0.5));
+        walk.step_after_tasks();
+        assert!(walk.arrived.is_empty(), "arrived at a blocked slot");
+        assert_eq!(order_id(&walk, unit), id);
+        fresh_fields(&mut walk, &[unit], &[old], 1);
+        let replacement = walk
+            .app
+            .world()
+            .get::<NavOrder>(unit)
+            .unwrap()
+            .slot()
+            .unwrap();
+        assert_ne!(replacement, slot);
+        assert!(walk.grid().passable(replacement.to_array(), 0.5));
+    }
+
+    #[test]
+    fn a_stale_plan_cannot_arrive_at_a_slot_that_lost_clearance() {
+        let mut walk = walk();
+        let unit = walk.spawn(-60.5, -48.5);
+        walk.app
+            .world_mut()
+            .get_mut::<NavAgent>(unit)
+            .unwrap()
+            .radius = 1.0;
+        walk.step();
+        walk.order(&[unit], TARGET);
+        walk.step_after_tasks();
+        assert_eq!(walk.stats().running, 1);
+        // The running snapshot still has a clear slot at TARGET. Block only
+        // its neighbour: a 1 m radius unit no longer fits at the open slot.
+        teleport(&mut walk, unit, TARGET);
+        walk.grid().fill(
+            (TARGET - Vec2::X).to_array(),
+            (TARGET - Vec2::X).to_array(),
+            |_| BLOCKED,
+        );
+        assert_eq!(walk.grid().cost_at(TARGET.to_array()), OPEN);
+        assert!(!walk.grid().passable(TARGET.to_array(), 1.0));
+        walk.step_after_tasks();
+        assert_eq!(walk.stats().planned, 1);
+        assert!(walk.arrived.is_empty(), "arrived without slot clearance");
+        let old = field(&walk, unit);
+        assert_eq!(
+            walk.app.world().get::<NavOrder>(unit).unwrap().slot(),
+            Some(TARGET)
+        );
+
+        // Simulate a stall while the invalid plan was in use. Its accumulated
+        // progress must not transfer to the different slot in the refresh.
+        let mut order = walk.app.world_mut().get_mut::<NavOrder>(unit).unwrap();
+        order.best = 0.0;
+        order.since_best = 1.0;
+        fresh_fields(&mut walk, &[unit], &[old], 1);
+        let order = walk.app.world().get::<NavOrder>(unit).unwrap();
+        let replacement = order.slot().unwrap();
+        assert_ne!(replacement, TARGET);
+        assert_eq!(order.since_best, 0.0);
+        assert!(walk.grid().passable(replacement.to_array(), 1.0));
+        assert!(walk.arrived.is_empty());
+    }
+
+    #[test]
     fn a_removed_building_replans_too() {
         let mut walk = walk();
         wall(&mut walk);
         let units = route(&mut walk);
         let old = units.map(|unit| field(&walk, unit));
         walk.grid().fill([-1.0, -128.0], [1.0, 128.0], |_| OPEN);
-        fresh_fields(&mut walk, &units, &old);
+        fresh_fields(&mut walk, &units, &old, 0);
         let length = |field: &Field| {
             field
                 .path()
@@ -352,6 +450,61 @@ mod tests {
             Transform::from_xyz(at.x, 0.0, at.y),
             GlobalTransform::from(Transform::from_xyz(at.x, 0.0, at.y)),
         ));
+    }
+
+    #[test]
+    fn a_lost_unit_settles_even_when_its_plan_is_refreshed() {
+        let mut walk = walk();
+        // Class 2 needs two cells of clearance. This blocked start has no
+        // reached cell within the rejoin range, but the slot 3 m away fits.
+        walk.grid().fill([-2.0; 2], [2.0; 2], |_| BLOCKED);
+        let unit = walk.spawn(10.5, 0.5);
+        walk.app
+            .world_mut()
+            .get_mut::<NavAgent>(unit)
+            .unwrap()
+            .radius = 1.0;
+        let slot = Vec2::new(3.5, 0.5);
+        let at = Vec2::splat(0.5);
+        walk.step();
+        walk.order(&[unit], slot);
+        walk.step_after_tasks();
+        walk.step_after_tasks();
+        let old = field(&walk, unit);
+        assert_eq!(
+            walk.app.world().get::<NavOrder>(unit).unwrap().slot(),
+            Some(slot)
+        );
+        assert!(walk.grid().passable(slot.to_array(), 1.0));
+        assert_eq!(
+            old.direction(&walk.grid(), at.to_array(), slot.to_array(), 1.0),
+            Steer::Lost
+        );
+        teleport(&mut walk, unit, at);
+        for _ in 0..3 {
+            walk.step_after_tasks();
+        }
+        assert_eq!(walk.stats().planned, 2);
+        assert!(!Arc::ptr_eq(&field(&walk, unit), &old));
+        let order = walk.app.world().get::<NavOrder>(unit).unwrap();
+        assert_eq!(order.slot(), Some(slot));
+        assert!(
+            order.since_best >= 0.19,
+            "refresh lost settling progress: {}",
+            order.since_best
+        );
+
+        // The fixture's motor cannot enter another blocked cell, so the
+        // normal one-second settling rule should end the order nevertheless.
+        let mut frames = 3;
+        while walk.arrived.is_empty() && frames < 12 {
+            walk.step_after_tasks();
+            frames += 1;
+        }
+        assert!((10..=12).contains(&frames), "{frames} frames");
+        assert_eq!(walk.position(unit), at);
+        assert_eq!(walk.arrived, vec![unit]);
+        assert!(walk.app.world().get::<NavOrder>(unit).is_none());
     }
 
     #[test]
@@ -411,7 +564,7 @@ mod tests {
             Steer::Direction(_)
         ));
         teleport(&mut walk, units[0], at);
-        fresh_fields(&mut walk, &[units[0]], &[old]);
+        fresh_fields(&mut walk, &[units[0]], &[old], 0);
         assert!(Arc::ptr_eq(&field(&walk, units[1]), &other));
         assert_eq!(walk.stats().planned, 2);
     }
