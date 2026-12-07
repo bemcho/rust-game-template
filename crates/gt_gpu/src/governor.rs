@@ -172,6 +172,11 @@ impl Governor {
 
     /// Caps the level at `ceiling` from `now`: below the level it steps down
     /// there at once and bars the old level; above, the level may climb.
+    ///
+    /// The bar is the one an overrun earns, so it also doubles the level's
+    /// back-off: a lowered ceiling says the level did not fit. The governor
+    /// this was ported from barred a level it could not reserve memory for
+    /// the same way.
     pub fn set_ceiling(&mut self, ceiling: usize, now: f32) -> Option<Step> {
         self.ceiling = ceiling.min(self.barred_until.len() - 1);
         if self.level <= self.ceiling {
@@ -179,6 +184,14 @@ impl Governor {
         }
         self.bar_level(now);
         Some(self.step_to(self.ceiling, now))
+    }
+
+    /// [`Self::set_ceiling`] for a pinned level: moves to `pin`, or to the
+    /// ceiling while that is lower, in both directions and barring nothing.
+    pub fn hold(&mut self, pin: usize, ceiling: usize, now: f32) -> Option<Step> {
+        self.ceiling = ceiling.min(self.barred_until.len() - 1);
+        let level = pin.min(self.ceiling);
+        (level != self.level).then(|| self.step_to(level, now))
     }
 
     /// Counts a closed window whose mean GPU time was `gpu` of the budget,

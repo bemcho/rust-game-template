@@ -14,7 +14,9 @@ use super::gpu_time::{GpuFrameTime, read_gpu_frame_time};
 use crate::args::{flag_value, has_flag};
 use crate::governor::{DEFAULT_LADDER, DEFAULT_START, Governor, Rung, Step, frame_budget_ms};
 
-/// The quality level in use and its rung's name.
+/// The quality level in use and its rung's name. Read-only output: a game
+/// steers it with [`QualityCeiling`] and [`GpuGovernorPlugin::pin`], writing
+/// here moves nothing.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuQuality {
     pub level: usize,
@@ -23,7 +25,8 @@ pub struct GpuQuality {
 
 /// The highest level the governor may use. The game may change it at any
 /// time: lowering it under the level steps down at once (and bars the old
-/// level for a while), raising it lets the level climb.
+/// level for a while), raising it lets the level climb. A pinned level stays at
+/// the lower of the pin and the ceiling.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QualityCeiling(pub usize);
 
@@ -41,12 +44,19 @@ pub struct QualityStepped {
 /// gives `DirectionalLightShadowMap` the rung's size. GPU time comes from
 /// `RenderDiagnosticsPlugin` (added when missing); without timestamp queries
 /// the level stays where it started. Add it after `DefaultPlugins`.
+///
+/// `RenderDiagnosticsPlugin` also counts every pass's shader invocations each
+/// frame where the GPU can, which the governor never reads. Turn that off in
+/// the `RenderPlugin`'s `WgpuSettings` unless the game reads them itself:
+/// `disabled_features: Some(WgpuFeatures::PIPELINE_STATISTICS_QUERY)`.
+#[derive(Clone, Debug)]
 pub struct GpuGovernorPlugin<S: States> {
     /// Cheapest first; at least one rung.
     pub ladder: Vec<Rung>,
     pub start: usize,
     pub ceiling: usize,
-    /// Holds the level here: the governor never moves it (the ceiling still does).
+    /// Holds the level here, or at the ceiling while that is lower: GPU time
+    /// never moves it.
     pub pin: Option<usize>,
     /// The frame rate judged instead of the display's.
     pub target_fps: Option<f32>,
@@ -136,7 +146,7 @@ impl<S: States> Plugin for GpuGovernorPlugin<S> {
         let level = governor.level();
         let name = self.ladder[level].name;
         if let Some(pin) = self.pin.filter(|&pin| pin != level) {
-            warn!("--gpu-quality {pin} is past the ladder or its ceiling; pinned at {level}");
+            warn!("pin {pin} is past the ladder or its ceiling; pinned at {level}");
         }
         info!("GPU: quality starts at {name}");
 
@@ -151,6 +161,7 @@ impl<S: States> Plugin for GpuGovernorPlugin<S> {
             .insert_resource(Governed {
                 governor,
                 ladder: self.ladder.clone(),
+                pin: self.pin,
                 target_fps: self.target_fps,
             })
             .add_message::<QualityStepped>()
@@ -186,6 +197,7 @@ impl<S: States> Plugin for GpuGovernorPlugin<S> {
 struct Governed {
     governor: Governor,
     ladder: Vec<Rung>,
+    pin: Option<usize>,
     target_fps: Option<f32>,
 }
 
@@ -230,7 +242,8 @@ fn note_main_cpu_time(mut cpu: ResMut<MainCpuTime>) {
     }
 }
 
-/// The game moved the ceiling: step down to it when the level is above.
+/// The game moved the ceiling: step down to it when the level is above, and
+/// take a pinned level back up when it allows.
 fn apply_quality_ceiling(
     ceiling: Res<QualityCeiling>,
     time: Res<Time<Real>>,
@@ -239,7 +252,11 @@ fn apply_quality_ceiling(
     mut stepped: MessageWriter<QualityStepped>,
 ) {
     let now = time.elapsed_secs();
-    if let Some(step) = governed.governor.set_ceiling(ceiling.0, now) {
+    let step = match governed.pin {
+        Some(pin) => governed.governor.hold(pin, ceiling.0, now),
+        None => governed.governor.set_ceiling(ceiling.0, now),
+    };
+    if let Some(step) = step {
         let reason = format!("quality ceiling {}", ceiling.0);
         governed.announce(step, &reason, &mut quality, &mut stepped);
     }
@@ -247,12 +264,12 @@ fn apply_quality_ceiling(
 
 /// The display the frames are paced by.
 #[derive(SystemParam)]
-struct Display<'w, 's> {
+struct DisplayPacing<'w, 's> {
     monitors: Query<'w, 's, &'static Monitor, With<PrimaryMonitor>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
 }
 
-impl Display<'_, '_> {
+impl DisplayPacing<'_, '_> {
     fn refresh_mhz(&self) -> Option<u32> {
         self.monitors
             .iter()
@@ -276,7 +293,7 @@ fn govern_gpu_quality(
     gpu: Res<GpuFrameTime>,
     cpu: Res<MainCpuTime>,
     time: Res<Time<Real>>,
-    display: Display,
+    display: DisplayPacing,
     mut governed: ResMut<Governed>,
     mut quality: ResMut<GpuQuality>,
     mut stepped: MessageWriter<QualityStepped>,
@@ -419,6 +436,23 @@ mod tests {
         app.update();
         assert_eq!(steps(&mut app), [QualityStepped { from: 3, to: 1 }]);
         assert_eq!(level(&app), 1);
+    }
+
+    #[test]
+    fn a_pin_survives_a_ceiling_dip() {
+        let mut app = app_with(GpuGovernorPlugin {
+            pin: Some(3),
+            ..GpuGovernorPlugin::new(TestState::Running)
+        });
+        app.update();
+        app.insert_resource(QualityCeiling(1));
+        app.update();
+        assert_eq!(steps(&mut app), [QualityStepped { from: 3, to: 1 }]);
+        assert_eq!(level(&app), 1);
+        app.insert_resource(QualityCeiling(DEFAULT_LADDER.len() - 1));
+        app.update();
+        assert_eq!(steps(&mut app), [QualityStepped { from: 1, to: 3 }]);
+        assert_eq!(level(&app), 3);
     }
 
     #[test]
