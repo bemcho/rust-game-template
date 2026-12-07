@@ -10,6 +10,8 @@ pub const OPEN: u8 = 1;
 /// Cells along one side of a tile.
 pub(crate) const TILE: i32 = 32;
 const TILE_CELLS: usize = (TILE * TILE) as usize;
+/// The most cells along one side of a map: a cell's index then fits an `i32`.
+const MAX_SIDE: i32 = 1 << 15;
 
 #[derive(Clone)]
 struct Tile {
@@ -82,7 +84,8 @@ impl Grid {
     ///
     /// # Panics
     ///
-    /// If `size`, `cell` or `max_radius` is not positive and finite.
+    /// If `size`, `cell` or `max_radius` is not positive and finite, or the map would be more
+    /// than 32,768 cells a side.
     pub fn new(low: [f32; 2], size: f32, cell: f32, max_radius: f32) -> Grid {
         for (name, value) in [("size", size), ("cell", cell), ("max_radius", max_radius)] {
             assert!(
@@ -90,7 +93,12 @@ impl Grid {
                 "{name} must be positive and finite, not {value}"
             );
         }
-        let side = (size / cell).ceil() as i32;
+        let side = (size / cell).ceil();
+        assert!(
+            side <= MAX_SIDE as f32,
+            "a map is at most {MAX_SIDE} cells a side, not {side}"
+        );
+        let side = side as i32;
         let blank = Arc::new(Tile {
             cost: [BLOCKED; TILE_CELLS],
             clearance: [0; TILE_CELLS],
@@ -114,7 +122,7 @@ impl Grid {
     }
 
     /// Sets the cost of every cell whose centre lies in the rectangle between the two corners,
-    /// asking `cost` once for each, with that centre.
+    /// asking `cost` once for each, with that centre. A corner that is not finite fills nothing.
     pub fn fill(&mut self, low: [f32; 2], high: [f32; 2], mut cost: impl FnMut([f32; 2]) -> u8) {
         let Some(filled) = self.cells_within(low, high) else {
             return;
@@ -257,6 +265,9 @@ impl Grid {
 
     /// The cells on the map whose centres lie in the rectangle with corners `a` and `b`.
     fn cells_within(&self, a: [f32; 2], b: [f32; 2]) -> Option<CellRect> {
+        if !a.iter().chain(&b).all(|v| v.is_finite()) {
+            return None;
+        }
         // In these units the centre of cell `i` is at `i`.
         let units = |at: f32, k: usize| (at - self.low[k]) / self.cell - 0.5;
         let min = [0, 1].map(|k| (units(a[k].min(b[k]), k).ceil() as i32).max(0));
@@ -501,7 +512,26 @@ mod tests {
         assert_eq!(calls, 16);
         assert_eq!(cells(128).filter(|&c| grid.cost(c) == BLOCKED).count(), 16);
         grid.fill([200.0, 0.0], [300.0, 10.0], |_| unreachable!("off the map"));
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            grid.fill([bad, bad], [bad, bad], |_| unreachable!("not a rectangle"));
+            grid.fill([0.0, bad], [10.0, 10.0], |_| {
+                unreachable!("not a rectangle")
+            });
+            grid.fill([0.0, 0.0], [bad, 10.0], |_| unreachable!("not a rectangle"));
+        }
         assert_eq!(grid.revision(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "cells a side")]
+    fn a_map_of_too_many_cells_is_refused() {
+        Grid::new([0.0, 0.0], 1.0e12, 1.0, 3.0);
+    }
+
+    #[test]
+    fn a_grid_can_go_to_a_planning_task() {
+        fn send_and_sync<T: Send + Sync>() {}
+        send_and_sync::<Grid>();
     }
 
     /// The distance from `p` to the segment from `a` to `b`.
