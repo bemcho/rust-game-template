@@ -115,15 +115,72 @@ The doc comments there are the reference; this is the map.
 | | |
 |---|---|
 | Plugin | `OrbitCameraPlugin { turn_keys }` |
-| Component | `OrbitCamera(Orbit)`, on a camera the game spawns |
-| Hooks | `Orbit`'s focus, angles, distance and their limits; the `OrbitCameraSystems` set |
+| Component | `OrbitCamera(Orbit)`, on a camera the game spawns; `OrbitControls` on the same entity (added by default) |
+| Hooks | `Orbit`'s focus, angles, distance and their limits; `OrbitControls`; the `OrbitCameraSystems` set |
 | Flags | none |
 
-- Left-drag rotates, middle or Shift+left drag pans, the wheel zooms. With
-  `turn_keys` (off by default, so a game can keep WASD) A and D turn too.
+- By default left-drag rotates, middle or Shift+left drag pans, the wheel
+  zooms. With `turn_keys` (off by default, so a game can keep WASD) A and D
+  turn too.
+- `OrbitControls` is per camera: `rotate_button`, `pan_button` (`Some` pans
+  with that button too, and wins over `rotate_button` when they are the same:
+  a game that rotates with the middle button sets it to `None`), `pan_keys`
+  (`Some(PanKeys)`, W, S, A and D by default, pan level over the ground; with
+  `turn_keys` on, A and D would turn as well, so give the pan other keys) and
+  `edge_pan` (`Some(margin)` pans while the cursor is within `margin` logical
+  pixels of the focused window's edge; `edge_direction` is the plain function
+  behind it, and a cursor outside the window asks for no pan). A walker's mouse
+  rests at the window's edge, so a game turns `edge_pan` off under
+  `--agent-playtest`.
+- A key or edge pan moves along the ground by a share of the distance a second,
+  per axis, so a diagonal is √2 times as fast as a straight pan. It runs after
+  the key turn, so it follows the same frame's view.
 - The systems are in `PostUpdate`. Hold the rig while UI, a menu or a pause
   wants the input:
-  `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`.
+  `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`. A held rig
+  neither drags, zooms, nor pans with keys or the edge.
+
+### `gt_terrain`: the ground of a big map
+
+| | |
+|---|---|
+| Plugin | `TerrainPlugin { layout, height, ground, fine_uploads_per_frame, fine_casts_shadows }`, built with `TerrainPlugin::new(height_fn)` |
+| Resources | `TerrainHeights` (the ready signal and the queries), `TerrainStats { fine_tiles, fine_pending }` |
+| Components | `TerrainFocus { radius }` on a marker the game moves; `TerrainChunk { tile, tier }` on the chunks the plugin spawns |
+| Hooks | `height`, a function of the world `[x, z]`; `Layout`; `Ground`; the `TerrainSystems` set; `Added<TerrainChunk>` for a game's own material (with `ground: None`) |
+| Material | `GroundMaterial` (`ExtendedMaterial<StandardMaterial, GroundExtension>`), `ground.wesl`: colour by height and slope, clustered decals |
+| Also | `noise::{value_noise, fbm, smoothstep}` for height functions |
+| Flags | none |
+
+- At `Startup` one background job samples `height` over the whole map (one
+  task per row) on Bevy's `AsyncComputeTaskPool`, stitches the grid and builds
+  every coarse mesh. Then one frame spawns a `TerrainChunk` per tile and
+  inserts `TerrainHeights`, and logs `Terrain: N samples built in M ms`. The
+  presence of `TerrainHeights` is the ready signal; `height` is not called
+  after that. Fine tiles are built on the same pool, so a game that sets the
+  pool's size (the rts starter gives it 4 threads) sets the streaming's too.
+- `TerrainHeights` derefs to a `Heightfield`: `height_at`, `normal_at`,
+  `slope_at`, `bounds` and `raycast(origin, dir, max_distance)`. They read the
+  surface the fine meshes draw, each cell split on the diagonal from
+  `(x1, z0)` to `(x0, z1)`. A point off the map reads the nearest point of its
+  edge, and a ray only hits ground over the map: past its edge is nothing.
+  `max_distance` may be `+inf`; NaN or `-inf` gives `None`.
+- Every tile has a coarse mesh from the start and a fine one while a
+  `TerrainFocus` is within its radius (with half a tile of hysteresis, so a
+  focus resting on a line does not load and drop a tile). At most
+  `fine_uploads_per_frame` fine meshes are uploaded a frame; coarse chunks
+  never cast shadows. A radius of 0 wants none.
+- **The stitch.** Every sample on a 128 m tile line that is not on the coarse
+  lattice becomes the straight line between its two coarse neighbours, so a
+  fine tile meets a coarse one with no crack. The cost: detail finer than the
+  coarse cell (8 m) is flattened on those lines, so **keep cuts and ramps off
+  128 m lines**.
+- Chunks live for the whole run; despawning one is not supported.
+- Adding the plugin panics on a `Layout` that fails `validate`, a `Ground`
+  that fails `validate` or `fine_uploads_per_frame` 0. A height that is not
+  finite becomes 0, with one warning that names the first.
+- With a `ground`, the plugin adds its material, so add it after Bevy's own
+  plugins. Meshes carry positions and normals only.
 
 ### `gt_settings`: player settings and rebindable keys
 
@@ -307,6 +364,15 @@ the new version. The workspace is shaped for this:
 
 Besides that: move `wgpu-types` in the root `Cargo.toml` to the wgpu version the
 new Bevy uses (and `gt_settings`' `rodio` dev-dependency to its rodio version),
+and `gt_terrain`'s offline shader check (`crates/gt_terrain/tests/ground_shader.rs`,
+which compiles `ground.wesl` with Bevy's own modules from the cargo registry):
+set its `BEVY` constant to the new version (the test
+`the_imported_bevy_is_the_locked_one` fails on any other locked Bevy, so a stale
+registry copy cannot pass for the new one) and the `wesl` and `naga`
+dev-dependencies of `gt_terrain/Cargo.toml` to the versions the new Bevy uses.
+Where Bevy renamed a shader import or a shader def, fix `ground.wesl` and the
+`FLAGS` and `VALUES` lists in the test; run it with
+`cargo test -p gt_terrain --test ground_shader`,
 and expect the starters (which are Bevy code throughout) and the `src/plugin/`
 files of `gt_gpu` and `gt_settings` to change too. Two known spots in
 `gt_settings`:

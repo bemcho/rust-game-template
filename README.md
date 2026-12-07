@@ -9,9 +9,11 @@ no `gt_*` crate depends on another.
 | [`gt_playtest`](crates/gt_playtest) | The agent playtest contract: a "ready" log line, F12 to quit, a per-frame CSV trace |
 | [`gt_gpu`](crates/gt_gpu) | Refuses the wrong GPU, measures GPU frame time, steps a quality ladder to the frame budget |
 | [`gt_save`](crates/gt_save) | An autosave and numbered save slots, written atomically, in the game's own format |
-| [`gt_camera`](crates/gt_camera) | An orbit camera rig for the game's own camera |
+| [`gt_camera`](crates/gt_camera) | An orbit camera rig for the game's own camera, with top-down controls: key and screen-edge panning, per-camera buttons |
+| [`gt_terrain`](crates/gt_terrain) | The ground of a big map from one height function: a height grid built in the background, coarse and fine meshes around a focus, height and slope colours, queries and a ray cast |
 | [`gt_settings`](crates/gt_settings) | A settings file and screen: display, volumes, graphics preset, rebindable keys |
-| [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using all five; copy it to start a game |
+| [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using five of them; copy it to start a game |
+| [`starters/rts`](starters/rts) | A 4 km map of hills, a mesa and a ridge under a top-down camera; copy it to start a strategy game |
 
 ## Quick start
 
@@ -22,6 +24,7 @@ On Linux, dataviz needs the ALSA development package to build
 cargo run -p dataviz                           # run the starter
 cargo dev                                      # the same, with fast relinking and asset reload
 cargo run -p dataviz -- --data my.csv          # your own x,y,z,value CSV
+cargo run -p rts                               # the top-down map
 ```
 
 In the viewer: left-drag turns, middle-drag or Shift+left-drag pans, the wheel
@@ -29,6 +32,10 @@ zooms, A and D turn. Esc opens the settings, F5 saves the view and F9 loads it;
 those three keys are the defaults, rebindable in the settings. The view also
 autosaves every minute and on quitting; `--continue` starts from the newest
 save.
+
+In the map viewer (`rts`): W, A, S, D or the screen's edge pan, the middle button
+turns, the wheel zooms, J jumps 1.5 km, M toggles the whole map and Esc opens the
+settings.
 
 ## Read next
 
