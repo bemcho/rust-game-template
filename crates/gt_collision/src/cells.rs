@@ -67,15 +67,37 @@ impl CellMap {
         self.cells.retain(|_, entries| !entries.is_empty());
     }
 
-    /// Each slot that shares a cell with `bounds`, once. Those may still lie outside `bounds`.
+    /// Each slot that shares a cell with `bounds`, once and in no set order. Those may still
+    /// lie outside `bounds`.
     pub(crate) fn query(&self, bounds: Bounds) -> impl Iterator<Item = u32> + '_ {
         let range = self.range(bounds);
-        let low = range.0;
-        cells_in(range).flat_map(move |cell| {
+        // A huge or infinite query covers far more cells than hold anything: visit the fewer.
+        self.query_cells(range, cell_total(range) > self.cells.len() as u128)
+    }
+
+    /// `query` over a cell range, visiting either every cell of the range or, `by_occupied`,
+    /// the stored cells that lie in it.
+    fn query_cells(
+        &self,
+        (low, high): (Cell, Cell),
+        by_occupied: bool,
+    ) -> impl Iterator<Item = u32> + '_ {
+        let walked = (!by_occupied)
+            .then(|| cells_in((low, high)).filter_map(|cell| Some((cell, self.cells.get(&cell)?))));
+        let scanned = by_occupied.then(|| {
+            let in_range = move |cell: &Cell| {
+                (0..2).all(|axis| (low[axis]..=high[axis]).contains(&cell[axis]))
+            };
             self.cells
-                .get(&cell)
-                .into_iter()
-                .flatten()
+                .iter()
+                .filter(move |(cell, _)| in_range(cell))
+                .map(|(&cell, entries)| (cell, entries))
+        });
+        let visited = walked.into_iter().flatten();
+        let visited = visited.chain(scanned.into_iter().flatten());
+        visited.flat_map(move |(cell, entries)| {
+            entries
+                .iter()
                 // An item shares several cells with a wide query: report it only in the first.
                 .filter(move |entry| {
                     cell == [low[0].max(entry.min_cell[0]), low[1].max(entry.min_cell[1])]
@@ -100,6 +122,12 @@ fn cells_in((low, high): (Cell, Cell)) -> impl Iterator<Item = Cell> {
     (low[1]..=high[1]).flat_map(move |row| (low[0]..=high[0]).map(move |column| [column, row]))
 }
 
+/// How many cells the range holds. Wide integers, as a side can be 2^32 cells.
+fn cell_total((low, high): (Cell, Cell)) -> u128 {
+    let side = |axis: usize| (i64::from(high[axis]) - i64::from(low[axis]) + 1).max(0) as u128;
+    side(0) * side(1)
+}
+
 /// The multiply-rotate hash of rustc's FxHash: cell keys are two small integers, hashed on
 /// every visited cell, and need no defence against chosen keys as SipHash gives.
 #[derive(Default)]
@@ -115,6 +143,9 @@ impl Hasher for CellHasher {
         }
     }
 
+    /// The only `usize` a cell sends is its array length, which is the same for every key.
+    fn write_usize(&mut self, _: usize) {}
+
     fn finish(&self) -> u64 {
         self.0
     }
@@ -123,6 +154,7 @@ impl Hasher for CellHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::hash::BuildHasher;
 
     fn found(map: &CellMap, bounds: Bounds) -> Vec<u32> {
         let mut slots: Vec<u32> = map.query(bounds).collect();
@@ -218,5 +250,37 @@ mod tests {
             }
         }
         assert!(overlaps > 100, "the scene is too sparse: {overlaps}");
+    }
+
+    #[test]
+    fn walking_the_range_and_the_occupied_cells_agree() {
+        let mut lcg = Lcg(3);
+        let mut map = CellMap::new(8.0);
+        for slot in 0..300 {
+            map.insert(slot, lcg.bounds(500.0, 40.0));
+        }
+        let mut hits = 0;
+        for _ in 0..100 {
+            let range = map.range(lcg.bounds(500.0, 200.0));
+            let sorted = |by_occupied| {
+                let mut slots: Vec<u32> = map.query_cells(range, by_occupied).collect();
+                slots.sort_unstable();
+                slots
+            };
+            let walked = sorted(false);
+            hits += walked.len();
+            assert_eq!(sorted(true), walked, "{range:?}");
+        }
+        assert!(hits > 100, "the scene is too sparse: {hits}");
+    }
+
+    #[test]
+    fn a_cell_hashes_in_one_round_per_coordinate() {
+        let cell: Cell = [3, -7];
+        let mut rounds = CellHasher::default();
+        rounds.write(&cell[0].to_ne_bytes());
+        rounds.write(&cell[1].to_ne_bytes());
+        let hashed = BuildHasherDefault::<CellHasher>::default().hash_one(cell);
+        assert_eq!(hashed, rounds.finish());
     }
 }

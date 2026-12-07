@@ -259,6 +259,15 @@ mod tests {
     }
 
     #[test]
+    fn infinite_reach_and_corner_find_every_solid_in_them() {
+        const INF: f32 = f32::INFINITY;
+        let grid = grid(&[circle(1.0, [-50.0, -50.0]), circle(1.0, [1.0e6, 1.0e6])]);
+        assert_eq!(keys(grid.near([0.0, 0.0], INF)), vec![0, 1]);
+        assert_eq!(keys(grid.in_rect([-INF, -INF], [INF, INF])), vec![0, 1]);
+        assert_eq!(keys(grid.in_rect([0.0, 0.0], [INF, INF])), vec![1]);
+    }
+
+    #[test]
     fn push_out_leaves_an_inside_corner() {
         let walls = [rect([5.0, 0.5], [0.0, 0.0]), rect([0.5, 5.0], [0.0, 0.0])];
         let out = grid(&walls).push_out([1.0, 1.0], 1.0);
