@@ -39,7 +39,8 @@ impl CellRect {
         }
     }
 
-    fn grown(&self, by: i32) -> CellRect {
+    /// This rectangle with `by` more cells on every side.
+    pub(crate) fn grown(&self, by: i32) -> CellRect {
         CellRect {
             min: self.min.map(|v| v - by),
             max: self.max.map(|v| v + by),
@@ -241,6 +242,46 @@ impl Grid {
             if next >= 0 {
                 c[1] += sign[1];
                 taken[1] += 1;
+            }
+        }
+        false
+    }
+
+    /// [`Grid::line_clear`] for the straight line between any two points: whether every cell it
+    /// touches is passable for `class`. A point on an edge is in the cell [`Grid::cell_of`] says.
+    pub(crate) fn segment_clear(&self, a: [f32; 2], b: [f32; 2], class: u8) -> bool {
+        let passable = |c| self.passable_cell(c, class);
+        // In cells, rounded as in `cell_of`; the products below are then exact in `f64`.
+        let in_cells = |at: [f32; 2]| [0, 1].map(|k| f64::from((at[k] - self.low[k]) / self.cell));
+        let (from, to) = (in_cells(a), in_cells(b));
+        let length = [0, 1].map(|k| (to[k] - from[k]).abs());
+        let mut c = from.map(|v| v.floor() as i32);
+        let end = to.map(|v| v.floor() as i32);
+        let sign = [0, 1].map(|k| (end[k] - c[k]).signum());
+        while passable(c) {
+            if c == end {
+                return true;
+            }
+            // Which cell edge the line crosses first: the next one in x (negative) or in z.
+            let to_edge =
+                [0, 1].map(|k| (f64::from(c[k] + i32::from(sign[k] > 0)) - from[k]).abs());
+            let next = if c[0] == end[0] {
+                1.0
+            } else if c[1] == end[1] {
+                -1.0
+            } else {
+                to_edge[0] * length[1] - to_edge[1] * length[0]
+            };
+            if next == 0.0
+                && !(passable([c[0] + sign[0], c[1]]) && passable([c[0], c[1] + sign[1]]))
+            {
+                return false;
+            }
+            if next <= 0.0 {
+                c[0] += sign[0];
+            }
+            if next >= 0.0 {
+                c[1] += sign[1];
             }
         }
         false
@@ -754,5 +795,46 @@ pub(crate) mod tests {
             clear += u32::from(expected);
         }
         assert!((100..1900).contains(&clear), "one-sided sample: {clear}");
+    }
+
+    #[test]
+    fn segment_clear_between_centres_is_line_clear() {
+        let mut rng = Lcg(11);
+        for _ in 0..5 {
+            let grid = random_map(&mut rng);
+            for _ in 0..4000 {
+                let a = [rng.below(96) as i32, rng.below(96) as i32];
+                // Short lines, many of them through corners.
+                let b = [0, 1].map(|k| (a[k] + rng.below(17) as i32 - 8).clamp(0, 95));
+                for class in [1, 2] {
+                    assert_eq!(
+                        grid.segment_clear(grid.center(a), grid.center(b), class),
+                        grid.line_clear(a, b, class),
+                        "{a:?} to {b:?}, class {class}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn segment_clear_starts_where_the_unit_stands() {
+        let mut grid = Grid::new([0.0, 0.0], 16.0, 1.0, 3.0);
+        grid.fill([5.0, 5.0], [6.0, 6.0], |_| BLOCKED);
+        let clear = |a, b| {
+            let there = grid.segment_clear(a, b, 1);
+            assert_eq!(grid.segment_clear(b, a, 1), there, "{a:?} to {b:?}");
+            there
+        };
+        // From the centre of cell [4, 4] this passes under the block; from its top it does not.
+        assert!(clear([4.5, 4.5], [7.5, 5.2]));
+        assert!(!clear([4.5, 4.95], [7.5, 5.2]));
+        // Through a corner of the block, with both ends off centre.
+        assert!(!clear([4.75, 5.25], [5.25, 4.75]));
+        // Within one cell, either way, and ending on an edge, which is the next cell's.
+        assert!(clear([4.9, 4.1], [4.1, 4.9]));
+        assert!(clear([4.5, 5.5], [4.9, 5.5]));
+        assert!(!clear([4.5, 5.5], [5.0, 5.5]));
+        assert!(!clear([4.5, 5.5], [16.0, 5.5]));
     }
 }

@@ -46,14 +46,14 @@ pub(crate) fn corridor(
 ) -> Vec<[i32; 2]> {
     let on_map = 0..grid.tiles_per_side();
     let grown: BTreeSet<_> = path.iter().chain(units).map(|&c| tile_of(c)).collect();
-    let mut tiles: BTreeSet<_> = slots.iter().map(|&c| tile_of(c)).collect();
-    for [x, z] in grown {
-        for near in (x - 1..=x + 1).flat_map(|x| (z - 1..=z + 1).map(move |z| [x, z])) {
-            if near.iter().all(|v| on_map.contains(v)) {
-                tiles.insert(near);
-            }
-        }
-    }
+    let near =
+        |[x, z]: [i32; 2]| (x - 1..=x + 1).flat_map(move |x| (z - 1..=z + 1).map(move |z| [x, z]));
+    let tiles: BTreeSet<_> = grown
+        .into_iter()
+        .flat_map(near)
+        .chain(slots.iter().map(|&c| tile_of(c)))
+        .filter(|tile| tile.iter().all(|v| on_map.contains(v)))
+        .collect();
     tiles.into_iter().collect()
 }
 
@@ -106,9 +106,9 @@ impl Field {
         if to_slot == 0.0 {
             return Steer::Direction([0.0, 0.0]);
         }
-        let target = if self.heads_for_slot(grid, cell, slot, to_slot) {
+        let target = if self.heads_for_slot(grid, at, cell, slot, to_slot) {
             slot
-        } else if let Some(aim) = self.aim(grid, cell) {
+        } else if let Some(aim) = self.aim(grid, at, cell) {
             grid.center(aim)
         } else {
             return Steer::Lost;
@@ -143,9 +143,11 @@ impl Field {
         self.class
     }
 
-    /// Whether any of the field's tiles holds a cell of `rect`.
+    /// Whether new costs in `rect` can change the field: one of its tiles holds a cell within
+    /// `class` cells of it. (Clearance carries a blocked cell `class - 1` cells, and a diagonal
+    /// step also asks about the cells beside it.)
     pub(crate) fn touches(&self, rect: &CellRect) -> bool {
-        let rect = rect.tiles();
+        let rect = rect.grown(i32::from(self.class)).tiles();
         self.distances.tiles().any(|tile| {
             rect.intersects(&CellRect {
                 min: tile,
@@ -154,31 +156,42 @@ impl Field {
         })
     }
 
-    /// Whether a unit on `cell` heads straight for its slot: it sees it, and it is near it or
-    /// already as near the goal as the slot is. (The slots of a large group lie farther than
-    /// [`SLOT_RANGE`] past the goal, where the field alone would hold a unit at the goal.)
-    fn heads_for_slot(&self, grid: &Grid, cell: [i32; 2], slot: [f32; 2], to_slot: f32) -> bool {
-        let Some(slot) = grid.cell_of(slot) else {
+    /// Whether a unit at `at`, on `cell`, heads straight for its slot: it sees it from where it
+    /// stands, and it is near it or already as near the goal as the slot is. (The slots of a
+    /// large group lie farther than [`SLOT_RANGE`] past the goal, where the field alone would
+    /// hold a unit at the goal.)
+    fn heads_for_slot(
+        &self,
+        grid: &Grid,
+        at: [f32; 2],
+        cell: [i32; 2],
+        slot: [f32; 2],
+        to_slot: f32,
+    ) -> bool {
+        let Some(slot_cell) = grid.cell_of(slot) else {
             return false;
         };
         let as_near_the_goal = || {
-            let distances = self.distance(cell).zip(self.distance(slot));
+            let distances = self.distance(cell).zip(self.distance(slot_cell));
             distances.is_some_and(|(here, there)| here <= there)
         };
-        (to_slot <= SLOT_RANGE || as_near_the_goal()) && grid.line_clear(cell, slot, self.class)
+        (to_slot <= SLOT_RANGE || as_near_the_goal()) && grid.segment_clear(at, slot, self.class)
     }
 
-    /// The cell to head for from `cell`: on the field, the farthest one down it that is in a
-    /// straight clear line; off it, the way back on, if one is near.
-    fn aim(&self, grid: &Grid, cell: [i32; 2]) -> Option<[i32; 2]> {
+    /// The cell to head for from `at`, on `cell`: on the field, the farthest one down it that
+    /// is in a straight clear line from `at`; off it, the way back on, if one is near.
+    fn aim(&self, grid: &Grid, at: [f32; 2], cell: [i32; 2]) -> Option<[i32; 2]> {
         if !grid.passable_cell(cell, self.class) || self.distance(cell).is_none() {
             return self.rejoin(grid, cell);
         }
-        let ahead = successors(self.downhill(grid, cell), |&c| self.downhill(grid, c));
+        let mut down = successors(self.downhill(grid, cell), |&c| self.downhill(grid, c));
+        let ahead: [_; LOOK_AHEAD] = std::array::from_fn(|_| down.next());
+        // From the far end: on open ground the first line tried is clear.
         let seen = ahead
-            .take(LOOK_AHEAD)
-            .filter(|&c| grid.line_clear(cell, c, self.class))
-            .last();
+            .into_iter()
+            .rev()
+            .flatten()
+            .find(|&c| grid.segment_clear(at, grid.center(c), self.class));
         // At the goal there is nothing further down.
         Some(seen.unwrap_or(cell))
     }
@@ -296,7 +309,18 @@ mod tests {
     }
 
     /// Whether a unit of 0.5 m that steps 0.5 m at a time comes within 1 m of `slot`.
-    fn walks_to(field: &Field, grid: &Grid, mut at: [f32; 2], slot: [f32; 2]) -> bool {
+    fn walks_to(field: &Field, grid: &Grid, at: [f32; 2], slot: [f32; 2]) -> bool {
+        walks(field, grid, at, slot, |_| true)
+    }
+
+    /// [`walks_to`] with a motor that refuses a step to a point `may_stand` says no to.
+    fn walks(
+        field: &Field,
+        grid: &Grid,
+        mut at: [f32; 2],
+        slot: [f32; 2],
+        may_stand: impl Fn([f32; 2]) -> bool,
+    ) -> bool {
         for _ in 0..4 * SIDE {
             if (slot[0] - at[0]).hypot(slot[1] - at[1]) <= 1.0 {
                 return true;
@@ -306,9 +330,30 @@ mod tests {
             if length == 0.0 {
                 return false;
             }
-            at = [at[0] + x / length * 0.5, at[1] + z / length * 0.5];
+            let next = [at[0] + x / length * 0.5, at[1] + z / length * 0.5];
+            if may_stand(next) {
+                at = next;
+            }
         }
         false
+    }
+
+    /// A map of small buildings, two to seven cells a side, with open ground round the goal.
+    fn built_map(seed: u32) -> Grid {
+        let mut rng = Lcg(seed);
+        let mut grid = open_map();
+        for _ in 0..900 {
+            let [x, z] = [(); 2].map(|()| rng.below(SIDE as u32) as i32);
+            let [w, d] = [(); 2].map(|()| 2 + rng.below(6) as i32);
+            paint(&mut grid, x..x + w, z..z + d, BLOCKED);
+        }
+        paint(&mut grid, 124..133, 124..133, OPEN);
+        grid
+    }
+
+    /// A point anywhere in the cell `c` of a map of 1 m cells from the origin.
+    fn somewhere_in(rng: &mut Lcg, c: [i32; 2]) -> [f32; 2] {
+        c.map(|v| v as f32 + (rng.below(1000) as f32 + 0.5) / 1000.0)
     }
 
     #[test]
@@ -363,6 +408,65 @@ mod tests {
     }
 
     #[test]
+    fn the_field_never_points_into_a_blocked_cell_from_anywhere_in_a_cell() {
+        let mut rng = Lcg(21);
+        for grid in [random_map(1, 10), built_map(2)] {
+            for (class, radius) in [(1, 0.5), (2, 1.0)] {
+                let field = field_to(&grid, GOAL, class);
+                for c in reached(&field) {
+                    let at = somewhere_in(&mut rng, c);
+                    let [x, z] = heading(field.direction(&grid, at, field.goal(), radius));
+                    // A motor's step of half a cell, or less when the slot is nearer.
+                    let to_slot = (field.goal()[0] - at[0]).hypot(field.goal()[1] - at[1]);
+                    let step = to_slot.min(0.5) / x.hypot(z);
+                    let ahead = grid.cell_of([at[0] + x * step, at[1] + z * step]).unwrap();
+                    assert!(
+                        grid.passable_cell(ahead, class),
+                        "class {class}: {at:?} points into {ahead:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_unit_whose_motor_refuses_blocked_steps_reaches_its_slot() {
+        let mut rng = Lcg(31);
+        for seed in 1..=5 {
+            let grid = built_map(seed);
+            for class in [1, 2] {
+                let field = field_to(&grid, GOAL, class);
+                let cells = reached(&field);
+                // The slots of a group: in sight of the goal, up to 48 m from it.
+                let slots: Vec<[i32; 2]> = cells
+                    .iter()
+                    .copied()
+                    .filter(|&c| (c[0] - GOAL[0]).pow(2) + (c[1] - GOAL[1]).pow(2) <= 48 * 48)
+                    .filter(|&c| grid.line_clear(GOAL, c, class))
+                    .collect();
+                let fits = |at| {
+                    grid.cell_of(at)
+                        .is_some_and(|c| grid.passable_cell(c, class))
+                };
+                for walk in 0..100 {
+                    let c = cells[rng.below(cells.len() as u32) as usize];
+                    let from = somewhere_in(&mut rng, c);
+                    // Every other unit goes to the goal itself.
+                    let slot = if walk % 2 == 0 {
+                        field.goal()
+                    } else {
+                        grid.center(slots[rng.below(slots.len() as u32) as usize])
+                    };
+                    assert!(
+                        walks(&field, &grid, from, slot, fits),
+                        "map {seed} class {class}: from {from:?} to {slot:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn distances_are_the_costs_of_astar_paths() {
         let mut rng = Lcg(9);
         let mut grid = open_map();
@@ -409,14 +513,24 @@ mod tests {
     }
 
     #[test]
-    fn a_field_is_touched_by_fills_on_its_tiles_only() {
+    fn a_field_is_touched_by_fills_within_its_class_of_its_tiles() {
         let grid = open_map();
-        let field = Field::integrate(&grid, [100, 140], 1, &[[3, 4]], Vec::new());
         let rect = |min, max| CellRect { min, max };
-        assert!(field.touches(&rect([127, 159], [140, 170])));
-        assert!(field.touches(&rect([0, 0], [255, 255])));
-        assert!(!field.touches(&rect([128, 128], [159, 159])));
-        assert!(!field.touches(&rect([96, 160], [127, 191])));
+        for class in [1, 2] {
+            // The tile of cells 96..=127 by 128..=159.
+            let field = Field::integrate(&grid, [100, 140], class, &[[3, 4]], Vec::new());
+            let reach = i32::from(class);
+            assert!(field.touches(&rect([127, 159], [140, 170])));
+            assert!(field.touches(&rect([0, 0], [255, 255])));
+            // A fill that near changes what fits inside the tile, or past its corners.
+            let (past, short) = (127 + reach, 96 - reach);
+            assert!(field.touches(&rect([past, 140], [past, 140])));
+            assert!(field.touches(&rect([short, 140], [short, 140])));
+            assert!(field.touches(&rect([past, 159 + reach], [200, 200])));
+            assert!(!field.touches(&rect([past + 1, 140], [past + 1, 140])));
+            assert!(!field.touches(&rect([0, 140], [short - 1, 140])));
+            assert!(!field.touches(&rect([100, 160 + reach], [100, 200])));
+        }
     }
 
     #[test]
@@ -434,6 +548,8 @@ mod tests {
         assert_eq!(tiles, [[0, 0], [0, 1], [1, 0], [1, 1], [6, 3]]);
         let tiles = corridor(&open_map(), &[[255, 255]], &[], &[]);
         assert_eq!(tiles, [[6, 6], [6, 7], [7, 6], [7, 7]]);
+        let tiles = corridor(&open_map(), &[], &[], &[[-1, 5], [5, 256], [40, 40]]);
+        assert_eq!(tiles, [[1, 1]]);
     }
 
     #[test]
@@ -508,9 +624,10 @@ mod tests {
         let edge = grid.center([60, 63]);
         let nearest = (58..=62)
             .flat_map(|x| (61..=65).map(move |z| [x, z]))
-            .filter_map(|c| Some((field.distance(c)?, c)))
+            // Ties go to the lowest cell index: row by row.
+            .filter_map(|c| Some((field.distance(c)?, [c[1], c[0]])))
             .min()
-            .map(|(_, c)| grid.center(c))
+            .map(|(_, [z, x])| grid.center([x, z]))
             .unwrap();
         let to = [nearest[0] - edge[0], nearest[1] - edge[1]];
         let [x, z] = heading(field.direction(&grid, edge, field.goal(), 0.5));
