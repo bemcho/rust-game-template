@@ -4852,6 +4852,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rts"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "gt_camera",
+ "gt_gpu",
+ "gt_playtest",
+ "gt_settings",
+ "gt_terrain",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -3,7 +3,7 @@
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --no-run"]},
     "test": {"run": ["cargo test --workspace \"$@\""]},
     "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]},
-    "build": {"run": ["cargo build --profile playtest -p dataviz"]},
+    "build": {"run": ["cargo build --profile playtest -p dataviz", "cargo build --profile playtest -p rts"]},
     "verify": {
       "needs": "build",
       "mem_gb": 12,
@@ -11,7 +11,10 @@
         "rm -f \"$PWQ_TREE/target/playtest/walk-dataviz/data/rust-game-template-dataviz/settings.txt\"",
         "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t dataviz -c \"$PWQ_TREE\" -b target/playtest/dataviz -r 'Game ready' -i 'shot:start down:a sleep:1 up:a shot:turned key:Escape:0.1 sleep:1 shot:settings down:a sleep:1 up:a key:Tab:0.1 key:Tab:0.1 key:Tab:0.1 sleep:0.3 key:Return:0.1 sleep:0.3 key:F6:0.1 sleep:0.3 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 key:F5:0.1 sleep:0.5 key:F6:0.1 sleep:1 shot:rebound' \"$@\" -- --new",
         "grep -qx 'keys.save = F6' \"$PWQ_TREE/target/playtest/walk-dataviz/data/rust-game-template-dataviz/settings.txt\"",
-        "test \"$(grep -c 'Saved the view to Player(1)' \"$PWQ_TREE/target/playtest/walk-dataviz/game.log\")\" = 1"
+        "test \"$(grep -c 'Saved the view to Player(1)' \"$PWQ_TREE/target/playtest/walk-dataviz/game.log\")\" = 1",
+        "rm -f \"$PWQ_TREE/target/playtest/walk-rts/data/rust-game-template-rts/settings.txt\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:2 shot:start key:J:0.1 sleep:0.5 shot:jumped key:M:0.1 sleep:2 shot:whole' \"$@\"",
+        "grep -q 'Terrain: .* samples built in' \"$PWQ_TREE/target/playtest/walk-rts/game.log\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     }
