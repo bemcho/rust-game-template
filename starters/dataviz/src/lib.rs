@@ -214,10 +214,10 @@ fn spawn_scene(
 }
 
 /// The save's snapshot: the first orbit camera's view.
-fn snapshot_view(world: &mut World) -> ViewSave {
+fn snapshot_view(world: &mut World) -> Option<ViewSave> {
     let mut cameras = world.query::<&OrbitCamera>();
     let orbit = cameras.iter(world).next().map(|camera| camera.0);
-    ViewSave::from(&orbit.unwrap_or_default())
+    Some(ViewSave::from(&orbit.unwrap_or_default()))
 }
 
 /// F5 saves the view and F9 loads it.
@@ -385,7 +385,7 @@ mod tests {
         );
         // Zoom and pitch limits are the game's, not the save's.
         assert_eq!(orbit.max_distance, Orbit::default().max_distance);
-        assert_eq!(snapshot_view(app.world_mut()), VIEW);
+        assert_eq!(snapshot_view(app.world_mut()), Some(VIEW));
     }
 
     #[test]

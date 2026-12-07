@@ -78,10 +78,10 @@ reference; this is the map.
 | | |
 |---|---|
 | Plugin | `SavePlugin<T, C, S>`: `new(game_id, codec, snapshot, in_game)`, `from_args(args, game_id, codec, snapshot, in_game)`; fields `player_slots` (6), `autosave_every` (off), `dir` (`with_dir`, the save folder itself) |
-| Hooks | `SaveCodec<T>` (`RonCodec` is the stock one, for serde types); `snapshot: fn(&mut World) -> T` |
+| Hooks | `SaveCodec<T>` (`RonCodec` is the stock one, for serde types); `snapshot: fn(&mut World) -> Option<T>` |
 | Send | `SaveTo(Slot)`, `LoadFrom(Slot)` |
 | Receive | `Saved`, `SaveFailed`, `Loaded<T>` (apply it yourself), `LoadFailed` |
-| Resources | `SaveSlots` (`list()`, `delete(slot)`, `newest_loadable(codec)`, for menus), `StartChoice`, `AutosaveHold`, `SavesOff` |
+| Resources | `SaveSlots` (`list()`, `delete(slot)`, `newest_loadable(codec)`, for menus; `new(store)` for tests and tools), `StartChoice`, `AutosaveHold`, `SavesOff` |
 | Also | `Slot::{Autosave, Player(n)}`, `SaveStore` (`read`, `write`, `delete`, `list`), `data_folder` |
 | Flags | `--new`, `--continue` (loads the newest save that decodes, on entering `in_game`) |
 
@@ -92,6 +92,9 @@ reference; this is the map.
 - `SaveCodec::encode` returns `Result<String, String>`: serializing can fail
   (RON does), and a failure must reach the game as `SaveFailed` and leave the
   slot's old save, not panic or overwrite it.
+- A snapshot that returns `None` declines the save, for a world that has not
+  spawned what a save holds: nothing is written, neither `Saved` nor
+  `SaveFailed` is sent, and a declined autosave restarts the timer.
 - The autosave runs on a timer and on quitting, only while in `in_game`. To
   **hold** it for a moment a save cannot capture (the player dead, a cut
   scene), insert `AutosaveHold` and remove it afterwards; a `SaveTo` you send
