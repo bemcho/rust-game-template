@@ -7,6 +7,7 @@ mod field;
 #[allow(dead_code)]
 mod grid;
 mod plan;
+mod queue;
 #[allow(dead_code)]
 mod search;
 mod spread;

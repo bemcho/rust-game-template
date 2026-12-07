@@ -9,6 +9,8 @@ use crate::tiles::TileMap;
 /// The cost of one straight and one diagonal step over open ground.
 pub(crate) const STRAIGHT: u32 = 10;
 pub(crate) const DIAGONAL: u32 = 14;
+/// The most one step can cost: diagonally into the slowest ground.
+pub(crate) const MAX_STEP: u32 = DIAGONAL * u8::MAX as u32;
 
 /// The bit of a cell's search state that says it has been expanded. The bits below it hold the
 /// step that reached the cell.
@@ -132,8 +134,13 @@ fn step_back(to: [i32; 2], code: u8) -> [i32; 2] {
     [to[0] - (code % 3 - 1), to[1] - (code / 3 - 1)]
 }
 
-/// The cheapest 8-connected path for a unit of `class` from `from`, which it must fit on, to
-/// `to`. When the goal is not reached, because no way leads there or after `max_expansions`
+/// An 8-connected path for a unit of `class` from `from`, which it must fit on, to `to`.
+///
+/// With a `weight` of 1 it is the cheapest one. A larger weight makes the search favour cells
+/// near the goal: it expands fewer, and the path costs at most `weight` times the cheapest. A
+/// weight below 1, or not finite, counts as 1.
+///
+/// When the goal is not reached, because no way leads there or after `max_expansions`
 /// cells, the path ends at the expanded cell with the smallest heuristic to the goal (then the
 /// smallest cost from the start, then the lowest index).
 pub(crate) fn astar(
@@ -142,16 +149,24 @@ pub(crate) fn astar(
     to: [i32; 2],
     class: u8,
     max_expansions: usize,
+    weight: f32,
 ) -> Path {
     debug_assert!(grid.passable_cell(from, class), "{from:?} is not passable");
     // The cost from the start, and the state, of each cell seen.
     let mut costs = TileMap::new(grid.tiles_per_side(), u32::MAX);
     let mut states = TileMap::new(grid.tiles_per_side(), 0_u8);
-    // Least first: the estimated total, then the heuristic, then the cell's index.
+    let weight = if weight.is_finite() {
+        weight.max(1.0)
+    } else {
+        1.0
+    };
+    // Rounded down, so the estimate stays within `weight` times the true cost.
+    let weighted = |h: u32| (h as f32 * weight) as u32;
+    // Least first: the cost plus the weighted heuristic, then the heuristic, then the index.
     let mut open = BinaryHeap::new();
     costs.set(from, 0);
     let start = heuristic(from, to);
-    open.push(Reverse((start, start, index(grid, from))));
+    open.push(Reverse((weighted(start), start, index(grid, from))));
     // The heuristic, cost and index of the expanded cell nearest the goal.
     let mut nearest = (start, 0, index(grid, from));
     let (mut complete, mut capped, mut expanded) = (false, false, 0);
@@ -177,13 +192,19 @@ pub(crate) fn astar(
         let so_far = costs.get(c);
         nearest = nearest.min((h, so_far, i));
         for (next, diagonal) in neighbours(grid, c, class) {
-            // The heuristic never overestimates a step, so no closed cell gets cheaper.
+            // A closed cell stays closed. With a weight above 1 a cheaper way to it can turn
+            // up; the path is within the weight's bound without it, and opening cells again
+            // can expand several times as many as no weight at all.
             let cost = so_far.saturating_add(step_cost(grid, next, diagonal));
-            if cost < costs.get(next) {
+            if cost < costs.get(next) && states.get(next) & CLOSED == 0 {
                 costs.set(next, cost);
                 states.set(next, step_code(c, next));
                 let h = heuristic(next, to);
-                open.push(Reverse((cost.saturating_add(h), h, index(grid, next))));
+                open.push(Reverse((
+                    cost.saturating_add(weighted(h)),
+                    h,
+                    index(grid, next),
+                )));
             }
         }
     }
@@ -206,6 +227,7 @@ pub(crate) fn astar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::Field;
     use crate::grid::tests::Lcg;
     use crate::grid::{BLOCKED, OPEN};
 
@@ -231,7 +253,7 @@ mod tests {
     }
 
     fn search(grid: &Grid, from: [i32; 2], to: [i32; 2], class: u8) -> Path {
-        astar(grid, from, to, class, usize::MAX)
+        astar(grid, from, to, class, usize::MAX, 1.0)
     }
 
     /// The summed step cost of a path, after checking that a unit of `class` may walk it.
@@ -370,7 +392,7 @@ mod tests {
     #[test]
     fn the_expansion_cap_is_honoured() {
         let grid = walled_map();
-        let path = astar(&grid, [20, 50], [100, 50], 1, 100);
+        let path = astar(&grid, [20, 50], [100, 50], 1, 100, 1.0);
         assert!(path.capped && !path.complete);
         assert!(path.expanded <= 100);
         // What was reached still leads towards the goal.
@@ -408,6 +430,51 @@ mod tests {
         paint(&mut grid, 0..3, 0..3, OPEN);
         paint(&mut grid, 125..128, 125..128, OPEN);
         grid
+    }
+
+    /// Searches across [`random_map`] corner to corner with `weight`, and says what the path
+    /// costs, what the cheapest one does, and how many cells were expanded.
+    fn across(seed: u32, weight: f32) -> (u32, u32, usize) {
+        let grid = random_map(seed);
+        let (from, to) = ([1, 1], [126, 126]);
+        let path = astar(&grid, from, to, 1, usize::MAX, weight);
+        assert!(path.complete, "seed {seed}");
+        assert_eq!(path.cells.first(), Some(&from));
+        assert_eq!(path.cells.last(), Some(&to));
+        // A field over the whole map knows the cheapest cost from every cell.
+        let tiles: Vec<[i32; 2]> = (0..4).flat_map(|z| (0..4).map(move |x| [x, z])).collect();
+        let field = Field::integrate(&grid, to, 1, &tiles, Vec::new(), 64.0);
+        let cost = walked_cost(&grid, &path.cells, 1);
+        (cost, field.distance(from).unwrap(), path.expanded)
+    }
+
+    #[test]
+    fn a_weight_of_1_finds_the_cheapest_path() {
+        for seed in 1..=20 {
+            let (cost, cheapest, _) = across(seed, 1.0);
+            assert_eq!(cost, cheapest, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn a_weighted_path_costs_at_most_the_weight_times_the_cheapest() {
+        let mut expanded = [0, 0];
+        for seed in 1..=20 {
+            let (cost, cheapest, weighted) = across(seed, 1.5);
+            assert!(2 * cost <= 3 * cheapest, "seed {seed}: {cost}, {cheapest}");
+            expanded[0] += across(seed, 1.0).2;
+            expanded[1] += weighted;
+        }
+        // What the weight is for.
+        assert!(2 * expanded[1] < expanded[0], "{expanded:?}");
+    }
+
+    #[test]
+    fn a_weight_below_1_or_not_finite_counts_as_1() {
+        let plain = across(3, 1.0);
+        for weight in [0.0, 0.5, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(across(3, weight), plain, "weight {weight}");
+        }
     }
 
     #[test]

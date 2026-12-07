@@ -96,9 +96,10 @@ fn order(name: &str, grid: &Grid, agents: &[Agent], to: [f32; 2]) {
     }
     let bytes: usize = fields.iter().map(|field| field.bytes()).sum();
     println!(
-        "{name}: search_ms {:.1}, field_ms {:.1}, cells {}, fields {} of {:.2} MiB, \
+        "{name}: search_ms {:.1}, expanded {}, field_ms {:.1}, cells {}, fields {} of {:.2} MiB, \
          wall_ms {wall:.1}, capped {}, failed {failed}",
         plan.timing.search_ms,
+        plan.timing.expanded,
         plan.timing.field_ms,
         plan.timing.cells,
         fields.len(),

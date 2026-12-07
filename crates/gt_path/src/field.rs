@@ -1,12 +1,12 @@
 //! The flow field of a plan: the corridor of tiles round its path, the cost from every cell of
 //! them to the goal, and the steering of a unit by those costs.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::BTreeSet;
 use std::iter::successors;
 
 use crate::grid::{CellRect, Grid};
-use crate::search::{neighbours, step_cost};
+use crate::queue::DialQueue;
+use crate::search::{MAX_STEP, neighbours, step_cost};
 use crate::tiles::{TileMap, tile_of};
 
 /// The distance of a cell the field did not reach.
@@ -82,9 +82,10 @@ impl Field {
             distances.allocate(tile);
         }
         distances.set(goal, 0);
-        let mut open = BinaryHeap::from([Reverse((0, goal))]);
+        let mut open = DialQueue::new(MAX_STEP);
+        open.push(0, goal);
         let mut cells = 0;
-        while let Some(Reverse((so_far, c))) = open.pop() {
+        while let Some((so_far, c)) = open.pop() {
             // A cell is pushed again when a cheaper way from it turns up.
             if so_far > distances.get(c) {
                 continue;
@@ -95,7 +96,7 @@ impl Field {
                 let cost = so_far.saturating_add(step_cost(grid, c, diagonal));
                 if distances.has_tile(tile_of(from)) && cost < distances.get(from) {
                     distances.set(from, cost);
-                    open.push(Reverse((cost, from)));
+                    open.push(cost, from);
                 }
             }
         }
@@ -263,6 +264,9 @@ fn unit_vector(from: [f32; 2], to: [f32; 2]) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Reverse;
+    use std::collections::{BTreeMap, BinaryHeap};
+
     use super::*;
     use crate::grid::tests::Lcg;
     use crate::grid::{BLOCKED, CellRect, Grid, OPEN};
@@ -378,6 +382,61 @@ mod tests {
     fn a_field_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
         shared::<Field>();
+    }
+
+    /// A plain Dijkstra on a binary heap, to check the field against: the cost to `goal` from
+    /// every cell of `tiles` that has a way there.
+    fn dijkstra(
+        grid: &Grid,
+        goal: [i32; 2],
+        class: u8,
+        tiles: &[[i32; 2]],
+    ) -> BTreeMap<[i32; 2], u32> {
+        let mut distances = BTreeMap::from([(goal, 0)]);
+        let mut open = BinaryHeap::from([Reverse((0, goal))]);
+        while let Some(Reverse((so_far, c))) = open.pop() {
+            if so_far > distances[&c] {
+                continue;
+            }
+            for (from, diagonal) in neighbours(grid, c, class) {
+                let cost = so_far + step_cost(grid, c, diagonal);
+                let known = distances.get(&from).is_some_and(|&known| known <= cost);
+                if tiles.contains(&tile_of(from)) && !known {
+                    distances.insert(from, cost);
+                    open.push(Reverse((cost, from)));
+                }
+            }
+        }
+        distances
+    }
+
+    #[test]
+    fn the_distances_are_those_of_a_plain_dijkstra() {
+        for (seed, percent, class) in [(1, 10, 1), (2, 25, 1), (3, 2, 2), (4, 0, 3)] {
+            // Blocked cells, and slow ones of every cost, many of them the slowest.
+            let mut rng = Lcg(seed);
+            let mut grid = open_map();
+            grid.fill([0.0, 0.0], [256.0, 256.0], |_| match rng.below(100) {
+                n if n < percent => BLOCKED,
+                n if n < 40 => 2 + rng.below(254) as u8,
+                n if n < 55 => u8::MAX,
+                _ => OPEN,
+            });
+            paint(&mut grid, 124..133, 124..133, OPEN);
+            // The whole map, and a corridor with holes in it.
+            let mut holed = all_tiles();
+            holed.retain(|&tile| tile == tile_of(GOAL) || rng.below(4) > 0);
+            for tiles in [all_tiles(), holed] {
+                let field = Field::integrate(&grid, GOAL, class, &tiles, Vec::new(), MAX_SPREAD);
+                let expected = dijkstra(&grid, GOAL, class, &tiles);
+                assert!(expected.len() > 80, "seed {seed}: {}", expected.len());
+                assert_eq!(field.cells(), expected.len(), "seed {seed}");
+                for c in all_cells() {
+                    let distance = expected.get(&c).copied();
+                    assert_eq!(field.distance(c), distance, "seed {seed}: {c:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -498,7 +557,7 @@ mod tests {
         let cells = reached(&field);
         for _ in 0..100 {
             let c = cells[rng.below(cells.len() as u32) as usize];
-            let path = astar(&grid, c, GOAL, 1, usize::MAX);
+            let path = astar(&grid, c, GOAL, 1, usize::MAX, 1.0);
             assert!(path.complete, "{c:?}");
             let cost: u32 = path
                 .cells

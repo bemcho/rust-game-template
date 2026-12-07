@@ -29,6 +29,10 @@ pub struct Limits {
     pub snap_radius: f32,
     /// The cells one search may expand before it gives up.
     pub max_expansions: usize,
+    /// How much a search favours cells near the goal. At 1 it finds the cheapest path; above 1
+    /// it expands fewer cells, and a path may cost up to this many times the cheapest. Below 1,
+    /// or not finite, counts as 1.
+    pub heuristic_weight: f32,
     /// The room, in metres, left between the slots of two units.
     pub gap: f32,
 }
@@ -38,6 +42,7 @@ impl Default for Limits {
         Limits {
             snap_radius: 64.0,
             max_expansions: 2_000_000,
+            heuristic_weight: 1.5,
             gap: 0.2,
         }
     }
@@ -58,6 +63,8 @@ pub struct PlanTiming {
     pub field_ms: f32,
     /// The cells the fields integrated.
     pub cells: usize,
+    /// The cells the searches expanded.
+    pub expanded: usize,
 }
 
 /// The plan of a move order.
@@ -161,9 +168,10 @@ impl Planner<'_> {
     fn search(&mut self, units: &[Member], goal: [i32; 2]) -> Path {
         let started = now();
         let from = middlemost(units);
-        let limit = self.limits.max_expansions;
-        let path = astar(self.grid, from.start, goal, from.class, limit);
+        let (limit, weight) = (self.limits.max_expansions, self.limits.heuristic_weight);
+        let path = astar(self.grid, from.start, goal, from.class, limit, weight);
         self.order.capped |= path.capped;
+        self.order.timing.expanded += path.expanded;
         self.order.timing.search_ms += millis_since(started);
         path
     }
@@ -544,6 +552,26 @@ mod tests {
         let order = plan_order(&grid, &agents, [400.0, 400.0], &limits);
         assert!(order.capped);
         routes(&grid, &agents, &order);
+    }
+
+    #[test]
+    fn the_expansions_are_counted_and_the_weight_lowers_them() {
+        let mut grid = map(512.0);
+        paint(&mut grid, [200.0, 0.0], [204.0, 300.0], BLOCKED);
+        let agents = blob([50.0, 50.0], 10, 0.5);
+        let [cheapest, weighted] = [1.0, 1.5].map(|heuristic_weight| {
+            let limits = Limits {
+                heuristic_weight,
+                ..Limits::default()
+            };
+            let order = plan_order(&grid, &agents, [400.0, 100.0], &limits);
+            let path = routes(&grid, &agents, &order)[0].1.path().len();
+            // Every cell of the path but the goal was expanded.
+            assert!(order.timing.expanded >= path - 1);
+            order.timing.expanded
+        });
+        assert_eq!(Limits::default().heuristic_weight, 1.5);
+        assert!(weighted < cheapest, "{weighted}, {cheapest}");
     }
 
     #[test]
