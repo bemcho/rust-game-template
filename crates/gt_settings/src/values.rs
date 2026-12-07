@@ -5,7 +5,8 @@ use std::str::FromStr;
 
 /// The format version written. Any number is read: unknown keys are kept anyway.
 const VERSION: u32 = 1;
-const MASTER: &str = "master";
+/// The volume channel every game has, which scales the others.
+pub(crate) const MASTER: &str = "master";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DisplayMode {
@@ -207,6 +208,46 @@ impl Values {
             Some(volume) if channel != MASTER => master * volume,
             _ => master,
         }
+    }
+
+    /// Sets a channel's volume, held within 0 to 1.
+    pub(crate) fn set_volume(&mut self, channel: &str, volume: f32) -> Result<(), String> {
+        if volume.is_nan() {
+            return Err(format!("settings: volume.{channel}: not a number; ignored"));
+        }
+        let slot = self
+            .volume_mut(channel)
+            .ok_or_else(|| format!("settings: no volume channel {channel:?}; ignored"))?;
+        *slot = volume.clamp(0.0, 1.0);
+        Ok(())
+    }
+
+    pub(crate) fn game_value(&self, key: &str) -> Option<&str> {
+        self.game
+            .iter()
+            .find(|(known, _)| known == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Stores one of the game's own values. A key or value one line of the
+    /// file could not hold is refused.
+    pub(crate) fn set_game_value(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let bad_key = |c: char| c == '=' || c == '#' || c.is_whitespace();
+        if key.is_empty() || key.contains(bad_key) {
+            return Err(format!(
+                "settings: game value key {key:?} is empty or holds `=`, `#` or a space; ignored"
+            ));
+        }
+        if value.contains(['#', '\n']) {
+            return Err(format!(
+                "settings: game.{key}: the value {value:?} holds `#` or a line break; ignored"
+            ));
+        }
+        match self.game.iter_mut().find(|(known, _)| known == key) {
+            Some(entry) => entry.1 = value.into(),
+            None => self.game.push((key.into(), value.into())),
+        }
+        Ok(())
     }
 
     fn defaults(schema: &Schema) -> Self {
@@ -503,5 +544,39 @@ game.language = en
             warnings[0].starts_with("settings: version = x:"),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn set_volume_holds_it_within_0_and_1() {
+        let (mut values, _) = read(&[]);
+        assert_eq!(values.set_volume("music", 0.4), Ok(()));
+        assert_eq!(values.set_volume("effects", 3.0), Ok(()));
+        assert_eq!(values.set_volume("master", -1.0), Ok(()));
+        assert_eq!(values.volumes, volumes(0.0, 0.4, 1.0));
+        assert!(values.set_volume("voice", 0.5).is_err());
+        assert!(values.set_volume("music", f32::NAN).is_err());
+        assert_eq!(values.volumes, volumes(0.0, 0.4, 1.0));
+    }
+
+    #[test]
+    fn set_game_value_stores_and_replaces() {
+        let (mut values, _) = read(&[("game.language", "en")]);
+        assert_eq!(values.set_game_value("language", "de"), Ok(()));
+        assert_eq!(values.set_game_value("sensitivity", "0.5 fast"), Ok(()));
+        assert_eq!(values.game_value("language"), Some("de"));
+        assert_eq!(values.game_value("sensitivity"), Some("0.5 fast"));
+        assert_eq!(values.game_value("nope"), None);
+    }
+
+    #[test]
+    fn set_game_value_refuses_what_one_line_cannot_hold() {
+        let (mut values, _) = read(&[]);
+        for key in ["", "a=b", "a#b", "a b", "a\nb", "a\tb"] {
+            assert!(values.set_game_value(key, "1").is_err(), "{key:?}");
+        }
+        for value in ["a#b", "a\nb"] {
+            assert!(values.set_game_value("k", value).is_err(), "{value:?}");
+        }
+        assert!(values.game.is_empty(), "{:?}", values.game);
     }
 }

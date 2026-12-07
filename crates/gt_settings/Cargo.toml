@@ -10,7 +10,3 @@ screen = ["bevy/bevy_ui", "bevy/bevy_text"]
 
 [dependencies]
 bevy = { workspace = true, features = ["bevy_audio", "bevy_log", "bevy_window", "keyboard", "mouse"] }
-
-# Bevy is declared ahead of `plugin.rs`, which will use it.
-[lints.cargo]
-unused_dependencies = "allow"
