@@ -1,5 +1,6 @@
 //! A binding and its name in the settings file: Bevy's `KeyCode` variant name
 //! (`KeyW`, `Space`, `F5`), or `Mouse:` and the `MouseButton` variant name.
+//! Also the capture with which a settings screen takes a new binding.
 
 use bevy::input::ButtonInput;
 use bevy::input::keyboard::KeyCode;

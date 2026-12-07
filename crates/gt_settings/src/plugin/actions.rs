@@ -10,7 +10,8 @@ use super::{Binding, Bindings};
 
 /// Present while a settings screen is open: the built-in screen inserts and
 /// removes it, and a game's own screen does the same. [`Actions`] read as
-/// released then.
+/// released then: a key held when the screen opens drops to not pressed without
+/// a `just_released`.
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct SettingsOpen;
 
@@ -301,7 +302,8 @@ mod tests {
         let scratch = Scratch::new("an_undeclared_action_is_neither_rebound_nor_reset");
         let only_jump = SettingsPlugin::new("test-game")
             .file(scratch.file())
-            .action("jump", Jump, SPACE);
+            .action("jump", Jump, SPACE)
+            .no_screen();
         let mut app = rebinding_app(only_jump);
         rebind(&mut app, Crouch, Binding::Key(KeyCode::KeyK));
         send(&mut app, ResetBindings(Some(Crouch)));
@@ -309,6 +311,26 @@ mod tests {
         assert_eq!(rebounds(&app), []);
         assert_eq!(seen(&app).changes, 0);
         assert!(!scratch.file().exists());
+    }
+
+    #[test]
+    fn a_reset_of_all_and_a_rebind_in_one_frame_apply_in_that_order() {
+        let scratch = Scratch::new("a_reset_of_all_and_a_rebind_in_one_frame_apply_in_that_order");
+        scratch.put("keys.jump = KeyJ\n");
+        let mut app = rebinding_app(plugin_for_test(&scratch));
+        app.world_mut()
+            .write_message(ResetBindings::<TestAction>(None));
+        rebind(&mut app, Crouch, SPACE);
+        // The rebind meets the defaults, so jump takes crouch's.
+        assert_eq!(binding(&app, Crouch), SPACE);
+        assert_eq!(binding(&app, Jump), Binding::Key(KeyCode::KeyC));
+        assert_eq!(
+            rebounds(&app),
+            [Rebound {
+                action: Crouch,
+                swapped_with: Some(Jump),
+            }]
+        );
     }
 
     #[test]
