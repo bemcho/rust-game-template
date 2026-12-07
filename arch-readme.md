@@ -41,9 +41,11 @@ reference; this is the map.
 - The check refuses a CPU renderer, or a non-discrete GPU while the machine has
   an NVIDIA device it is not using (read from sysfs, Linux only).
 - `GpuFrameTime` comes with the governor plugin, not the check. Without
-  timestamp queries it stays `None` and the level stays where it started.
-- The governor moves only while in `run_in`, so leaving that state (a pause)
-  freezes it.
+  timestamp queries it stays `None`, and GPU time does not move the level; only
+  a `QualityCeiling` change does.
+- GPU time moves the level only while in `run_in`, so leaving that state (a
+  pause) freezes it. A `QualityCeiling` change applies in any state, so during
+  a pause it still steps the level and sends `QualityStepped`.
 - Lower `QualityCeiling` to step down at once, raise it to allow a climb: that
   is how a game gates a rung on its own condition. Do the side effects of a
   step on `QualityStepped`.
@@ -58,7 +60,7 @@ reference; this is the map.
 
 | | |
 |---|---|
-| Plugin | `SavePlugin<T, C, S>`: `from_args(args, game_id, codec, snapshot, in_game)`; fields `player_slots` (6), `autosave_every` (off), `dir` (`with_dir`) |
+| Plugin | `SavePlugin<T, C, S>`: `from_args(args, game_id, codec, snapshot, in_game)`; fields `player_slots` (6), `autosave_every` (off), `dir` (`with_dir`, the save folder itself) |
 | Hooks | `SaveCodec<T>` (`RonCodec` is the stock one, for serde types); `snapshot: fn(&mut World) -> T` |
 | Send | `SaveTo(Slot)`, `LoadFrom(Slot)` |
 | Receive | `Saved`, `SaveFailed`, `Loaded<T>` (apply it yourself), `LoadFailed` |
@@ -68,10 +70,11 @@ reference; this is the map.
 
 - Files are `autosave.txt` and `save-N.txt` in `<data>/<game_id>/saves/`, where
   `<data>` is `$XDG_DATA_HOME` or `~/.local/share`, `%APPDATA%`, or
-  `~/Library/Application Support`. Writes are atomic.
-- `SaveCodec::encode` returns `Result<String, String>`, not the `String` first
-  designed: serializing can fail (RON does), and a failure must reach the game
-  as `SaveFailed` and leave the slot's old save, not panic or overwrite it.
+  `~/Library/Application Support`. Writes are atomic. With `with_dir(dir)` the
+  files go straight into `dir`, with no `saves/` inside.
+- `SaveCodec::encode` returns `Result<String, String>`: serializing can fail
+  (RON does), and a failure must reach the game as `SaveFailed` and leave the
+  slot's old save, not panic or overwrite it.
 - The autosave runs on a timer and on quitting, only while in `in_game`. To
   **hold** it for a moment a save cannot capture (the player dead, a cut
   scene), insert `AutosaveHold` and remove it afterwards; a `SaveTo` you send
@@ -218,13 +221,19 @@ here, then move the `rev`. Do not use a `path` dependency: a relative one breaks
 in worktrees and queue jobs, and an absolute one builds whatever the template
 checkout holds at the time.
 
-To work on both at once, patch the dependency locally in a Cargo config that is
-not committed:
+To work on both at once, patch the dependency locally. Keep the patch in a file
+outside git, such as `~/.config/rgt/patch.toml`, and pass it with
+`cargo --config ~/.config/rgt/patch.toml <command>`; do not put it in the
+committed `.cargo/config.toml`, which holds the `dev` alias. The `[patch]` key
+is the dependency's own git URL:
 
 ```toml
 [patch."file:///home/bemcho/Projects/RustWorld/rust-game-template"]
 gt_save = { path = "/home/bemcho/Projects/RustWorld/rust-game-template/crates/gt_save" }
 ```
+
+The patch also rewrites the consumer's `Cargo.lock` to the local path. Do not
+commit that lock: restore it from git before you commit.
 
 A game in its own repository also needs what the starter takes from this
 workspace: the Bevy dependency (same minor as the pinned `rev`) and other
