@@ -106,6 +106,15 @@ fn order(name: &str, grid: &Grid, agents: &[Agent], to: [f32; 2]) {
         bytes as f32 / (1024.0 * 1024.0),
         plan.capped,
     );
+    if plan.class_ms.len() > 1 {
+        let shared = (wall - plan.class_ms.values().sum::<f32>()).max(0.0);
+        for (class, ms) in &plan.class_ms {
+            println!(
+                "  class {class}: {ms:.1} ms search+field, <= {:.1} ms including all {shared:.1} ms shared overhead",
+                ms + shared
+            );
+        }
+    }
 }
 
 fn fills() {

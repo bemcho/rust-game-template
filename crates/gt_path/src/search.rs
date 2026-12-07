@@ -137,8 +137,8 @@ fn step_back(to: [i32; 2], code: u8) -> [i32; 2] {
 /// An 8-connected path for a unit of `class` from `from`, which it must fit on, to `to`.
 ///
 /// With a `weight` of 1 it is the cheapest one. A larger weight makes the search favour cells
-/// near the goal: it expands fewer, and the path costs at most `weight` times the cheapest. A
-/// weight below 1, or not finite, counts as 1.
+/// near the goal. The completed path's cost bound of at most `weight` times the cheapest
+/// has been shown for 1.0 and 1.5. A weight below 1, or not finite, counts as 1.
 ///
 /// When the goal is not reached, because no way leads there or after `max_expansions`
 /// cells, the path ends at the expanded cell with the smallest heuristic to the goal (then the
@@ -193,8 +193,8 @@ pub(crate) fn astar(
         nearest = nearest.min((h, so_far, i));
         for (next, diagonal) in neighbours(grid, c, class) {
             // A closed cell stays closed. With a weight above 1 a cheaper way to it can turn
-            // up; the path is within the weight's bound without it, and opening cells again
-            // can expand several times as many as no weight at all.
+            // up. At the tested weights the path stays within the bound without it, and opening
+            // cells again can expand several times as many as no weight at all.
             let cost = so_far.saturating_add(step_cost(grid, next, diagonal));
             if cost < costs.get(next) && states.get(next) & CLOSED == 0 {
                 costs.set(next, cost);

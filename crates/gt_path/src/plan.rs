@@ -30,7 +30,8 @@ pub struct Limits {
     /// The cells one search may expand before it gives up.
     pub max_expansions: usize,
     /// How much a search favours cells near the goal. At 1 it finds the cheapest path; above 1
-    /// it expands fewer cells, and a path may cost up to this many times the cheapest. Below 1,
+    /// it favours the goal more strongly. The bound of at most weight times the shortest
+    /// path's cost for a completed search has been shown for 1.0 and 1.5. Below 1,
     /// or not finite, counts as 1.
     pub heuristic_weight: f32,
     /// The room, in metres, left between the slots of two units.
@@ -74,6 +75,9 @@ pub struct OrderPlan {
     /// Whether a search gave up at [`Limits::max_expansions`], so a way may have been missed.
     pub capped: bool,
     pub timing: PlanTiming,
+    /// Search and field time in ms by size class, excluding shared planning overhead.
+    /// Like the aggregate timings, these are 0 on the web.
+    pub class_ms: BTreeMap<u8, f32>,
 }
 
 /// Plans the way of every agent to the point `to`. The same arguments give the same plan.
@@ -90,6 +94,7 @@ pub fn plan_order(grid: &Grid, agents: &[Agent], to: [f32; 2], limits: &Limits) 
             units: agents.iter().map(|_| UnitPlan::Failed).collect(),
             capped: false,
             timing: PlanTiming::default(),
+            class_ms: BTreeMap::new(),
         },
     };
     let Some((centre, largest)) = planner.centre(to) else {
@@ -172,7 +177,9 @@ impl Planner<'_> {
         let path = astar(self.grid, from.start, goal, from.class, limit, weight);
         self.order.capped |= path.capped;
         self.order.timing.expanded += path.expanded;
-        self.order.timing.search_ms += millis_since(started);
+        let ms = millis_since(started);
+        self.order.timing.search_ms += ms;
+        *self.order.class_ms.entry(from.class).or_default() += ms;
         path
     }
 
@@ -232,7 +239,9 @@ impl Planner<'_> {
         let (class, range) = (units[0].class, self.limits.snap_radius);
         let field = Arc::new(Field::integrate(grid, goal, class, &tiles, centres, range));
         self.order.timing.cells += field.cells();
-        self.order.timing.field_ms += millis_since(started);
+        let ms = millis_since(started);
+        self.order.timing.field_ms += ms;
+        *self.order.class_ms.entry(class).or_default() += ms;
 
         let mut left = Vec::new();
         for member in units {
@@ -431,6 +440,9 @@ mod tests {
         let mut classes: Vec<u8> = fields.iter().map(|f| f.class()).collect();
         classes.sort_unstable();
         assert_eq!(classes, [1, 3]);
+        assert_eq!(order.class_ms.keys().copied().collect::<Vec<_>>(), [1, 3]);
+        let class_total: f32 = order.class_ms.values().sum();
+        assert!((class_total - order.timing.search_ms - order.timing.field_ms).abs() < 0.01);
     }
 
     /// A channel from beside the blob to far south of any corridor of an order going east: the
