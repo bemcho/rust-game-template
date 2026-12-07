@@ -2,11 +2,16 @@
 
 mod heightfield;
 mod layout;
+#[cfg_attr(not(test), expect(dead_code, reason = "the plugin will use it"))]
+mod mesh;
 pub mod noise;
 mod raycast;
+#[cfg_attr(not(test), expect(dead_code, reason = "the plugin will use it"))]
+mod stream;
 
 pub use heightfield::Heightfield;
 pub use layout::Layout;
+pub use mesh::Tier;
 
 /// What the crate's tests share.
 #[cfg(test)]

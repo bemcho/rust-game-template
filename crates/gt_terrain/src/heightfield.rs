@@ -125,7 +125,6 @@ impl Heightfield {
     }
 
     /// The normal at a sample, from central differences, one-sided on the border.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the meshes will use it"))]
     pub(crate) fn vertex_normal(&self, ix: usize, iz: usize) -> [f32; 3] {
         let last = self.side - 1;
         let (x0, x1) = (ix.saturating_sub(1), (ix + 1).min(last));
