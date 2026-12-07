@@ -1,0 +1,5 @@
+[alias]
+# Development run: Bevy linked dynamically and assets reloaded on save (the
+# `dev` feature in starters/dataviz/Cargo.toml). Never for release, playtest
+# or wasm32 builds.
+dev = "run -p dataviz --features dev"

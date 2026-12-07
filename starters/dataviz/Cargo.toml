@@ -1,0 +1,24 @@
+[package]
+name = "dataviz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Bevy's `3d` profile: the app and platform defaults (window on X11 and
+# Wayland, log, states, assets, gamepads, the default font, webgl2), the
+# renderer with PBR, post-processing and gizmos, glTF and its animation,
+# scenes, picking, ktx2 and zstd textures. More than dataviz uses, kept on
+# purpose: a starter grows into a game, and a named profile survives Bevy
+# upgrades better than a hand-picked list.
+bevy = { workspace = true, features = ["3d"] }
+gt_camera = { path = "../../crates/gt_camera" }
+gt_gpu = { path = "../../crates/gt_gpu" }
+gt_playtest = { path = "../../crates/gt_playtest" }
+gt_save = { path = "../../crates/gt_save" }
+serde.workspace = true
+
+[features]
+# `cargo dev` (see .cargo/config.toml): Bevy linked dynamically and assets
+# reloaded on save. Never for release, playtest or wasm32 builds.
+dev = ["bevy/dynamic_linking", "bevy/file_watcher"]

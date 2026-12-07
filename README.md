@@ -1,0 +1,33 @@
+# rust-game-template
+
+Orthogonal Bevy 0.20 plugin crates to start the next game from, and a starter
+app that shows how they fit together. A game takes only the crates it needs;
+no `gt_*` crate depends on another.
+
+| Crate | What it gives a game |
+|---|---|
+| [`gt_playtest`](crates/gt_playtest) | The agent playtest contract: a "ready" log line, F12 to quit, a per-frame CSV trace |
+| [`gt_gpu`](crates/gt_gpu) | Refuses the wrong GPU, measures GPU frame time, steps a quality ladder to the frame budget |
+| [`gt_save`](crates/gt_save) | An autosave and numbered save slots, written atomically, in the game's own format |
+| [`gt_camera`](crates/gt_camera) | An orbit camera rig for the game's own camera |
+| [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using all four; copy it to start a game |
+
+## Quick start
+
+```bash
+cargo run -p dataviz                           # run the starter
+cargo dev                                      # the same, with fast relinking and asset reload
+cargo run -p dataviz -- --data my.csv          # your own x,y,z,value CSV
+```
+
+In the viewer: left-drag turns, middle-drag or Shift+left-drag pans, the wheel
+zooms, A and D turn, F5 saves the view and F9 loads it. The view also
+autosaves every minute and on quitting; `--continue` starts from the newest
+save.
+
+## Read next
+
+- [arch-readme.md](arch-readme.md): each crate's surface and hooks, how to
+  start a game, add a crate and upgrade Bevy.
+- [CLAUDE.md](CLAUDE.md): the workspace rules, the gate and the playtest
+  contract.

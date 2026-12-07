@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "starters/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
+
+[workspace.dependencies]
+bevy = { version = "0.20.1", default-features = false }
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
+# Names `DeviceType`, which Bevy does not re-export; keep on Bevy's wgpu version.
+wgpu-types = { version = "30", default-features = false }
+
+# --- Release build: prioritize runtime speed (shipping). ---
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# --- Playtest build: release-speed game that rebuilds fast (`--profile playtest`). ---
+# Without cross-crate LTO, and with the game split into 16 parallel units, an edit
+# rebuilds in ~36 s instead of ~3.5 min; CPU frame time stays within a few percent.
+[profile.playtest]
+inherits = "release"
+lto = false
+codegen-units = 16
+
+# --- Dev build: small amount of optimization for our code, full for dependencies. ---
+# Makes running the game via `cargo run` actually playable while keeping rebuilds fast.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
