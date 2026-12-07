@@ -7,6 +7,12 @@ use wgpu_types::DeviceType;
 use crate::args::has_flag;
 use crate::{Adapter, CheckMessages, Kind, PciGpu, Verdict, machine_gpus, verdict};
 
+mod gpu_time;
+mod quality;
+
+pub use gpu_time::GpuFrameTime;
+pub use quality::{GpuGovernorPlugin, GpuQuality, QualityCeiling, QualityStepped};
+
 const SYSFS_PCI: &str = "/sys/bus/pci/devices";
 
 /// Logs the GPU wgpu chose and refuses to run on the wrong one (see
