@@ -12,6 +12,7 @@ pub trait SaveCodec<T>: Send + Sync + 'static {
 /// Pretty-printed [RON](https://docs.rs/ron), for serde types.
 ///
 /// RON only partly supports `flatten` and untagged, internally tagged and adjacently tagged enums.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct RonCodec;
 
 impl<T: Serialize + DeserializeOwned> SaveCodec<T> for RonCodec {
