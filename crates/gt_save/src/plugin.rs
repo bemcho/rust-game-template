@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bevy::app::OnAppExitSystems;
 use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 
@@ -65,6 +66,25 @@ impl SaveSlots {
         self.0.as_ref().map(SaveStore::list).unwrap_or_default()
     }
 
+    /// Removes the slot's file.
+    pub fn delete(&self, slot: Slot) -> Result<(), String> {
+        let store = self.store()?;
+        store.delete(slot).map_err(|error| error.to_string())
+    }
+
+    /// The newest slot whose save `codec` decodes: what `--continue` loads.
+    /// For a game that continues on its own, before entering its in-game
+    /// state, with [`StartChoice::Ask`].
+    pub fn newest_loadable<T>(&self, codec: &impl SaveCodec<T>) -> Option<Slot> {
+        self.list()
+            .into_iter()
+            .find(|entry| {
+                let text = entry.text.as_deref();
+                text.is_some_and(|text| codec.decode(text).is_ok())
+            })
+            .map(|entry| entry.slot)
+    }
+
     fn store(&self) -> Result<&SaveStore, String> {
         self.0.as_ref().map_err(Clone::clone)
     }
@@ -87,8 +107,9 @@ pub enum StartChoice {
 ///
 /// Add after `DefaultPlugins`: `build` logs.
 ///
-/// Send `AppExit` before `Last` (e.g. from `Update`): the quit autosave is
-/// asked for in `Last` and misses an exit sent after that.
+/// The quit autosave is asked for in `Last`'s `OnAppExitSystems`, after a
+/// closed window's exit: it sees an `AppExit` sent in or before `Last`'s exit
+/// systems.
 pub struct SavePlugin<T, C, S> {
     pub game_id: String,
     /// How many slots the player saves into by hand, beside the autosave.
@@ -109,8 +130,27 @@ pub struct SavePlugin<T, C, S> {
 }
 
 impl<T, C, S> SavePlugin<T, C, S> {
-    /// Reads `--new` and `--continue` (which wins when both are given); six
-    /// player slots, no timed autosave.
+    /// Six player slots, no timed autosave, the menu asks how to start.
+    pub fn new(
+        game_id: impl Into<String>,
+        codec: C,
+        snapshot: fn(&mut World) -> T,
+        in_game: S,
+    ) -> Self {
+        Self {
+            game_id: game_id.into(),
+            player_slots: 6,
+            codec,
+            snapshot,
+            autosave_every: None,
+            in_game,
+            start: StartChoice::Ask,
+            dir: None,
+        }
+    }
+
+    /// [`Self::new`], with `--new` and `--continue` (which wins when both are
+    /// given) read from `args`.
     pub fn from_args(
         args: impl IntoIterator<Item = String>,
         game_id: impl Into<String>,
@@ -128,14 +168,8 @@ impl<T, C, S> SavePlugin<T, C, S> {
             StartChoice::Ask
         };
         Self {
-            game_id: game_id.into(),
-            player_slots: 6,
-            codec,
-            snapshot,
-            autosave_every: None,
-            in_game,
             start,
-            dir: None,
+            ..Self::new(game_id, codec, snapshot, in_game)
         }
     }
 
@@ -188,7 +222,9 @@ where
                         .run_if(not(resource_exists::<AutosaveHold>)),
                     save::<T, C>,
                 )
-                    .chain(),
+                    .chain()
+                    // After `bevy_window` sends a closed window's `AppExit`.
+                    .in_set(OnAppExitSystems),
             );
         if self.start == StartChoice::Continue {
             app.add_systems(OnEnter(self.in_game.clone()), continue_newest::<T, C>);
@@ -227,7 +263,8 @@ fn request_autosave(
 }
 
 /// Writes every slot asked for this frame from one snapshot. Exclusive,
-/// since the snapshot takes the whole world.
+/// since the snapshot takes the whole world. Any autosave, the timer's or
+/// the game's own, restarts the timer.
 fn save<T, C>(world: &mut World, mut requests: Local<MessageCursor<SaveTo>>)
 where
     T: Send + Sync + 'static,
@@ -241,6 +278,9 @@ where
     }
     if slots.is_empty() || world.contains_resource::<SavesOff>() {
         return;
+    }
+    if slots.contains(&Slot::Autosave) {
+        world.resource_mut::<AutosaveClock>().since = Duration::ZERO;
     }
     let snapshot = world.resource::<Format<T, C>>().snapshot;
     let data = snapshot(world);
@@ -306,16 +346,11 @@ fn continue_newest<T, C>(
     if std::mem::replace(&mut *done, true) {
         return;
     }
-    let entries = slots.list();
-    let newest = entries.iter().find(|entry| {
-        let text = entry.text.as_deref();
-        text.is_some_and(|text| format.codec.decode(text).is_ok())
-    });
-    match newest {
-        Some(entry) => {
-            loads.write(LoadFrom(entry.slot));
+    match slots.newest_loadable(&format.codec) {
+        Some(slot) => {
+            loads.write(LoadFrom(slot));
         }
-        None if !entries.is_empty() => {
+        None if !slots.list().is_empty() => {
             warn!("--continue: no save can be read; starting a new game")
         }
         None => {}
@@ -607,6 +642,61 @@ mod tests {
         );
     }
 
+    /// Where a closed window sends `AppExit`: `Last`, before the exit systems.
+    #[derive(SystemSet, Clone, PartialEq, Eq, Hash, Debug)]
+    struct WindowClosed;
+
+    #[test]
+    fn an_exit_sent_in_lasts_exit_systems_writes_the_autosave() {
+        let scratch = Scratch::new("window-close");
+        let mut app = app(scratch.plugin(), Screen::Playing);
+        app.configure_sets(Last, WindowClosed.before(bevy::app::OnAppExitSystems))
+            .add_systems(
+                Last,
+                (|mut exits: MessageWriter<AppExit>| {
+                    exits.write(AppExit::Success);
+                })
+                .in_set(WindowClosed),
+            );
+        // The app ends after this frame.
+        run(&mut app, 1);
+        assert_eq!(
+            scratch.progress(Slot::Autosave),
+            Some(Progress { hours: 7 })
+        );
+        run(&mut app, 1);
+        assert!(seen(&app).saved.contains(&Slot::Autosave));
+    }
+
+    #[test]
+    fn the_games_own_autosave_restarts_the_timer() {
+        let scratch = Scratch::new("autosave-restart");
+        let plugin = SavePlugin {
+            autosave_every: Some(Duration::from_secs(60)),
+            ..scratch.plugin()
+        };
+        let mut app = app(plugin, Screen::Playing);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(40)));
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_max_delta(Duration::from_secs(120));
+        // The first frame takes no time.
+        run(&mut app, 1);
+        app.world_mut().write_message(SaveTo(Slot::Autosave));
+        run(&mut app, 1);
+        assert_eq!(
+            scratch.progress(Slot::Autosave),
+            Some(Progress { hours: 7 })
+        );
+        // 80 s since the start, 40 s since the game's save: not due.
+        app.insert_resource(Clock(8));
+        run(&mut app, 1);
+        assert_eq!(
+            scratch.progress(Slot::Autosave),
+            Some(Progress { hours: 7 })
+        );
+    }
+
     #[test]
     fn a_held_autosave_skips_quitting_but_not_the_games_own_save() {
         let scratch = Scratch::new("held");
@@ -680,6 +770,45 @@ mod tests {
         enter(&mut app, Screen::Playing);
         assert_eq!(seen(&app).loaded, []);
         assert_eq!(seen(&app).load_failed, []);
+    }
+
+    #[test]
+    fn save_slots_deletes_a_slot_in_the_plugins_folder() {
+        let scratch = Scratch::new("delete");
+        scratch.put(Slot::Player(1), &encoded(1), 10);
+        scratch.put(Slot::Player(2), &encoded(2), 20);
+        let app = app(scratch.plugin(), Screen::Menu);
+        let slots = app.world().resource::<SaveSlots>();
+        assert_eq!(slots.delete(Slot::Player(1)), Ok(()));
+        let left: Vec<Slot> = slots.list().into_iter().map(|entry| entry.slot).collect();
+        assert_eq!(left, [Slot::Player(2)]);
+        assert!(slots.delete(Slot::Player(1)).is_err(), "already gone");
+    }
+
+    #[test]
+    fn newest_loadable_skips_saves_that_do_not_decode() {
+        let scratch = Scratch::new("newest");
+        let app = app(scratch.plugin(), Screen::Menu);
+        let slots = app.world().resource::<SaveSlots>();
+        assert_eq!(slots.newest_loadable::<Progress>(&RonCodec), None);
+
+        scratch.put(Slot::Player(1), &encoded(1), 10);
+        scratch.put(Slot::Autosave, &encoded(2), 20);
+        scratch.put(Slot::Player(2), "not a save", 30);
+        assert_eq!(
+            slots.newest_loadable::<Progress>(&RonCodec),
+            Some(Slot::Autosave)
+        );
+    }
+
+    #[test]
+    fn new_reads_no_flags() {
+        let plugin = SavePlugin::new("test-game", RonCodec, snapshot, Screen::Playing);
+        assert_eq!(plugin.start, StartChoice::Ask);
+        assert_eq!(plugin.game_id, "test-game");
+        assert_eq!(plugin.player_slots, 6);
+        assert_eq!(plugin.autosave_every, None);
+        assert_eq!(plugin.dir, None);
     }
 
     #[test]

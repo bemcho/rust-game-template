@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_that_fails_midway_keeps_the_old_save() {
+    fn a_write_that_cannot_start_keeps_the_old_save() {
         let scratch = Scratch::new("kept");
         let store = scratch.store();
         store.write(Slot::Autosave, "old").expect("written");
