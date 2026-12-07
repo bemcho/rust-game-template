@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::cells::CellMap;
 use crate::shape::{self, Bounds, Footprint, Shape};
 
-/// `push_out` goes round twice: leaving one solid can put the point into another.
+/// `push_out` goes round at most twice: leaving one solid can put the point into another.
 const PUSH_PASSES: usize = 2;
 /// The most solids one pass pushes out of, the deepest first.
 const PUSH_SOLIDS: usize = 8;
@@ -105,7 +105,12 @@ impl SolidGrid {
     /// than the disc it may still overlap.
     pub(crate) fn push_out(&self, mut point: [f32; 2], radius: f32) -> [f32; 2] {
         for _ in 0..PUSH_PASSES {
-            for (_, footprint) in self.deepest(point, radius).into_iter().flatten() {
+            let overlapping = self.deepest(point, radius);
+            // Open ground: the point stays put, so another pass would find the same nothing.
+            if overlapping[0].is_none() {
+                break;
+            }
+            for (_, footprint) in overlapping.into_iter().flatten() {
                 point = footprint.push_out(point, radius);
             }
         }
@@ -320,6 +325,32 @@ mod tests {
         let grid = grid(&[circle(2.0, [-2.5, 0.0]), circle(2.0, [2.5, 0.0])]);
         let out = grid.push_out([0.0, 0.0], 1.0);
         assert!(out[0].is_finite() && out[1].is_finite(), "{out:?}");
+    }
+
+    #[test]
+    fn push_out_matches_always_making_every_pass() {
+        let mut lcg = Lcg(3);
+        let footprints: Vec<Footprint> = (0..200)
+            .map(|_| circle(lcg.range(0.5, 4.0), lcg.point(50.0)))
+            .collect();
+        let grid = grid(&footprints);
+        let pass = |point| {
+            grid.deepest(point, 1.0)
+                .into_iter()
+                .flatten()
+                .fold(point, |point, (_, solid)| solid.push_out(point, 1.0))
+        };
+        let (mut open, mut moved_again) = (0, 0);
+        for _ in 0..2000 {
+            let start = lcg.point(60.0);
+            let once = pass(start);
+            let twice = pass(once);
+            assert_eq!(grid.push_out(start, 1.0), twice, "{start:?}");
+            open += usize::from(grid.near(start, 1.0).next().is_none());
+            moved_again += usize::from(twice != once);
+        }
+        assert!(open > 100, "too little open ground: {open}");
+        assert!(moved_again > 100, "the second pass is idle: {moved_again}");
     }
 
     #[test]

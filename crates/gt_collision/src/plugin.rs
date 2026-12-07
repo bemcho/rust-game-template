@@ -100,7 +100,7 @@ pub struct CollisionSystems;
 pub struct Solid(pub Shape);
 
 /// A moving disc that is kept apart from the others. A unit whose position is not finite, or
-/// whose radius is not above zero and at most 100 m, is left out and gets no separation.
+/// whose radius is not above zero or is above 100 m, is left out and gets no separation.
 #[derive(Component, Clone, Copy, Debug)]
 #[require(Separation)]
 pub struct Unit {

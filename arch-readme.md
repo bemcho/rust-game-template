@@ -217,9 +217,9 @@ The doc comments there are the reference; this is the map.
   counter-clockwise seen from +Y, as `Quat::from_rotation_y` does: local +x
   goes to `(cos θ, -sin θ)` on (x, z). Scale is ignored.
 - The index has no bounds; keeping units on the map is the game's. A unit with a
-  position that is not finite, or a radius not above 0 and at most 100 m, is
-  skipped with one warning. So is a solid with a pose that is not finite, or a
-  size that is negative, not finite or above 1,000 m.
+  position that is not finite, or a radius that is not above 0 or is above
+  100 m, is skipped with one warning. So is a solid with a pose that is not
+  finite, or a size that is negative, not finite or above 1,000 m.
 
 **Timing**
 
@@ -404,6 +404,14 @@ files of `gt_gpu` and `gt_settings` to change too. Two known spots in
 - The settings file holds `KeyCode` names. A renamed variant fails the test
   `every_key_name_is_pinned`; keep reading the old name, or players lose that
   binding.
+
+`gt_collision`'s overlay is behind its `gizmos` feature, which the gate does not
+turn on. Check it too:
+
+```bash
+cargo clippy -p gt_collision --all-targets --features gizmos -- -D warnings
+cargo test -p gt_collision --features gizmos
+```
 
 ### What broke
 
