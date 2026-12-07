@@ -1,0 +1,698 @@
+//! Bevy integration: queue group orders, plan on snapshots and steer the units.
+
+use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
+
+use crate::plan::{millis_since, now};
+use crate::{Agent, Field, Grid, Limits, OrderPlan, Steer, UnitPlan, plan_order};
+
+/// World-space walk grid and the bounds of background planning.
+pub struct PathPlugin {
+    pub low: [f32; 2],
+    pub size: f32,
+    pub cell: f32,
+    pub max_radius: f32,
+    /// None leaves one thread of the async compute pool free (at least one task).
+    pub max_tasks: Option<usize>,
+    pub limits: Limits,
+}
+
+impl PathPlugin {
+    pub fn new(low: [f32; 2], size: f32) -> Self {
+        Self {
+            low,
+            size,
+            cell: 1.0,
+            max_radius: 3.0,
+            max_tasks: None,
+            limits: Limits::default(),
+        }
+    }
+}
+
+impl Plugin for PathPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(NavGrid(Grid::new(
+            self.low,
+            self.size,
+            self.cell,
+            self.max_radius,
+        )))
+        .init_resource::<NavStats>()
+        .insert_resource(Orders {
+            cap: task_cap(self.max_tasks, AsyncComputeTaskPool::get().thread_num()),
+            max_radius: self.max_radius,
+            limits: self.limits,
+            next_id: 0,
+            queued: VecDeque::new(),
+            running: Vec::new(),
+        })
+        .add_message::<MoveOrder>()
+        .add_message::<Arrived>()
+        .add_message::<PathFailed>()
+        .add_systems(
+            Update,
+            (
+                poll_tasks.in_set(PollTasks),
+                read_orders,
+                start_tasks,
+                steer,
+                report_stats,
+            )
+                .chain()
+                .in_set(PathSystems),
+        );
+    }
+}
+
+pub(crate) fn task_cap(setting: Option<usize>, pool_threads: usize) -> usize {
+    setting
+        .unwrap_or_else(|| pool_threads.saturating_sub(1))
+        .max(1)
+}
+
+/// Filled by the game, before [`PathSystems`].
+#[derive(Resource, Deref, DerefMut)]
+pub struct NavGrid(pub Grid);
+
+/// Planning and steering statistics for the most recent frame.
+#[derive(Resource, Default)]
+pub struct NavStats {
+    pub queued: usize,
+    pub running: usize,
+    /// Total number of finished plans, including superseded orders.
+    pub planned: u64,
+    pub fields: usize,
+    pub field_bytes: usize,
+    pub last_plan_ms: f32,
+    pub steer_ms: f32,
+}
+
+/// A unit that takes path orders. Position is read from its GlobalTransform.
+#[derive(Component)]
+#[require(NavDirection)]
+pub struct NavAgent {
+    /// Steering floors this to 0.001 m to keep the brake distance positive.
+    pub radius: f32,
+}
+
+/// The plugin's current order. Remove this component to stop the unit.
+#[derive(Component)]
+pub struct NavOrder {
+    id: u64,
+    target: Vec2,
+    plan: Option<(Vec2, Arc<Field>)>,
+    best: f32,
+    since_best: f32,
+}
+
+impl NavOrder {
+    pub fn goal(&self) -> Option<Vec2> {
+        self.plan
+            .as_ref()
+            .map(|(_, field)| Vec2::from_array(field.goal()))
+    }
+
+    pub fn slot(&self) -> Option<Vec2> {
+        self.plan.as_ref().map(|(slot, _)| *slot)
+    }
+
+    pub fn path(&self) -> Option<&[[f32; 2]]> {
+        self.plan.as_ref().map(|(_, field)| field.path())
+    }
+
+    pub fn target(&self) -> Vec2 {
+        self.target
+    }
+}
+
+/// Wanted direction (world x, z). The motor must preserve its length, which shrinks
+/// when braking. It should tolerate accumulated rounding along a line grazing a
+/// blocked corner.
+#[derive(Component, Default)]
+pub struct NavDirection(pub Vec2);
+
+#[derive(Message)]
+pub struct MoveOrder {
+    pub units: Vec<Entity>,
+    pub to: Vec2,
+}
+
+#[derive(Message)]
+pub struct Arrived {
+    pub unit: Entity,
+}
+
+#[derive(Message)]
+pub struct PathFailed {
+    pub unit: Entity,
+}
+
+/// In Update: send orders before this set; move units after it.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PathSystems;
+
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PollTasks;
+
+#[derive(Resource)]
+struct Orders {
+    cap: usize,
+    max_radius: f32,
+    limits: Limits,
+    next_id: u64,
+    queued: VecDeque<QueuedOrder>,
+    running: Vec<RunningOrder>,
+}
+
+struct QueuedOrder {
+    id: u64,
+    target: Vec2,
+    units: Vec<Entity>,
+}
+
+struct RunningOrder {
+    id: u64,
+    units: Vec<Entity>,
+    task: Task<(OrderPlan, f32)>,
+}
+
+fn poll_tasks(
+    mut commands: Commands,
+    mut orders: ResMut<Orders>,
+    mut stats: ResMut<NavStats>,
+    mut units: Query<&mut NavOrder, With<NavAgent>>,
+    mut failed: MessageWriter<PathFailed>,
+) {
+    let mut i = 0;
+    while i < orders.running.len() {
+        let Some((plan, ms)) = check_ready(&mut orders.running[i].task) else {
+            i += 1;
+            continue;
+        };
+        let running = orders.running.swap_remove(i);
+        stats.planned += 1;
+        stats.last_plan_ms = ms;
+        if plan.capped {
+            warn!("Path order {} reached the search expansion cap", running.id);
+        }
+
+        for (unit, plan) in running.units.into_iter().zip(plan.units) {
+            let Ok(mut order) = units.get_mut(unit) else {
+                continue;
+            };
+            if order.id != running.id {
+                continue;
+            }
+            match plan {
+                UnitPlan::Route { slot, field } => {
+                    order.plan = Some((Vec2::from_array(slot), field));
+                    order.best = f32::INFINITY;
+                    order.since_best = 0.0;
+                }
+                UnitPlan::Failed => {
+                    failed.write(PathFailed { unit });
+                    commands.entity(unit).remove::<NavOrder>();
+                }
+            }
+        }
+    }
+}
+
+fn read_orders(
+    mut commands: Commands,
+    mut messages: MessageReader<MoveOrder>,
+    mut orders: ResMut<Orders>,
+    agents: Query<&NavAgent>,
+    mut warned: Local<HashSet<Entity>>,
+) {
+    for message in messages.read() {
+        let mut seen = HashSet::new();
+        let mut units = Vec::new();
+        let id = orders.next_id;
+        for &unit in &message.units {
+            let Ok(agent) = agents.get(unit) else {
+                continue;
+            };
+            if !seen.insert(unit) {
+                continue;
+            }
+            if agent.radius > orders.max_radius && warned.insert(unit) {
+                warn!(
+                    "NavAgent {unit:?} has radius {} above max_radius {}",
+                    agent.radius, orders.max_radius
+                );
+            }
+            commands.entity(unit).insert(NavOrder {
+                id,
+                target: message.to,
+                plan: None,
+                best: f32::INFINITY,
+                since_best: 0.0,
+            });
+            units.push(unit);
+        }
+        if !units.is_empty() {
+            orders.next_id += 1;
+            orders.queued.push_back(QueuedOrder {
+                id,
+                target: message.to,
+                units,
+            });
+        }
+    }
+}
+
+fn start_tasks(
+    mut commands: Commands,
+    grid: Res<NavGrid>,
+    mut orders: ResMut<Orders>,
+    agents: Query<(&NavAgent, &NavOrder, Option<&GlobalTransform>)>,
+    mut failed: MessageWriter<PathFailed>,
+) {
+    while orders.running.len() < orders.cap {
+        let Some(queued) = orders.queued.pop_front() else {
+            break;
+        };
+        let mut units = Vec::new();
+        let mut starts = Vec::new();
+        for unit in queued.units {
+            let Ok((agent, order, transform)) = agents.get(unit) else {
+                continue;
+            };
+            if order.id != queued.id {
+                continue;
+            }
+            let Some(transform) = transform else {
+                failed.write(PathFailed { unit });
+                commands.entity(unit).remove::<NavOrder>();
+                continue;
+            };
+            units.push(unit);
+            starts.push(Agent {
+                at: transform.translation().xz().to_array(),
+                radius: agent.radius.max(0.0).min(orders.max_radius),
+            });
+        }
+        // Every unit may have moved on to a newer order while this one waited.
+        if units.is_empty() {
+            continue;
+        }
+        let snapshot = grid.0.clone();
+        let limits = orders.limits;
+        let to = queued.target.to_array();
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            let started = now();
+            let plan = plan_order(&snapshot, &starts, to, &limits);
+            (plan, millis_since(started))
+        });
+        orders.running.push(RunningOrder {
+            id: queued.id,
+            units,
+            task,
+        });
+    }
+}
+
+type MovingUnit<'a> = Option<(&'a NavAgent, &'a GlobalTransform, &'a mut NavOrder)>;
+
+fn steer(
+    grid: Res<NavGrid>,
+    time: Res<Time>,
+    mut stats: ResMut<NavStats>,
+    mut units: Query<(Entity, &mut NavDirection, MovingUnit)>,
+    commands: ParallelCommands,
+) {
+    let started = now();
+    let dt = time.delta_secs();
+    units
+        .par_iter_mut()
+        .for_each(|(unit, mut direction, moving)| {
+            let Some((agent, transform, mut order)) = moving else {
+                direction.0 = Vec2::ZERO;
+                return;
+            };
+            let at = transform.translation().xz();
+            let Some((slot, field)) = &order.plan else {
+                direction.0 = (order.target - at).normalize_or_zero();
+                return;
+            };
+
+            // A positive brake distance, even for a malformed zero-radius unit.
+            let radius = agent.radius.max(0.001);
+            let to_slot = *slot - at;
+            let distance = to_slot.length();
+            let wanted = match field.direction(&grid, at.to_array(), slot.to_array(), radius) {
+                Steer::Direction(vector) => Vec2::from_array(vector),
+                Steer::Lost => to_slot.normalize_or_zero(),
+            };
+            if distance < order.best {
+                order.best = distance;
+                order.since_best = 0.0;
+            } else {
+                order.since_best += dt;
+            }
+            if distance <= 0.5 * radius || (distance <= 4.0 * radius && order.since_best >= 1.0) {
+                direction.0 = Vec2::ZERO;
+                commands.command_scope(|mut commands| {
+                    commands.entity(unit).remove::<NavOrder>();
+                    commands.write_message(Arrived { unit });
+                });
+            } else {
+                direction.0 = wanted;
+            }
+        });
+    stats.steer_ms = millis_since(started);
+}
+
+fn report_stats(orders: Res<Orders>, units: Query<&NavOrder>, mut stats: ResMut<NavStats>) {
+    stats.queued = orders.queued.len();
+    stats.running = orders.running.len();
+    let mut fields = HashSet::new();
+    let mut bytes = 0;
+    for order in &units {
+        if let Some((_, field)) = &order.plan
+            && fields.insert(Arc::as_ptr(field))
+        {
+            bytes += field.bytes();
+        }
+    }
+    stats.fields = fields.len();
+    stats.field_bytes = bytes;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BLOCKED, OPEN};
+    use bevy::time::TimeUpdateStrategy;
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    struct Walk {
+        app: App,
+        arrived: Vec<Entity>,
+        failed: Vec<Entity>,
+        slots: HashMap<Entity, Vec2>,
+    }
+
+    impl Walk {
+        fn new() -> Self {
+            Self::with_plugin(PathPlugin::new([-64.0, -64.0], 128.0))
+        }
+
+        fn with_plugin(plugin: PathPlugin) -> Self {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, TransformPlugin, plugin))
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                    100,
+                )))
+                .add_systems(Update, motor.after(PathSystems));
+            Self {
+                app,
+                arrived: Vec::new(),
+                failed: Vec::new(),
+                slots: HashMap::new(),
+            }
+        }
+
+        fn spawn(&mut self, x: f32, z: f32) -> Entity {
+            self.app
+                .world_mut()
+                .spawn((NavAgent { radius: 0.5 }, Transform::from_xyz(x, 0.0, z)))
+                .id()
+        }
+
+        fn grid(&mut self) -> Mut<'_, NavGrid> {
+            self.app.world_mut().resource_mut::<NavGrid>()
+        }
+
+        fn order(&mut self, units: &[Entity], to: Vec2) {
+            self.app.world_mut().write_message(MoveOrder {
+                units: units.to_vec(),
+                to,
+            });
+        }
+
+        fn step(&mut self) {
+            self.app.update();
+            let world = self.app.world_mut();
+            self.arrived.extend(
+                world
+                    .resource_mut::<Messages<Arrived>>()
+                    .drain()
+                    .map(|m| m.unit),
+            );
+            self.failed.extend(
+                world
+                    .resource_mut::<Messages<PathFailed>>()
+                    .drain()
+                    .map(|m| m.unit),
+            );
+            for (unit, order) in world.query::<(Entity, &NavOrder)>().iter(world) {
+                if let Some(slot) = order.slot() {
+                    self.slots.insert(unit, slot);
+                }
+            }
+            // Also give a real background pool time to complete work.
+            std::thread::yield_now();
+        }
+
+        fn until(&mut self, condition: impl Fn(&Self) -> bool) {
+            for _ in 0..2000 {
+                if condition(self) {
+                    return;
+                }
+                self.step();
+            }
+            assert!(condition(self), "condition not reached in 2000 frames");
+        }
+
+        fn stats(&self) -> &NavStats {
+            self.app.world().resource::<NavStats>()
+        }
+
+        fn position(&self, unit: Entity) -> Vec2 {
+            self.app
+                .world()
+                .get::<Transform>(unit)
+                .unwrap()
+                .translation
+                .xz()
+        }
+
+        fn direction(&self, unit: Entity) -> Vec2 {
+            self.app.world().get::<NavDirection>(unit).unwrap().0
+        }
+
+        fn assert_arrived(&mut self, units: &[Entity]) {
+            self.until(|walk| walk.arrived.len() >= units.len());
+            for _ in 0..5 {
+                self.step();
+            }
+            assert_eq!(self.arrived.len(), units.len());
+            assert!(self.failed.is_empty());
+            for &unit in units {
+                assert_eq!(self.arrived.iter().filter(|&&e| e == unit).count(), 1);
+                assert!(self.app.world().get::<NavOrder>(unit).is_none());
+                assert_eq!(self.direction(unit), Vec2::ZERO);
+                assert!(self.position(unit).distance(self.slots[&unit]) <= 2.0);
+            }
+        }
+    }
+
+    fn motor(grid: Res<NavGrid>, mut units: Query<(&NavDirection, &mut Transform)>) {
+        for (direction, mut transform) in &mut units {
+            let next = transform.translation.xz() + direction.0 * 0.4;
+            if grid.cost_at(next.to_array()) != BLOCKED {
+                transform.translation.x = next.x;
+                transform.translation.z = next.y;
+            }
+        }
+    }
+
+    #[test]
+    fn task_cap_defaults_to_pool_threads_minus_one() {
+        assert_eq!(task_cap(None, 4), 3);
+        assert_eq!(task_cap(None, 1), 1);
+        assert_eq!(task_cap(Some(2), 4), 2);
+    }
+
+    #[test]
+    fn units_reach_their_slots_and_arrive() {
+        let mut walk = Walk::new();
+        walk.grid().fill([-1.0, -64.0], [1.0, 64.0], |at| {
+            if (8.0..16.0).contains(&at[1]) {
+                OPEN
+            } else {
+                BLOCKED
+            }
+        });
+        let units = [
+            walk.spawn(-20.5, -2.5),
+            walk.spawn(-20.5, 0.5),
+            walk.spawn(-20.5, 3.5),
+        ];
+        walk.step();
+        walk.order(&units, Vec2::new(20.5, 0.5));
+        walk.assert_arrived(&units);
+        for unit in units {
+            assert!(walk.position(unit).x > 15.0);
+            // There is no crowding in this motor, so all can reach the tighter threshold.
+            assert!(walk.position(unit).distance(walk.slots[&unit]) <= 0.25);
+        }
+    }
+
+    #[test]
+    fn while_planning_units_steer_at_the_click() {
+        let mut walk = Walk::new();
+        let unit = walk.spawn(-10.5, -5.5);
+        walk.step();
+        let to = Vec2::new(20.5, 10.5);
+        let expected = (to - walk.position(unit)).normalize();
+        walk.order(&[unit], to);
+        walk.step();
+        assert!(walk.direction(unit).dot(expected) >= 0.999);
+        let order = walk.app.world().get::<NavOrder>(unit).unwrap();
+        assert_eq!(order.target(), to);
+        assert!(order.slot().is_none());
+    }
+
+    #[test]
+    fn a_newer_order_replaces_the_older() {
+        let mut walk = Walk::new();
+        let unit = walk.spawn(0.5, 0.5);
+        walk.step();
+        walk.order(&[unit], Vec2::new(40.5, 0.5));
+        walk.step();
+        let to = Vec2::new(-30.5, -10.5);
+        walk.order(&[unit], to);
+        walk.step();
+        walk.assert_arrived(&[unit]);
+        assert!(walk.position(unit).distance(to) <= 0.25);
+    }
+
+    #[test]
+    fn ten_rapid_orders_cost_about_one_plan() {
+        let mut plugin = PathPlugin::new([-64.0, -64.0], 128.0);
+        plugin.max_tasks = Some(1);
+        let mut walk = Walk::with_plugin(plugin);
+        // Simulate a plan that is still pending across the burst of clicks. Bevy without
+        // multi_threaded executes a task immediately, so hold off polling its result.
+        #[derive(Resource)]
+        struct PollEnabled(bool);
+        walk.app.insert_resource(PollEnabled(false)).configure_sets(
+            Update,
+            PollTasks.run_if(|enabled: Res<PollEnabled>| enabled.0),
+        );
+        let units = [walk.spawn(-30.5, 0.5), walk.spawn(-30.5, 3.5)];
+        walk.step();
+        for i in 0..10 {
+            walk.order(&units, Vec2::new(10.5 + i as f32, 0.5));
+            walk.step();
+        }
+        assert_eq!(walk.stats().running, 1);
+        walk.app.world_mut().resource_mut::<PollEnabled>().0 = true;
+        walk.assert_arrived(&units);
+        assert!(walk.stats().planned <= 2);
+        assert!(units.iter().all(|&unit| walk.position(unit).x > 17.0));
+    }
+
+    #[test]
+    fn orders_beyond_the_cap_wait() {
+        let mut plugin = PathPlugin::new([-64.0, -64.0], 128.0);
+        plugin.max_tasks = Some(1);
+        let mut walk = Walk::with_plugin(plugin);
+        let units = [
+            walk.spawn(-10.5, -5.5),
+            walk.spawn(-10.5, 0.5),
+            walk.spawn(-10.5, 5.5),
+        ];
+        walk.step();
+        for unit in units {
+            walk.order(&[unit], Vec2::new(15.5, walk.position(unit).y));
+        }
+        walk.step();
+        assert_eq!(walk.stats().running, 1);
+        assert_eq!(walk.stats().queued, 2);
+        walk.assert_arrived(&units);
+        assert_eq!(walk.stats().planned, 3);
+    }
+
+    #[test]
+    fn orders_with_bad_or_no_units_start_nothing() {
+        let mut walk = Walk::new();
+        let gone = walk.spawn(0.5, 0.5);
+        walk.app.world_mut().despawn(gone);
+        let not_agent = walk.app.world_mut().spawn(Transform::default()).id();
+        walk.order(&[], Vec2::ZERO);
+        walk.order(&[gone], Vec2::ZERO);
+        walk.order(&[not_agent], Vec2::ZERO);
+        walk.step();
+        assert_eq!(walk.stats().queued, 0);
+        assert_eq!(walk.stats().running, 0);
+        assert_eq!(walk.stats().planned, 0);
+    }
+
+    #[test]
+    fn no_room_sends_path_failed() {
+        let mut plugin = PathPlugin::new([-64.0, -64.0], 128.0);
+        plugin.limits.snap_radius = 3.0;
+        let mut walk = Walk::with_plugin(plugin);
+        walk.grid().fill([-64.0; 2], [64.0; 2], |_| BLOCKED);
+        walk.grid().fill([-4.0; 2], [4.0; 2], |_| OPEN);
+        let units = [walk.spawn(0.5, -0.5), walk.spawn(0.5, 1.5)];
+        walk.step();
+        walk.order(&units, Vec2::new(50.5, -0.5));
+        walk.until(|walk| walk.failed.len() >= units.len());
+        for _ in 0..5 {
+            walk.step();
+        }
+        assert_eq!(walk.failed.len(), units.len());
+        assert!(walk.arrived.is_empty());
+        for unit in units {
+            assert_eq!(walk.failed.iter().filter(|&&e| e == unit).count(), 1);
+            assert!(walk.app.world().get::<NavOrder>(unit).is_none());
+            assert_eq!(walk.direction(unit), Vec2::ZERO);
+        }
+    }
+
+    #[test]
+    fn an_unreachable_goal_ends_at_the_wall() {
+        let mut walk = Walk::new();
+        walk.grid().fill([10.0, -10.0], [30.0, 10.0], |_| BLOCKED);
+        walk.grid().fill([12.0, -8.0], [28.0, 8.0], |_| OPEN);
+        let units = [walk.spawn(-20.5, -2.5), walk.spawn(-20.5, 2.5)];
+        walk.step();
+        walk.order(&units, Vec2::new(20.5, 0.5));
+        walk.assert_arrived(&units);
+        for unit in units {
+            let at = walk.position(unit);
+            assert!(at.x < 10.0 || at.x > 30.0 || at.y < -10.0 || at.y > 10.0);
+            assert!(at.distance(Vec2::new(20.5, 0.5)) < 16.0);
+        }
+    }
+
+    #[test]
+    fn stats_report_fields_and_time() {
+        let mut walk = Walk::new();
+        let units = [walk.spawn(-30.5, 0.5), walk.spawn(-30.5, 2.5)];
+        walk.step();
+        walk.order(&units, Vec2::new(30.5, 0.5));
+        walk.until(|walk| walk.stats().planned == 1);
+        assert_eq!(walk.stats().fields, 1);
+        assert!(walk.stats().field_bytes > 0);
+        assert!(walk.stats().last_plan_ms > 0.0);
+        for unit in units {
+            let order = walk.app.world().get::<NavOrder>(unit).unwrap();
+            assert_eq!(order.goal(), Some(Vec2::new(30.5, 0.5)));
+            assert!(!order.path().unwrap().is_empty());
+        }
+        walk.assert_arrived(&units);
+        assert_eq!(walk.stats().fields, 0);
+        assert_eq!(walk.stats().field_bytes, 0);
+    }
+}

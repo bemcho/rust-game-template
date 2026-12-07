@@ -309,11 +309,11 @@ fn tiles_round(goal: [i32; 2], cells: impl Iterator<Item = [i32; 2]>) -> Vec<[i3
 }
 
 /// The clock for `PlanTiming`. `std` has none on the web, so there the timings stay 0.
-fn now() -> Option<Instant> {
+pub(crate) fn now() -> Option<Instant> {
     (!cfg!(all(target_arch = "wasm32", target_os = "unknown"))).then(Instant::now)
 }
 
-fn millis_since(started: Option<Instant>) -> f32 {
+pub(crate) fn millis_since(started: Option<Instant>) -> f32 {
     started.map_or(0.0, |s| s.elapsed().as_secs_f32() * 1000.0)
 }
 

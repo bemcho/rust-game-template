@@ -176,7 +176,7 @@ impl Grid {
 
     /// The size class of a unit: the clearance it needs, from 1 to [`Grid::max_class`].
     pub(crate) fn class_of(&self, radius: f32) -> u8 {
-        class_for(radius, self.cell).min(self.max_class)
+        class_for(radius, self.cell).min(self.max_class())
     }
 
     pub(crate) fn max_class(&self) -> u8 {
@@ -289,11 +289,13 @@ impl Grid {
     }
 
     /// How many fills have changed the grid.
+    #[allow(dead_code)] // Used by the next task, replanning on grid changes.
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
 
     /// The rectangles filled since the last call.
+    #[allow(dead_code)] // Used by the next task, replanning on grid changes.
     pub(crate) fn take_changes(&mut self) -> Vec<CellRect> {
         std::mem::take(&mut self.changes)
     }
