@@ -1130,6 +1130,7 @@ dependencies = [
  "bevy_anti_alias",
  "bevy_app",
  "bevy_asset",
+ "bevy_audio",
  "bevy_camera",
  "bevy_clipboard",
  "bevy_color",
@@ -3015,6 +3016,13 @@ dependencies = [
  "bevy",
  "ron",
  "serde",
+]
+
+[[package]]
+name = "gt_settings"
+version = "0.1.0"
+dependencies = [
+ "bevy",
 ]
 
 [[package]]

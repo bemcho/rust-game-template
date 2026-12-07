@@ -1,0 +1,16 @@
+[package]
+name = "gt_settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["screen"]
+screen = ["bevy/bevy_ui", "bevy/bevy_text"]
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_audio", "bevy_log", "bevy_window", "keyboard", "mouse"] }
+
+# Bevy is declared ahead of `plugin.rs`, which will use it.
+[lints.cargo]
+unused_dependencies = "allow"
