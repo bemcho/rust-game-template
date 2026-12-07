@@ -1,0 +1,105 @@
+# CLAUDE.md
+
+Guidance for agents working in this repository: a workspace of orthogonal Bevy
+plugin crates (`crates/gt_*`) and the starter apps that compose them
+(`starters/*`).
+
+## Load the Bevy skill first
+
+For any development, debugging or playtesting request in this checkout, load the
+`bevy-game-dev` skill as the first action. If it is missing from discovery, read
+`~/Projects/agentic/agentic-tooling/skills/bevy-game-dev/SKILL.md`.
+
+[arch-readme.md](arch-readme.md) has each crate's surface and hooks, and the
+recipes: start a game, add a stock crate, upgrade Bevy. Keep it in step with the
+code in the same change.
+
+## Rules
+
+- **One Bevy.** Bevy 0.20.1 is declared once, in `[workspace.dependencies]`,
+  with `default-features = false`. Members use
+  `bevy = { workspace = true, features = [...] }` with the fewest features that
+  compile.
+- **Orthogonal.** No `gt_*` crate depends on another. When two must cooperate,
+  the game wires them with a system of its own, or they meet through Bevy's
+  types.
+- **Bevy lives in `plugin.rs`.** In a crate, only `src/plugin.rs` (and files
+  under `src/plugin/` once it grows) may `use bevy`, which includes every
+  `Resource`, `Component`, `Message` and `States` type. Logic modules use std
+  types and `f32`s, and have the unit tests.
+- **No framework, no wrapper.** A crate never owns `main`, the state machine,
+  the window or the camera. No traits that hide Bevy: hooks are `States`,
+  messages and resources.
+- **Config is data** on the plugin struct. A crate with launch flags offers
+  `from_args`, which reads only its own flags and ignores the rest.
+- **States, not booleans.** Game flow is a `States` enum that the game hands to
+  the plugins.
+- **No game content in crates:** no names, paths or player-facing text of any
+  particular game (neutral, overridable defaults are fine).
+- **Web:** keep file I/O behind `#[cfg(not(target_arch = "wasm32"))]`; the
+  wasm side returns `io::ErrorKind::Unsupported`. The web build is not tested.
+- Readable, low-complexity code; no speculative generality.
+
+## Build, run, gate
+
+```bash
+cargo run -p dataviz                      # dev profile: our code opt-level 1, dependencies 3
+cargo dev                                 # plus the `dev` feature: dynamic linking, asset reload
+cargo run -p dataviz --profile playtest   # release without LTO, 16 codegen units
+cargo run -p dataviz --release            # shipping: thin LTO, 1 codegen unit
+
+# The gate, which every change passes before it is merged
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+```
+
+Never use the `dev` feature in release, playtest or wasm32 builds: the walker
+starts the binary without Cargo, and a dynamically linked one does not find
+Bevy.
+
+### Queue phases (`pwq.json`)
+
+From a clean, committed worktree, with
+`~/Projects/agentic/XPerimental/dark-factory/integrations/roadside/pwq`:
+
+| Phase | Runs |
+|---|---|
+| `check` | fmt, clippy `-D warnings`, test targets built but not run |
+| `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
+| `gate` | fmt, clippy, all tests |
+| `build` | `cargo build --profile playtest -p dataviz` |
+| `verify` | `build`, then a scripted walk of dataviz with the shots `start` and `turned` (needs 12 GiB free RAM) |
+
+## Agent playtest contract
+
+Any game built from the template keeps these, so the walker can drive it:
+
+- It logs `Game ready` on entering its in-game state.
+- With `--agent-playtest` it logs `Agent playtest quit shortcut: F12` and F12
+  quits while in that state.
+- `--trace-frames <FILE>` writes one CSV row per in-game frame.
+- Saves go under `$XDG_DATA_HOME` (Linux), which the walker points at a scratch
+  folder. Set it too in a hand-run playtest, so the player's saves stay as they
+  were.
+
+The dataviz walk without the queue, from the repository root:
+
+```bash
+cargo build --profile playtest -p dataviz
+~/Projects/agentic/XPerimental/dark-factory/integrations/roadside/walk/walk.sh \
+  -t dataviz -c "$PWD" -b target/playtest/dataviz -r 'Game ready' \
+  -i 'shot:start down:a sleep:1 up:a shot:turned' -- --new
+```
+
+The shots and `game.log` land in `target/playtest/walk-dataviz/`. Add `-f`
+before `--` for `frames.csv` (through the queue: `pwq verify -- -f`). Walker
+changes go into dark-factory, never into a copy here.
+
+A passing test run does not prove rendering, shaders or the feel of a control:
+walk the starter and look at the shots.
+
+## Git
+
+This repository is agent-maintained: agents commit and push `main`. Every change
+is still made in a linked worktree on a task branch, then merged into `main`
+with `git merge --no-ff` once the gate passes. Commit messages are
+`<crate-or-area>: <summary>`.

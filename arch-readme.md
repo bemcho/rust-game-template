@@ -1,0 +1,231 @@
+# Architecture
+
+The crate map and the recipes. Workspace rules, commands and the playtest
+contract are in [CLAUDE.md](CLAUDE.md).
+
+## Crate map
+
+Add the crates' plugins **after `DefaultPlugins`**: several log while they are
+added, and a log line written before logging exists is lost. `from_args` takes
+the whole command line, reads only its own flags and ignores the rest.
+
+Inside each crate, `lib.rs` lists the public surface, the logic modules are
+plain Rust, and `plugin.rs` is the Bevy side. The doc comments there are the
+reference; this is the map.
+
+### `gt_playtest`: the agent playtest contract
+
+| | |
+|---|---|
+| Plugins | `AgentPlaytestPlugin { enabled, active_in, ready_line }`, `FrameTracePlugin { path, columns, header, active_in, warning }` |
+| Hooks | `active_in` (your state value); `TraceColumns::set(name, value)` fills a column before `Last` |
+| Also | `QUIT_SHORTCUT_LINE`, `DEFAULT_READY_LINE`, `csv_header`, `csv_row` |
+| Flags | `--agent-playtest`, `--trace-frames <FILE>` |
+
+- `ready_line` is logged on entering `active_in`, with or without
+  `--agent-playtest`. F12 quits only with it.
+- A trace row is `frame_index,elapsed_s` and then your columns. The plugin fills
+  `frame_ms` if you declare it; a column you do not set is empty. Cells are not
+  quoted, so no commas or newlines.
+
+### `gt_gpu`: know the GPU, stay within the frame budget
+
+| | |
+|---|---|
+| Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`) |
+| Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`; `QualityCeiling`, `QualityStepped { from, to }` |
+| Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }` |
+| Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER` |
+| Flags | `--allow-slow-gpu`, `--target-fps N`, `--gpu-quality N` (pins the level) |
+
+- The check refuses a CPU renderer, or a non-discrete GPU while the machine has
+  an NVIDIA device it is not using (read from sysfs, Linux only).
+- `GpuFrameTime` comes with the governor plugin, not the check. Without
+  timestamp queries it stays `None` and the level stays where it started.
+- The governor moves only while in `run_in`, so leaving that state (a pause)
+  freezes it.
+- Lower `QualityCeiling` to step down at once, raise it to allow a climb: that
+  is how a game gates a rung on its own condition. Do the side effects of a
+  step on `QualityStepped`.
+- The plugin sizes only the directional shadow maps. Cascades, other settings
+  and what else a rung means are the game's.
+- Turn off `PIPELINE_STATISTICS_QUERY` unless you read those counts yourself:
+  `RenderDiagnosticsPlugin` would otherwise collect them every frame. It is a
+  `RenderPlugin` setting, so it belongs in `main`
+  ([starters/dataviz/src/main.rs](starters/dataviz/src/main.rs)).
+
+### `gt_save`: save slots
+
+| | |
+|---|---|
+| Plugin | `SavePlugin<T, C, S>`: `from_args(args, game_id, codec, snapshot, in_game)`; fields `player_slots` (6), `autosave_every` (off), `dir` (`with_dir`) |
+| Hooks | `SaveCodec<T>` (`RonCodec` is the stock one, for serde types); `snapshot: fn(&mut World) -> T` |
+| Send | `SaveTo(Slot)`, `LoadFrom(Slot)` |
+| Receive | `Saved`, `SaveFailed`, `Loaded<T>` (apply it yourself), `LoadFailed` |
+| Resources | `SaveSlots` (`list()`, for menus), `StartChoice`, `AutosaveHold`, `SavesOff` |
+| Also | `Slot::{Autosave, Player(n)}`, `SaveStore` (`read`, `write`, `delete`, `list`), `data_folder` |
+| Flags | `--new`, `--continue` (loads the newest save that decodes, on entering `in_game`) |
+
+- Files are `autosave.txt` and `save-N.txt` in `<data>/<game_id>/saves/`, where
+  `<data>` is `$XDG_DATA_HOME` or `~/.local/share`, `%APPDATA%`, or
+  `~/Library/Application Support`. Writes are atomic.
+- `SaveCodec::encode` returns `Result<String, String>`, not the `String` first
+  designed: serializing can fail (RON does), and a failure must reach the game
+  as `SaveFailed` and leave the slot's old save, not panic or overwrite it.
+- The autosave runs on a timer and on quitting, only while in `in_game`. To
+  **hold** it for a moment a save cannot capture (the player dead, a cut
+  scene), insert `AutosaveHold` and remove it afterwards; a `SaveTo` you send
+  is still written. `SavesOff` stops every write, for playtest fixtures.
+- Send `AppExit` before `Last`, or the quit autosave misses it.
+- No menus: save and load UI is the game's.
+
+### `gt_camera`: orbit rig
+
+| | |
+|---|---|
+| Plugin | `OrbitCameraPlugin { turn_keys }` |
+| Component | `OrbitCamera(Orbit)`, on a camera the game spawns |
+| Hooks | `Orbit`'s focus, angles, distance and their limits; the `OrbitCameraSystems` set |
+| Flags | none |
+
+- Left-drag rotates, middle or Shift+left drag pans, the wheel zooms. With
+  `turn_keys` (off by default, so a game can keep WASD) A and D turn too.
+- The systems are in `PostUpdate`. Hold the rig while UI, a menu or a pause
+  wants the input:
+  `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`.
+
+## The shape of a game
+
+A game is three things:
+
+1. **Stock crates** (`gt_*`), used as they are, never forked.
+2. **One customization crate** of its own: every hook the stock crates ask for,
+   plus the game's plugins and content. It exposes one plugin, named after the
+   game, that adds the stock plugins configured its way.
+3. **A thin binary**: `main` builds the `App` and adds `DefaultPlugins` and
+   that one plugin. Only settings `DefaultPlugins` itself takes (window,
+   renderer) live there too.
+
+A small game keeps 2 and 3 in one package (`lib.rs` and `main.rs`), as
+[starters/dataviz](starters/dataviz) does; a bigger one splits them.
+
+## How to start a new game
+
+1. Copy `starters/dataviz` to `starters/<name>` (for a game in its own
+   repository, see "Consuming from another repo").
+2. Rename the package in its `Cargo.toml`, and in the sources `DatavizPlugin`,
+   the `use dataviz::...` in `main.rs` and the window title.
+3. Set a new `GAME_ID`: it names the save folder, so a shared one mixes two
+   games' saves.
+4. Make `AppState` your game's flow, and hand the in-game value to the plugins.
+   `Loading` is where it waits for assets.
+5. Replace the scene, `data.rs`, `data/` and the save data with yours. Drop the
+   crates you do not need.
+6. Point `cargo dev` (`.cargo/config.toml`) and the `build` and `verify` phases
+   of `pwq.json` at the new package.
+
+An `assets/` folder in the package changes the walk: the walker's `-c` is the
+asset root, so use `-c "$PWQ_TREE/starters/<name>" -b ../../target/playtest/<name>`.
+Its output then lands under that folder, so ignore that `target/` in git and
+update the `keep` pattern.
+
+## What goes in your customization crate
+
+- Your states, and which value the plugins get.
+- The save data, its codec, the `snapshot` function and the system applying
+  `Loaded<T>`.
+- Trace columns, and the systems filling them. This is where crates meet: in
+  dataviz one system copies `gt_gpu`'s `GpuFrameTime` into `gt_playtest`'s
+  `gpu_ms` column.
+- Your quality ladder, ceiling rule, step side effects and GPU check messages.
+- The camera you spawn, and when the rig is held.
+- Your own plugins, content and menus.
+
+## How to add a stock crate
+
+1. `crates/gt_<name>/`: the workspace picks it up. Take `version`, `edition`,
+   `license` and `bevy` from the workspace, with only the features it needs.
+2. Write the logic as plain-Rust modules with unit tests, then one `plugin.rs`
+   as the only Bevy code. `lib.rs` declares the public surface.
+3. Plugin config is plain fields. With flags, add `from_args` and the small
+   `args.rs` helpers (each crate keeps its own copy).
+4. No `gt_*` dependency. What the game must supply is a field, a `States`
+   value, a message or a resource.
+5. Give `plugin.rs` a headless test: `MinimalPlugins`, plus
+   `bevy::state::app::StatesPlugin` where it uses states.
+6. Check it alone (`cargo clippy -p gt_<name> --all-targets -- -D warnings`):
+   a workspace build can hide a missing Bevy feature that another member
+   enables.
+7. Use it in a starter and add it to the crate map above and the README table.
+
+## When to promote a customization
+
+When a second game wants it. Until then it stays in the game's customization
+crate. Promote it as a new `gt_*` crate or a hook in an existing one, and shrink
+the customization to match.
+
+## How to upgrade Bevy
+
+Read the [Bevy migration guide](https://bevy.org/learn/migration-guides/) for
+the new version. The workspace is shaped for this:
+
+1. **One version, one line.** `bevy` is declared once in
+   `[workspace.dependencies]`; every crate and starter uses
+   `bevy = { workspace = true, features = [...] }`. Upgrading starts by
+   changing that line.
+2. **Bevy lives in one file per crate.** Each crate splits into plain-Rust
+   modules with no `bevy` import (the logic: verdicts, budgets, the governor's
+   state machine, slot I/O, CSV rows, orbit math on `f32`s) and one
+   `plugin.rs` that is the only place touching Bevy's API (systems, messages,
+   resources, states, input). An upgrade edits only the `plugin.rs` files;
+   the logic and its tests do not change. Math types: the logic uses plain
+   `f32` tuples or arrays, not `Vec3`, unless a crate is all about 3D math.
+3. **No wrapper over Bevy.** The crates do not hide Bevy behind traits of
+   their own: a wrapper is a second API to port every release,
+   and games still need Bevy directly. Hooks the crates expose are Bevy's own
+   currency (`States`, messages, resources, run conditions).
+4. **Each `plugin.rs` has a headless test** (`MinimalPlugins` +
+   `StatesPlugin`), so `cargo test` after the bump shows exactly which glue
+   broke.
+5. **Upgrade order.** The template upgrades first, on its own branch: bump,
+   fix the `plugin.rs` files, gate, walk the starter. Then each game
+   upgrades Bevy and the template `rev` together in one commit (a game and the
+   template rev it pins must be on the same Bevy minor, since they share
+   types). Games stay on the old rev until they choose to move.
+6. **A recipe.** Each upgrade appends below what broke and how it was fixed,
+   so the next one is faster.
+
+Besides that: move `wgpu-types` in the root `Cargo.toml` to the wgpu version the
+new Bevy uses, and expect the starters (which are Bevy code throughout) and
+`gt_gpu`'s `src/plugin/` files to change too.
+
+### What broke
+
+Nothing yet: no upgrade since the template was built on 0.20.1.
+
+## Consuming from another repo
+
+Depend on each crate you need through git, pinned to a commit of the local
+template repository:
+
+```toml
+gt_save = { git = "file:///home/bemcho/Projects/RustWorld/rust-game-template", rev = "<commit>" }
+```
+
+No push is needed, it resolves from any worktree or queue job on this machine,
+and the fixed `rev` makes the build reproducible. To take a change: commit it
+here, then move the `rev`. Do not use a `path` dependency: a relative one breaks
+in worktrees and queue jobs, and an absolute one builds whatever the template
+checkout holds at the time.
+
+To work on both at once, patch the dependency locally in a Cargo config that is
+not committed:
+
+```toml
+[patch."file:///home/bemcho/Projects/RustWorld/rust-game-template"]
+gt_save = { path = "/home/bemcho/Projects/RustWorld/rust-game-template/crates/gt_save" }
+```
+
+A game in its own repository also needs what the starter takes from this
+workspace: the Bevy dependency (same minor as the pinned `rev`) and other
+`.workspace = true` entries, the profiles, `.cargo/config.toml` and `pwq.json`.
