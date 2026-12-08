@@ -6,6 +6,7 @@ use bevy::color::{ColorToPacked, Mix};
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use gt_camera::{OrbitCamera, OrbitCameraSystems};
+use gt_cutscene::cutscene_idle;
 use gt_map::{
     CloseFullMap, FullMapOpen, MapArea, MapBackground, MapClicked, MapDot, MapPanel, MapPlugin,
     MapPointer, MapSystems, Minimap, OpenFullMap, SetMapBackground,
@@ -17,6 +18,7 @@ use gt_terrain::{Ground, Layout, TerrainHeights};
 use crate::buildings::Building;
 use crate::hud::HudNote;
 use crate::input::{Selected, send_order};
+use crate::scene::GameUi;
 use crate::sound::Cue;
 use crate::units::UnitKind;
 use crate::{Action, AppState, BeforePathPlanning};
@@ -62,7 +64,8 @@ pub(crate) fn add_minimap(app: &mut App, args: &[String]) {
                 .before(PathSystems)
                 .in_set(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing))
-                .run_if(settings_closed()),
+                .run_if(settings_closed())
+                .run_if(cutscene_idle()),
         )
         .add_systems(PostUpdate, mark_dots.before(MapSystems::Paint))
         .add_systems(PostUpdate, log_minimap_wheel.after(OrbitCameraSystems));
@@ -79,6 +82,7 @@ fn make_minimap(
     ))));
     commands
         .spawn((
+            GameUi,
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(12.0),
@@ -369,6 +373,44 @@ mod tests {
             assert_eq!(orders[0].units, [unit]);
             assert_eq!(orders[0].to, at);
         }
+    }
+
+    #[test]
+    fn a_cut_scene_holds_the_map_key_and_clicks() {
+        let scratch = crate::tests::Scratch::new("map-scene");
+        let mut app = app(&scratch);
+        app.insert_resource(crate::scene::tests::some_scene());
+        app.world_mut().spawn((UnitKind::Small, Selected));
+        let before = crate::tests::orbit(&mut app);
+        crate::tests::key(&mut app, KeyCode::KeyM, bevy::input::ButtonState::Pressed);
+        app.update();
+        assert!(!app.world().contains_resource::<FullMapOpen>());
+        for button in [MouseButton::Left, MouseButton::Right] {
+            app.world_mut().write_message(MapClicked {
+                at: Vec2::new(20.0, -30.0),
+                button,
+                panel: MapPanel::Minimap,
+                drag: false,
+            });
+            app.update();
+        }
+        assert_eq!(crate::tests::orbit(&mut app), before);
+        assert!(app.world().resource::<Messages<MoveOrder>>().is_empty());
+        assert!(app.world().resource::<Messages<HudNote>>().is_empty());
+        assert!(app.world().resource::<Messages<Cue>>().is_empty());
+    }
+
+    #[test]
+    fn a_cut_scene_hides_the_minimap() {
+        let scratch = crate::tests::Scratch::new("map-scene-hidden");
+        let mut app = app(&scratch);
+        let world = app.world_mut();
+        let frame = world
+            .query_filtered::<&ChildOf, With<Minimap>>()
+            .single(world)
+            .expect("one minimap")
+            .parent();
+        assert!(world.get::<GameUi>(frame).is_some());
     }
 
     #[test]

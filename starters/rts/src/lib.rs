@@ -5,11 +5,13 @@ mod buildings;
 mod cues;
 mod hud;
 mod input;
+mod intro;
 mod land;
 mod minimap;
 mod motion;
 mod nav;
 mod play;
+mod scene;
 mod script;
 mod select;
 mod show;
@@ -30,6 +32,7 @@ use gt_camera::{
     OrbitControls, PanKeys,
 };
 use gt_collision::CollisionPlugin;
+use gt_cutscene::{CutsceneCamera, CutsceneSystems, cutscene_idle};
 use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
 use gt_hud::{keys_on_world, pointer_on_world};
 use gt_map::{MapCamera, MapStats, map_closed};
@@ -47,6 +50,7 @@ use crate::input::add_input;
 use crate::minimap::ClickedFocus;
 use crate::nav::{GridReady, add_nav};
 use crate::play::add_play;
+use crate::scene::add_intro;
 use crate::show::{COLUMNS, add_show};
 use crate::sound::{CHANNEL, add_sound};
 use crate::units::add_units;
@@ -172,6 +176,7 @@ impl Plugin for RtsPlugin {
         minimap::add_minimap(app, args);
         add_show(app, args);
         add_sound(app, args);
+        add_intro(app, args);
         // A layer covering the window takes the mouse and keys, so the camera
         // takes none; over a HUD panel or the minimap the mouse is theirs.
         app.configure_sets(
@@ -229,6 +234,7 @@ fn add_view_systems(app: &mut App) {
         (jump.run_if(map_closed()), open_settings)
             .run_if(settings_closed())
             .run_if(keys_on_world())
+            .run_if(cutscene_idle())
             .run_if(in_state(AppState::Playing)),
     )
     .add_systems(
@@ -242,7 +248,9 @@ fn add_view_systems(app: &mut App) {
         PostUpdate,
         place_ring
             .after(OrbitCameraSystems)
+            .after(CutsceneSystems::Roll)
             .before(TransformSystems::Propagate)
+            .run_if(cutscene_idle())
             .run_if(in_state(AppState::Playing)),
     );
 }
@@ -343,6 +351,7 @@ fn spawn_scene(
             ..default()
         }),
         OrbitCamera(start_orbit()),
+        CutsceneCamera,
         controls.0,
     ));
     // `MapStats` is there only with `gt_map` installed, not under `--no-map`.
@@ -577,6 +586,22 @@ mod tests {
         assert_eq!(edge(&["rts", "--agent-playtest"]), None);
     }
 
+    /// The queue's walks must not play through the speakers, and only the
+    /// intro's own walk sits through the intro.
+    #[test]
+    fn the_queue_walks_are_silent_and_skip_the_intro() {
+        let walks: Vec<&str> = include_str!("../../../pwq.json")
+            .lines()
+            .filter(|line| line.contains("walk.sh") && line.contains("-b target/playtest/rts "))
+            .collect();
+        assert!(walks.len() >= 9, "{}", walks.len());
+        for walk in walks {
+            assert!(walk.contains(" -A "), "{walk}");
+            let intro = walk.contains(" -t rts-intro ");
+            assert_ne!(walk.contains(" --no-intro"), intro, "{walk}");
+        }
+    }
+
     fn plane(p: [f32; 2]) -> f32 {
         0.5 * p[0] - 0.25 * p[1] + 3.0
     }
@@ -682,6 +707,11 @@ mod tests {
     /// them, on a scratch settings file, with the camera at the start of a game
     /// and the marker; returns the marker's entity.
     fn view_app(scratch: &Scratch) -> (App, Entity) {
+        view_app_with(scratch, |_| {})
+    }
+
+    /// [`view_app`] with more added to it before its first update.
+    pub(super) fn view_app_with(scratch: &Scratch, add: impl FnOnce(&mut App)) -> (App, Entity) {
         let file = scratch.0.join("settings.txt");
         let args = ["rts", "--settings", file.to_str().expect("UTF-8")];
         let mut app = App::new();
@@ -697,9 +727,14 @@ mod tests {
         .insert_resource(plane_heights())
         .insert_state(AppState::Playing);
         add_view_systems(&mut app);
+        add(&mut app);
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
-        app.world_mut()
-            .spawn((orbit_at([0.0; 3]), Camera3d::default(), controls(&[])));
+        app.world_mut().spawn((
+            orbit_at([0.0; 3]),
+            Camera3d::default(),
+            CutsceneCamera,
+            controls(&[]),
+        ));
         app.world_mut()
             .spawn((Ring, Transform::default(), Visibility::Hidden));
         let marker = app

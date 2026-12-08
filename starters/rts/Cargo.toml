@@ -12,6 +12,7 @@ license.workspace = true
 bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav"] }
 gt_camera = { path = "../../crates/gt_camera" }
 gt_collision = { path = "../../crates/gt_collision", features = ["gizmos"] }
+gt_cutscene = { path = "../../crates/gt_cutscene" }
 gt_map = { path = "../../crates/gt_map" }
 gt_gpu = { path = "../../crates/gt_gpu" }
 gt_hud = { path = "../../crates/gt_hud" }

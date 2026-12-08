@@ -610,6 +610,7 @@ The doc comments there are the reference; this is the map.
 | Also | `Cutscene`, `Shot`, `Mark`, `Outcome`, `CutsceneStyle`, `Words` |
 | Flags | none |
 
+- The [RTS starter](#startersrts-the-starter-game) plays one as its intro.
 - Ported from Roadside's engine: a shot eases the eye and look between two
   marks with smoothstep. A mark is a point or an entity plus an offset, read
   from the last propagation.
@@ -675,9 +676,10 @@ The doc comments there are the reference; this is the map.
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings and the load test, built on `gt_terrain`,
-`gt_collision`, `gt_path`, `gt_camera`, `gt_map`, `gt_hud` and `gt_sound`. The map is a 4 km square of rolling
-hills, a mesa with a 60 m cliff, a 230 m ridge with a walkable pass through it at
-z = -400 (so the land west of the ridge can be crossed to), and a level pad at
+`gt_collision`, `gt_path`, `gt_camera`, `gt_map`, `gt_hud`, `gt_sound` and
+`gt_cutscene`. The map is a 4 km square of rolling hills, a mesa with a 60 m
+cliff, a 230 m ridge with a walkable pass through it at z = -400 (so the land
+west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
 with the default units beside it and the town to the side.
 
@@ -727,6 +729,9 @@ with the default units beside it and the town to the side.
 - `--no-map`: omits the map plugin, panels and marker tagging for comparison.
 - `--no-sound`: omits `gt_sound`, the clips and the ears for comparison; the game
   still asks for its cues, and nothing reads them.
+- `--no-intro`: no flyover on entering `Playing`
+  ([scene.rs](starters/rts/src/scene.rs)), for walks and load tests, whose script
+  and keys it would otherwise hold off the view.
 
 **Keys.** W, A, S, D or the window's edge pan, the middle button turns, the
 wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames
@@ -747,6 +752,14 @@ it a `Notice` saying what was just done (a `HudNote` message from the player's
 actions; the script's events send none). World input is gated on `gt_hud`'s
 conditions. The selection drag is the exception: `select` asks `WorldInput` at
 the press only, so a box begun on the world ends over a panel or the minimap too.
+
+**Intro** ([scene.rs](starters/rts/src/scene.rs),
+[intro.rs](starters/rts/src/intro.rs)): on first entering `Playing`, a title card
+and then a flight over the town and the compound back to the start view. The
+settings key skips it; the next press opens the settings. While it plays the HUD,
+the notice line and the minimap are hidden (they are marked `GameUi`), no key,
+click, map or HUD command acts (`cutscene_idle()`; a new input or notice system
+needs it too), and the fine tiles follow the scene's view.
 
 **Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
 12 px from the bottom-right edges, coloured from the ground height and slope,

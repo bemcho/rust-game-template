@@ -5,11 +5,13 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Pressed;
 use bevy::ui_widgets::{Activate, Button};
+use gt_cutscene::cutscene_idle;
 use gt_hud::{HudPlugin, HudSystems, Notice, keys_on_world};
 use gt_path::{NavOrder, PathSystems};
 use gt_settings::{Actions, OpenSettings, settings_closed};
 
 use crate::input::Selected;
+use crate::scene::GameUi;
 use crate::units::UnitKind;
 use crate::{Action, AppState, BeforePathPlanning};
 
@@ -65,13 +67,19 @@ pub(crate) fn add_hud(app: &mut App) {
                     .before(PathSystems)
                     .in_set(BeforePathPlanning)
                     .run_if(settings_closed())
+                    .run_if(cutscene_idle())
                     .run_if(keys_on_world()),
                 // Past the traced path span, which ends with `PathSystems`.
                 (show_counts, shade_buttons).after(PathSystems),
             )
                 .run_if(in_state(AppState::Playing)),
         )
-        .add_systems(PostUpdate, show_notes.before(HudSystems::Notices));
+        .add_systems(
+            PostUpdate,
+            show_notes
+                .before(HudSystems::Notices)
+                .run_if(cutscene_idle()),
+        );
 }
 
 /// The text of the top-left corner.
@@ -116,7 +124,7 @@ fn spawn_hud(mut commands: Commands) {
         ..default()
     };
     commands
-        .spawn((HudRoot, root, Pickable::IGNORE))
+        .spawn((HudRoot, GameUi, root, Pickable::IGNORE))
         .with_children(|hud| {
             hud.spawn((
                 Count::All,
@@ -169,7 +177,7 @@ fn spawn_buttons(panel: &mut ChildSpawnerCommands, font: &TextFont) {
                 BackgroundColor(BUTTON),
             ))
             .with_child((Text::new(label), font.clone(), TextColor(TEXT)))
-            .observe(run_command);
+            .observe(run_command.run_if(cutscene_idle()));
         }
     });
 }
@@ -279,10 +287,13 @@ fn show_notes(mut notes: MessageReader<HudNote>, mut lines: Query<&mut Text, Wit
 #[cfg(test)]
 mod tests {
     use bevy::input::ButtonState;
+    use gt_cutscene::CutscenePlaying;
     use gt_path::MoveOrder;
 
     use super::*;
     use crate::input::tests::{app, selected, unit};
+    use crate::scene::add_intro;
+    use crate::scene::tests::some_scene;
     use crate::tests::{Scratch, key};
 
     /// Activates the panel's button for `command`, as a click on it does.
@@ -389,5 +400,52 @@ mod tests {
             .drain()
             .count();
         assert_eq!(sent, 1);
+    }
+
+    #[test]
+    fn a_cut_scene_hides_the_hud_and_gives_it_back() {
+        let scratch = Scratch::new("hud-scene-hidden");
+        let mut app = app(&scratch);
+        add_intro(&mut app, &["--no-intro".into()]);
+        let shown = |app: &mut App| {
+            app.update();
+            let world = app.world_mut();
+            let mut roots = world.query_filtered::<&Visibility, With<HudRoot>>();
+            *roots.single(world).expect("one HUD")
+        };
+        assert_eq!(shown(&mut app), Visibility::Inherited);
+        app.insert_resource(some_scene());
+        assert_eq!(shown(&mut app), Visibility::Hidden);
+        app.world_mut().remove_resource::<CutscenePlaying>();
+        assert_eq!(shown(&mut app), Visibility::Inherited);
+    }
+
+    #[test]
+    fn a_cut_scene_holds_the_stop_key_and_the_buttons() {
+        let scratch = Scratch::new("hud-scene-held");
+        let mut app = app(&scratch);
+        let units = under_way(&mut app);
+        app.insert_resource(some_scene());
+        key(&mut app, KeyCode::KeyH, ButtonState::Pressed);
+        app.update();
+        assert_eq!(ordered(&app, units), [true; 3]);
+        for command in [Command::Stop, Command::Deselect, Command::Settings] {
+            activate(&mut app, command);
+        }
+        assert_eq!(ordered(&app, units), [true; 3]);
+        assert_eq!(selected(&mut app).len(), 2);
+        assert!(app.world().resource::<Messages<OpenSettings>>().is_empty());
+    }
+
+    #[test]
+    fn a_cut_scene_holds_the_notice_line() {
+        let scratch = Scratch::new("hud-scene-notice");
+        let mut app = app(&scratch);
+        app.update();
+        app.insert_resource(some_scene());
+        app.world_mut()
+            .write_message(HudNote("Placed a building".into()));
+        app.update();
+        assert_eq!(notice(&mut app), "");
     }
 }

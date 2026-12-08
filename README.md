@@ -39,6 +39,9 @@ those three keys are the defaults, rebindable in the settings. The view also
 autosaves every minute and on quitting; `--continue` starts from the newest
 save.
 
+The map viewer (`rts`) opens with a flyover of its sites, which Esc skips
+(`--no-intro` turns it off, `--no-sound` the sounds).
+
 In the map viewer (`rts`): W, A, S, D or the screen's edge pan, the middle button
 turns, the wheel zooms, J jumps 1.5 km, Home toggles the whole map and M the full
 map, and Esc closes the full map, else opens the settings. Left-click or left-drag

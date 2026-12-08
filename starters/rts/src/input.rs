@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use gt_camera::OrbitCamera;
 use gt_collision::{SolidIndex, UnitIndex};
+use gt_cutscene::cutscene_idle;
 use gt_hud::{WorldInput, keys_on_world, pointer_on_world};
 use gt_path::{MoveOrder, PathSystems};
 use gt_settings::{Actions, settings_closed};
@@ -50,13 +51,14 @@ pub(crate) fn add_input(app: &mut App) {
             .in_set(BeforePathPlanning)
             .run_if(in_state(AppState::Playing))
             .run_if(settings_closed())
+            .run_if(cutscene_idle())
             .run_if(keys_on_world()),
     );
 }
 
 /// The interaction systems can also run with a supplied pointer in headless tests.
 ///
-/// A layer covering the window holds all of them. Orders and buildings also
+/// A cut scene or a layer covering the window holds all of them. Orders and buildings also
 /// need the pointer on the world; `select` asks about it at the press only, so a
 /// drag begun on the world ends wherever it is let go.
 fn add_interactions(app: &mut App) {
@@ -73,6 +75,7 @@ fn add_interactions(app: &mut App) {
                 )
                     .chain()
                     .run_if(settings_closed())
+                    .run_if(cutscene_idle())
                     .run_if(keys_on_world()),
                 // Also after the HUD's buttons change the selection.
                 show_selected,
@@ -88,7 +91,9 @@ fn add_interactions(app: &mut App) {
                 .before(select)
                 .in_set(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing))
-                .run_if(not(settings_closed().and_then(keys_on_world()))),
+                .run_if(not(settings_closed()
+                    .and_then(cutscene_idle())
+                    .and_then(keys_on_world()))),
         );
 }
 
@@ -121,7 +126,8 @@ fn make_drag_box(mut commands: Commands) {
     ));
 }
 
-/// A map or settings screen interrupts a gesture; don't finish it on the other side.
+/// A map, a settings screen or a cut scene interrupts a gesture; don't finish
+/// it on the other side.
 fn cancel_drag(mut boxes: Query<(&mut DragBox, &mut Node)>) {
     for (mut drag, mut node) in &mut boxes {
         if drag.0.is_some() {
@@ -371,6 +377,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::hud::{HudRoot, add_hud};
     use crate::nav::add_nav;
+    use crate::scene::tests::some_scene;
     use crate::settings_plugin;
     use crate::tests::{Scratch, key};
     use crate::units::{add_units, unit_bundle};
@@ -652,6 +659,23 @@ pub(crate) mod tests {
         assert!(frame(&mut app).is_empty());
         assert!(!drag_box_visible(&mut app));
         assert_eq!(selected(&mut app), [a]);
+    }
+
+    #[test]
+    fn a_cut_scene_holds_pointer_actions() {
+        let scratch = Scratch::new("input-scene");
+        let mut app = app(&scratch);
+        let a = unit(&mut app, Vec2::ZERO);
+        app.world_mut().entity_mut(a).insert(Selected);
+        app.insert_resource(some_scene());
+        point(&mut app, Some(Vec2::new(20.0, 20.0)));
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        key(&mut app, KeyCode::KeyB, ButtonState::Pressed);
+        assert!(frame(&mut app).is_empty());
+        click(&mut app, Vec2::new(30.0, 30.0));
+        assert_eq!(selected(&mut app), [a]);
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Building>().iter(world).count(), 0);
     }
 
     #[test]

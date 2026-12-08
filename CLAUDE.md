@@ -82,7 +82,7 @@ From a clean, committed worktree, with
 | `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
 | `gate` | fmt, clippy, all tests, then the two `gt_collision` lines above |
 | `build` | `cargo build --profile playtest -p dataviz`, then `-p rts` |
-| `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `hud`, `ordered`, `stopped`, `building`, `around`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`), rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`), rts-sound and rts-sound-muted (`ordered`, `moved`, with `-f`). Every rts walk runs with `-A`, which records the game's audio in `game.wav` on a private null sink, so none plays on the speakers. The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection (one `Selected` line only: the click on Stop did not reach the world), the stop, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`; rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; the stack's `frames.csv` columns; for rts-sound a `game.wav` that is heard but not clipped and at most 24 voices with at least one request in `frames.csv`; and for rts-sound-muted (`volume.master = 0`) a silent `game.wav`. The phase needs 12 GiB free RAM |
+| `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `hud`, `ordered`, `stopped`, `building`, `around`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`), rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`), rts-sound and rts-sound-muted (`ordered`, `moved`, with `-f`) and rts-intro (`intro-card`, `intro-town`, `intro-skipped`, `settings-after`). Every rts walk runs with `-A`, which records the game's audio in `game.wav` on a private null sink, so none plays on the speakers; every rts walk but rts-intro passes `--no-intro`. The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection (one `Selected` line only: the click on Stop did not reach the world), the stop, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`; rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; the stack's `frames.csv` columns; for rts-sound a `game.wav` that is heard but not clipped and at most 24 voices with at least one request in `frames.csv`; for rts-sound-muted (`volume.master = 0`) a silent `game.wav`; and for rts-intro `Intro: Skipped`. The phase needs 12 GiB free RAM |
 
 ## Agent playtest contract
 
@@ -128,15 +128,18 @@ Master and Effects rows. Add `-f` before `--` for `frames.csv`
 (through the queue: `pwq verify -- -f`). Walker changes go into dark-factory,
 never into a copy here.
 
-The rts walk, the same way (clear the stored settings so the default keys and size apply):
+The rts walk, the same way (clear the stored settings so the default keys and
+size apply). A hand run passes `--no-intro`, since the intro flyover would hold
+the keys and the camera, and `--no-sound`; to hear or check the sound, drop
+`--no-sound` and give the walker `-A`, which keeps it off the speakers:
 
 ```bash
 cargo build --profile playtest -p rts
 rm -f target/playtest/walk-rts/data/rust-game-template-rts/settings.txt
 ~/Projects/agentic/XPerimental/dark-factory/integrations/roadside/walk/walk.sh \
-  -t rts -c "$PWD" -b target/playtest/rts -r 'Game ready' -A \
+  -t rts -c "$PWD" -b target/playtest/rts -r 'Game ready' \
   -i 'sleep:2 shot:start key:J:0.1 sleep:0.5 shot:jumped key:Home:0.1 sleep:2 shot:whole key:Home:0.1 sleep:2 shot:restored sleep:12 shot:ridge shot:minimap at:1138:580 click:1 sleep:2 shot:minimap_jump scroll:3 sleep:1 shot:minimap_wheel key:M:0.1 sleep:1 shot:fullmap at:640:360 scroll:3 sleep:1 shot:fullmap_zoomed at:640:360 drag:1:80:50:0.4 sleep:1 shot:fullmap_panned at:640:360 click:1 sleep:1 shot:fullmap_closed' \
-  -- --script '16 look -960 0 160'
+  -- --no-intro --no-sound --script '16 look -960 0 160'
 grep -q 'Terrain: .* samples built in' target/playtest/walk-rts/game.log
 grep -q 'Walk grid: 1024 tiles filled in' target/playtest/walk-rts/game.log
 grep -q 'Minimap wheel: camera distance unchanged' target/playtest/walk-rts/game.log
@@ -157,12 +160,21 @@ it and moves the world view. The coordinates assume 1280 x 720.
 
 Five more rts walks drive the game with the mouse and the keys or with the
 script flag, and are in `pwq.json` only: `rts-orders` (box selection, a
-right-click order, the HUD's Stop button and the order again, B and X), `rts-route` (mixed sizes ordered across the map, a
-building dropped across their route and removed), `rts-town` (60 large units
-ordered into the town's streets), `rts-compound` (an order into the walled
-compound) and `rts-stack` (200 units on one point opening into a disc, then a
-building dropped on them). Their shots and log checks are the `verify` row above.
-The two audio walks, `rts-sound` and `rts-sound-muted`, are there too.
+right-click order, the HUD's Stop button and the order again, B and X),
+`rts-route` (mixed sizes ordered across the map, a building dropped across their
+route and removed), `rts-town` (60 large units ordered into the town's streets),
+`rts-compound` (an order into the walled compound) and `rts-stack` (200 units on
+one point opening into a disc, then a building dropped on them). The two audio
+walks, `rts-sound` and `rts-sound-muted`, are there too: a scripted order,
+building and razing, judged by `game.wav` and `frames.csv`. All their shots and
+log checks are the `verify` row above.
+
+`rts-intro`, also in `pwq.json`, is the one walk with the intro. Its shots:
+`intro-card` the black title card, `intro-town` the letterbox over the town with
+its caption and neither HUD nor minimap, `intro-skipped` (after Escape) no bars
+and the rts walk's `start` view with the HUD and minimap back, and
+`settings-after` the settings screen, which the next Escape opens. The walker
+sees `Game ready` up to 2 s late, so its sleeps allow for that.
 
 The load test by hand (the frame-trace job runs the same script through the
 walker, at 1,000 and 5,000 units):
@@ -170,9 +182,9 @@ walker, at 1,000 and 5,000 units):
 ```bash
 cargo build --profile playtest -p rts
 script='0 spawn 5000 0 0; 0 look 0 0 320; 2 wander; 14 wander; 26 wander; 38 order 0 0'
-XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --units 0 --no-map --trace-frames /tmp/rts-no-map.csv --script "$script"
-XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --units 0 --trace-frames /tmp/rts-minimap.csv --script "$script"
-XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --units 0 --trace-frames /tmp/rts-fullmap.csv --script "$script; 2 map open"
+XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --no-intro --no-sound --units 0 --no-map --trace-frames /tmp/rts-no-map.csv --script "$script"
+XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --no-intro --no-sound --units 0 --trace-frames /tmp/rts-minimap.csv --script "$script"
+XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --no-intro --no-sound --units 0 --trace-frames /tmp/rts-fullmap.csv --script "$script; 2 map open"
 ```
 
 5,000 units on the pad wander in groups of 100 and are then ordered onto one
@@ -181,6 +193,8 @@ the verdict. For the map comparison, run each for the same duration and report
 the mean and max of `map_ms` and the difference of each map run's p99
 `main_ms` from the no-map run (budget: at most 1 ms with minimap, 2 ms with
 full map open); a walk's `frame_ms` is capped by its Xvfb display and judges nothing.
+For the cost of sound, run one of them again without `--no-sound` (it plays on
+the speakers) and compare `sound_ms` and `main_ms`.
 
 A passing test run does not prove rendering, shaders or the feel of a control:
 walk the starter and look at the shots.
