@@ -1,64 +1,156 @@
 //! The Bevy side: mouse and key input move the orbit, and the orbit places
 //! the camera.
 
+use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel};
 use bevy::input::mouse::{
     AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine,
 };
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
-use bevy::window::PrimaryWindow;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
-use crate::{Orbit, edge_direction};
+use crate::view::Shown;
+use crate::{Lag, Orbit, edge_direction};
 
-// Drag sensitivities, tuned by feel. `AccumulatedMouseMotion` is raw device
-// motion, so its units are not window pixels and the view does not track the
-// cursor exactly.
-/// Radians of rotation per unit of mouse motion.
+/// Radians of rotation per unit of mouse motion, tuned by feel.
+/// `AccumulatedMouseMotion` is raw device motion, so its units are not window
+/// pixels and a drag does not track the cursor exactly.
 const ROTATE_SENSITIVITY: f32 = 0.004;
-/// Pan per unit of mouse motion, as a fraction of the orbit distance.
-const PAN_SENSITIVITY: f32 = 0.001;
 /// Radians per second A and D turn the view, with `turn_keys` on.
 const KEY_TURN_RATE: f32 = 1.5;
-/// Orbit distances per second that keys and the window's edge pan.
-const KEY_PAN_RATE: f32 = 1.0;
 
-/// The rig's systems, in `PostUpdate`. A game holds the rig, for UI, menus or
-/// pause, with a run condition:
-/// `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`.
+/// The rig's systems, in the plugin's schedule (`PostUpdate` by default). A
+/// game holds the rig, for UI, menus or pause, with a run condition in the
+/// plugin's `schedule`:
+/// `app.configure_sets(schedule, OrbitCameraSystems.run_if(...))`.
 /// While held, input is ignored and the camera transform is left alone.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OrbitCameraSystems;
 
 /// The drag and wheel systems, inside the rig. Hold this set to leave key
-/// panning and camera placement active while UI owns the pointer.
+/// panning and camera placement active while UI owns the pointer. A
+/// [`DragPan::Ground`] drag is a pan: it is in [`OrbitCameraPan`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OrbitCameraMouse;
+
+/// The key, edge and [`DragPan::Ground`] pans, inside the rig, after the turns.
+/// Hold this set to stop the pans alone, say behind a map that owns the arrows.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrbitCameraPan;
 
 /// A game may put orbit constraints here, after all input and before camera
 /// placement. Runs inside [`OrbitCameraSystems`], including its hold condition.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OrbitCameraAdjust;
 
+/// The placement, inside the rig, after [`OrbitCameraAdjust`]: pending turns
+/// ease in, each [`OrbitView`] takes up its orbit, [`OrbitCameraFloor`] runs
+/// and the camera moves. Hold this set to leave the camera where it is.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrbitCameraPlace;
+
+/// Inside [`OrbitCameraPlace`]: a game writes [`OrbitView::floor`] here, under
+/// the eye this frame shows ([`OrbitView::eye`]).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrbitCameraFloor;
+
 /// Marks the camera the rig drives, and holds its orbit.
 #[derive(Component, Default)]
-#[require(OrbitControls)]
+#[require(OrbitControls, OrbitView)]
 pub struct OrbitCamera(pub Orbit);
+
+/// How one camera shows its orbit. Every [`OrbitCamera`] has one; the default
+/// puts the camera on the orbit's eye. A game changes the fields of a default
+/// one.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct OrbitView {
+    /// The shown focus and distance trail the orbit's.
+    pub lag: Option<Lag>,
+    /// Keeps the camera at least this far above `floor`.
+    pub clearance: Option<f32>,
+    /// The ground's height under the eye, as the game last gave it.
+    pub floor: f32,
+    /// How fast a pending turn eases in, per second.
+    pub turn_rate: f32,
+    /// What a lag trails from; none shows the orbit as it is.
+    shown: Option<Shown>,
+    eye: [f32; 3],
+    focus: [f32; 3],
+}
+
+impl Default for OrbitView {
+    fn default() -> Self {
+        Self {
+            lag: None,
+            clearance: None,
+            floor: 0.0,
+            turn_rate: 10.0,
+            shown: None,
+            eye: [0.0; 3],
+            focus: [0.0; 3],
+        }
+    }
+}
+
+impl OrbitView {
+    /// The next placement shows the orbit as it is, with no lag: after the game
+    /// has moved the focus somewhere else.
+    pub fn snap(&mut self) {
+        self.shown = None;
+    }
+
+    /// Where the last placement put the eye, before the floor lifted it.
+    pub fn eye(&self) -> [f32; 3] {
+        self.eye
+    }
+
+    /// What the last placement looked at.
+    pub fn focus(&self) -> [f32; 3] {
+        self.focus
+    }
+}
+
+/// How a drag with the pan button moves the focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DragPan {
+    /// Across the screen, up included. The pan button wins over rotate, and
+    /// Shift with the rotate button pans too.
+    #[default]
+    Screen,
+    /// Level over the ground. Rotate and pan drags are independent, Shift
+    /// changes nothing, and the edge does not pan while the pan button is held.
+    Ground,
+}
 
 /// What moves one camera, beside the wheel that zooms it. Every [`OrbitCamera`]
 /// has one; the default is left-drag to rotate and middle or Shift+left drag to
 /// pan.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct OrbitControls {
-    /// Dragging with this button rotates; with Shift held it pans.
+    /// Dragging with this button rotates; with Shift held it pans, in
+    /// [`DragPan::Screen`].
     pub rotate_button: MouseButton,
-    /// Dragging with this button pans too. It wins over `rotate_button`: a game
-    /// that rotates with the middle button sets this to `None` or another one.
+    /// Dragging with this button pans too. In [`DragPan::Screen`] it wins over
+    /// `rotate_button`: a game that rotates with the middle button sets this to
+    /// `None` or another one.
     pub pan_button: Option<MouseButton>,
     /// Keys that pan level over the ground, if any.
     pub pan_keys: Option<PanKeys>,
     /// Pans level over the ground while the cursor is within this many logical
     /// pixels of an edge of the focused primary window.
     pub edge_pan: Option<f32>,
+    /// How a drag pan moves.
+    pub drag_pan: DragPan,
+    /// Drag pan per unit of mouse motion, as a share of the orbit distance.
+    pub drag_pan_rate: f32,
+    /// Orbit distances per second that keys and the window's edge pan.
+    pub pan_rate: f32,
+    /// A diagonal key or edge pan is no faster than a straight one.
+    pub round_pan: bool,
+    /// Locks and hides the primary window's cursor while the rotate button is
+    /// held, and ignores the drag of the frame that pressed it. A held rig
+    /// frees the cursor. Without it, the rig never touches the cursor.
+    pub grab_cursor: bool,
 }
 
 impl Default for OrbitControls {
@@ -68,7 +160,20 @@ impl Default for OrbitControls {
             pan_button: Some(MouseButton::Middle),
             pan_keys: None,
             edge_pan: None,
+            drag_pan: DragPan::Screen,
+            drag_pan_rate: 0.001,
+            pan_rate: 1.0,
+            round_pan: false,
+            grab_cursor: false,
         }
+    }
+}
+
+impl OrbitControls {
+    /// Whether the pan button is dragging the ground.
+    fn drags_ground(&self, held: &ButtonInput<MouseButton>) -> bool {
+        self.drag_pan == DragPan::Ground
+            && self.pan_button.is_some_and(|button| held.pressed(button))
     }
 }
 
@@ -111,46 +216,77 @@ impl PanKeys {
 /// [`OrbitControls`] say, and the wheel zooms. Needs Bevy's input resources, and
 /// spawns nothing. [`OrbitCameraSystems`] turns it off while the game wants the
 /// mouse.
-#[derive(Default)]
 pub struct OrbitCameraPlugin {
     /// A and D turn the view too. Off by default, so a game can move with
     /// WASD and still orbit with the mouse.
     pub turn_keys: bool,
+    /// Where the rig runs. `PostUpdate` by default, so a focus the game moves
+    /// in `Update` shows the same frame.
+    pub schedule: InternedScheduleLabel,
+}
+
+impl Default for OrbitCameraPlugin {
+    fn default() -> Self {
+        Self {
+            turn_keys: false,
+            schedule: PostUpdate.intern(),
+        }
+    }
 }
 
 impl Plugin for OrbitCameraPlugin {
     fn build(&self, app: &mut App) {
-        // After `Update`, so a focus the game moves there shows this frame.
-        app.configure_sets(
-            PostUpdate,
-            OrbitCameraSystems.before(TransformSystems::Propagate),
-        )
-        .configure_sets(
-            PostUpdate,
-            (OrbitCameraAdjust, OrbitCameraMouse).in_set(OrbitCameraSystems),
-        )
-        .add_systems(
-            PostUpdate,
-            (
-                pan_with_keys_and_edge.before(apply_mouse_input),
-                apply_mouse_input
-                    .in_set(OrbitCameraMouse)
-                    .before(OrbitCameraAdjust),
-                place_orbit_cameras.after(OrbitCameraAdjust),
+        let schedule = self.schedule;
+        app.init_resource::<GrabWanted>()
+            .configure_sets(
+                schedule,
+                OrbitCameraSystems.before(TransformSystems::Propagate),
             )
-                .in_set(OrbitCameraSystems),
-        );
+            .configure_sets(
+                schedule,
+                (
+                    OrbitCameraMouse,
+                    OrbitCameraPan,
+                    OrbitCameraAdjust,
+                    OrbitCameraPlace,
+                )
+                    .chain()
+                    .in_set(OrbitCameraSystems),
+            )
+            .configure_sets(schedule, OrbitCameraFloor.in_set(OrbitCameraPlace))
+            .add_systems(
+                schedule,
+                (
+                    apply_mouse_input.in_set(OrbitCameraMouse),
+                    // Chained, so that `focus_bounds` clamps in one order.
+                    (drag_pan_ground, pan_with_keys_and_edge)
+                        .chain()
+                        .in_set(OrbitCameraPan),
+                    (
+                        show_orbits.before(OrbitCameraFloor),
+                        place_orbit_cameras.after(OrbitCameraFloor),
+                    )
+                        .in_set(OrbitCameraPlace),
+                    // Outside the rig, so that a held rig frees the cursor.
+                    grab_cursor.after(OrbitCameraSystems),
+                ),
+            );
         if self.turn_keys {
             app.add_systems(
-                PostUpdate,
-                // Before the pan, so that it follows this frame's view.
+                schedule,
+                // Before the drags and pans, so that they follow this frame's
+                // view.
                 turn_with_keys
                     .in_set(OrbitCameraSystems)
-                    .before(pan_with_keys_and_edge),
+                    .before(OrbitCameraMouse),
             );
         }
     }
 }
+
+/// Whether a rotate drag asked for the cursor this frame.
+#[derive(Resource, Default)]
+struct GrabWanted(bool);
 
 /// A and D turn every orbit. D swings the eye right, as dragging left does.
 fn turn_with_keys(
@@ -168,14 +304,30 @@ fn turn_with_keys(
     }
 }
 
+/// A [`DragPan::Ground`] drag: the ground follows the cursor.
+fn drag_pan_ground(
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    mut cameras: Query<(&mut OrbitCamera, &OrbitControls)>,
+) {
+    for (mut camera, controls) in &mut cameras {
+        // Only borrow mutably on input, as below.
+        if controls.drags_ground(&buttons) && motion.delta != Vec2::ZERO {
+            // Screen y points down.
+            let drag = motion.delta * controls.drag_pan_rate;
+            camera.0.pan_ground(-drag.x, drag.y);
+        }
+    }
+}
+
 /// Pans the cameras that ask for it, at one rate however many inputs agree.
 fn pan_with_keys_and_edge(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
     window: Query<&Window, With<PrimaryWindow>>,
     mut cameras: Query<(&mut OrbitCamera, &OrbitControls)>,
 ) {
-    let step = KEY_PAN_RATE * time.delta_secs();
     // The cursor over a window without the focus is not the player's.
     let window = window.single().ok().filter(|window| window.focused);
     for (mut camera, controls) in &mut cameras {
@@ -184,12 +336,19 @@ fn pan_with_keys_and_edge(
             .map_or(Vec2::ZERO, |pan| pan.direction(&keys));
         let from_edge = controls
             .edge_pan
+            .filter(|_| !controls.drags_ground(&buttons))
             .zip(window)
             .map_or(Vec2::ZERO, |(margin, window)| {
                 let cursor = window.cursor_position().map(|at| at.to_array());
                 Vec2::from_array(edge_direction(cursor, window.size().to_array(), margin))
             });
-        let pan = (from_keys + from_edge).clamp(Vec2::NEG_ONE, Vec2::ONE) * step;
+        let asked = from_keys + from_edge;
+        let direction = if controls.round_pan {
+            asked.clamp_length_max(1.0)
+        } else {
+            asked.clamp(Vec2::NEG_ONE, Vec2::ONE)
+        };
+        let pan = direction * controls.pan_rate * time.delta_secs();
         // Only borrow mutably on input, as below.
         if pan != Vec2::ZERO {
             camera.0.pan_ground(pan.x, pan.y);
@@ -203,26 +362,36 @@ fn apply_mouse_input(
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     pixels_per_line: Res<MouseScrollPixelsPerLine>,
+    mut grab: ResMut<GrabWanted>,
     mut cameras: Query<(&mut OrbitCamera, &OrbitControls), With<Transform>>,
 ) {
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let lines = scroll.to_lines(&pixels_per_line).delta.y;
-    // Screen y points down.
-    let drag = motion.delta;
 
     for (mut camera, controls) in &mut cameras {
         let rotating = buttons.pressed(controls.rotate_button);
-        let panning = controls
-            .pan_button
-            .is_some_and(|button| buttons.pressed(button))
-            || (rotating && shift);
+        let panning = controls.drag_pan == DragPan::Screen
+            && (controls
+                .pan_button
+                .is_some_and(|button| buttons.pressed(button))
+                || (rotating && shift));
+        grab.0 |= controls.grab_cursor && rotating;
+        // A hand on the view overrides an eased turn.
+        if rotating && camera.0.pending_turn != 0.0 {
+            camera.0.cancel_turn();
+        }
+        // Motion from before the grab, or caused by it, would jerk the view.
+        let grabbing = controls.grab_cursor && buttons.just_pressed(controls.rotate_button);
+        // Screen y points down.
+        let drag = if grabbing { Vec2::ZERO } else { motion.delta };
         let moved = lines != 0.0 || ((rotating || panning) && drag != Vec2::ZERO);
         // Only borrow mutably on input, so change detection stays meaningful.
         if moved {
             let orbit = &mut camera.0;
             if panning {
                 // The scene follows the cursor, so the focus moves against it.
-                orbit.pan(-drag.x * PAN_SENSITIVITY, drag.y * PAN_SENSITIVITY);
+                let pan = drag * controls.drag_pan_rate;
+                orbit.pan(-pan.x, pan.y);
             } else if rotating {
                 orbit.rotate(-drag.x * ROTATE_SENSITIVITY, drag.y * ROTATE_SENSITIVITY);
             }
@@ -231,13 +400,71 @@ fn apply_mouse_input(
     }
 }
 
-/// Places the camera at the orbit that input and the game have settled on.
-fn place_orbit_cameras(mut cameras: Query<(&OrbitCamera, &mut Transform)>) {
-    for (camera, mut transform) in &mut cameras {
+/// Locks and hides the cursor while a rotate drag asks for it, and frees it
+/// otherwise. A game where no camera grabs keeps its cursor to itself.
+fn grab_cursor(
+    mut wanted: ResMut<GrabWanted>,
+    // Whether the last write here locked the cursor.
+    mut locked: Local<bool>,
+    controls: Query<&OrbitControls>,
+    mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
+) {
+    // Taken, so that a frame in which the rig is held frees the cursor.
+    let orbiting = std::mem::take(&mut wanted.0);
+    // A cursor locked here is freed even when the camera that asked is gone.
+    if !*locked && !controls.iter().any(|controls| controls.grab_cursor) {
+        return;
+    }
+    let Ok(mut cursor) = cursors.single_mut() else {
+        return;
+    };
+    let grab_mode = if orbiting {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.grab_mode != grab_mode {
+        cursor.grab_mode = grab_mode;
+        cursor.visible = !orbiting;
+    }
+    *locked = orbiting;
+}
+
+/// Eases pending turns in, and takes up the orbits that input and the game have
+/// settled on.
+fn show_orbits(time: Res<Time>, mut cameras: Query<(&mut OrbitCamera, &mut OrbitView)>) {
+    let dt = time.delta_secs();
+    for (mut camera, mut view) in &mut cameras {
+        // Only borrow mutably on a turn, as above.
+        if camera.0.pending_turn != 0.0 {
+            camera.0.ease_turn(view.turn_rate, dt);
+        }
         let orbit = &camera.0;
+        let shown = match (view.lag, view.shown) {
+            (Some(lag), Some(mut shown)) => {
+                shown.ease(orbit.focus, orbit.distance, &lag, dt);
+                shown
+            }
+            _ => Shown {
+                focus: orbit.focus,
+                distance: orbit.distance,
+            },
+        };
+        view.shown = Some(shown);
+        view.focus = shown.focus;
+        view.eye = orbit.eye_from(shown.focus, shown.distance);
+    }
+}
+
+/// Places each camera at its view's eye, kept clear of the floor.
+fn place_orbit_cameras(mut cameras: Query<(&OrbitView, &mut Transform), With<OrbitCamera>>) {
+    for (view, mut transform) in &mut cameras {
+        let mut eye = Vec3::from_array(view.eye);
+        if let Some(clearance) = view.clearance {
+            eye.y = eye.y.max(view.floor + clearance);
+        }
         transform.set_if_neq(
-            Transform::from_translation(Vec3::from_array(orbit.eye()))
-                .looking_at(Vec3::from_array(orbit.focus), Vec3::Y),
+            Transform::from_translation(eye).looking_at(Vec3::from_array(view.focus), Vec3::Y),
         );
     }
 }
@@ -252,6 +479,7 @@ mod tests {
     use bevy::window::{PrimaryWindow, WindowResolution};
 
     use super::*;
+    use crate::response;
 
     fn app() -> (App, Entity) {
         app_with(OrbitCameraPlugin::default())
@@ -386,7 +614,10 @@ mod tests {
     #[test]
     fn a_and_d_turn_at_a_steady_rate() {
         for (key, sign) in [(KeyCode::KeyA, -1.0), (KeyCode::KeyD, 1.0)] {
-            let (mut app, camera) = app_with(OrbitCameraPlugin { turn_keys: true });
+            let (mut app, camera) = app_with(OrbitCameraPlugin {
+                turn_keys: true,
+                ..default()
+            });
             app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                 100,
             )));
@@ -480,7 +711,10 @@ mod tests {
 
     #[test]
     fn a_gated_off_set_holds_the_input() {
-        let (mut app, camera) = app_with(OrbitCameraPlugin { turn_keys: true });
+        let (mut app, camera) = app_with(OrbitCameraPlugin {
+            turn_keys: true,
+            ..default()
+        });
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             100,
         )));
@@ -602,6 +836,11 @@ mod tests {
             pan_button: Some(MouseButton::Middle),
             pan_keys: None,
             edge_pan: None,
+            drag_pan: DragPan::Screen,
+            drag_pan_rate: 0.001,
+            pan_rate: 1.0,
+            round_pan: false,
+            grab_cursor: false,
         };
         assert_eq!(OrbitControls::default(), today);
         let (app, camera) = app();
@@ -712,7 +951,10 @@ mod tests {
 
     #[test]
     fn a_pan_follows_the_turn_of_the_same_frame() {
-        let (mut app, camera) = app_with(OrbitCameraPlugin { turn_keys: true });
+        let (mut app, camera) = app_with(OrbitCameraPlugin {
+            turn_keys: true,
+            ..default()
+        });
         app.world_mut().entity_mut(camera).insert(OrbitControls {
             // D turns, so it must not pan too.
             pan_keys: Some(PanKeys {
@@ -730,5 +972,471 @@ mod tests {
         let yaw = orbit(&app, camera).yaw;
         assert!((yaw - (Orbit::default().yaw + KEY_TURN_RATE * 0.1)).abs() < 1e-4);
         assert_moved(&app, camera, [-yaw.sin(), 0.0, -yaw.cos()], 3.0);
+    }
+
+    /// Roadside's mouse: right drag rotates, middle drag pans the ground.
+    fn ground() -> OrbitControls {
+        OrbitControls {
+            rotate_button: MouseButton::Right,
+            drag_pan: DragPan::Ground,
+            drag_pan_rate: 0.0016,
+            ..default()
+        }
+    }
+
+    fn grabbing() -> OrbitControls {
+        OrbitControls {
+            grab_cursor: true,
+            ..ground()
+        }
+    }
+
+    fn release_button(app: &mut App, button: MouseButton) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(button);
+    }
+
+    /// Ends the press frame: nothing here runs the input systems that do it.
+    fn clear_just_pressed(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+    }
+
+    /// Whether the window's cursor is locked, and whether it shows.
+    fn cursor(app: &App, window: Entity) -> (CursorGrabMode, bool) {
+        let options = app.world().get::<CursorOptions>(window).unwrap();
+        (options.grab_mode, options.visible)
+    }
+
+    const LOCKED: (CursorGrabMode, bool) = (CursorGrabMode::Locked, false);
+    const FREE: (CursorGrabMode, bool) = (CursorGrabMode::None, true);
+
+    #[test]
+    fn ground_drag_pans_level_and_the_ground_follows_the_cursor() {
+        let (mut app, camera) = app_controls(ground());
+        press_button(&mut app, MouseButton::Middle);
+        frame(&mut app, Vec2::new(0.0, 10.0), MouseScrollUnit::Line, 0.0);
+        assert_moved(&app, camera, forward(), 0.48);
+        assert_eq!(orbit(&app, camera).yaw, Orbit::default().yaw);
+
+        let (mut app, camera) = app_controls(ground());
+        press_button(&mut app, MouseButton::Middle);
+        frame(&mut app, Vec2::new(10.0, 0.0), MouseScrollUnit::Line, 0.0);
+        assert_moved(&app, camera, right(), -0.48);
+    }
+
+    #[test]
+    fn in_ground_mode_rotate_and_pan_drags_are_independent() {
+        let (mut app, camera) = app_controls(ground());
+        press_button(&mut app, MouseButton::Right);
+        press_button(&mut app, MouseButton::Middle);
+        frame(&mut app, Vec2::new(10.0, 10.0), MouseScrollUnit::Line, 0.0);
+        let moved = orbit(&app, camera);
+        assert_ne!(moved.yaw, Orbit::default().yaw);
+        assert_ne!(moved.focus, Orbit::default().focus);
+    }
+
+    #[test]
+    fn shift_does_not_turn_a_ground_rotate_into_a_pan() {
+        let (mut app, camera) = app_controls(ground());
+        press_button(&mut app, MouseButton::Right);
+        press_key(&mut app, KeyCode::ShiftLeft);
+        frame(&mut app, Vec2::new(10.0, 10.0), MouseScrollUnit::Line, 0.0);
+        let turned = orbit(&app, camera);
+        assert_ne!(turned.yaw, Orbit::default().yaw);
+        assert_eq!(turned.focus, Orbit::default().focus);
+    }
+
+    #[test]
+    fn a_held_pan_button_stops_the_edge_pan_but_not_the_keys() {
+        let (mut app, camera) = app_controls(OrbitControls {
+            pan_keys: Some(PanKeys::default()),
+            edge_pan: Some(10.0),
+            ..ground()
+        });
+        window(&mut app, Some(DVec2::new(2.0, 300.0)));
+        press_button(&mut app, MouseButton::Middle);
+        press_key(&mut app, KeyCode::KeyW);
+        tenth_of_a_second(&mut app);
+        assert_moved(&app, camera, forward(), 3.0);
+    }
+
+    #[test]
+    fn pan_rate_scales_keys_and_edge() {
+        let controls = OrbitControls {
+            pan_rate: 1.1,
+            pan_keys: Some(PanKeys::default()),
+            ..edge_controls()
+        };
+        let (mut app, camera) = app_controls(controls);
+        press_key(&mut app, KeyCode::KeyD);
+        tenth_of_a_second(&mut app);
+        assert_moved(&app, camera, right(), 3.3);
+
+        let (mut app, camera) = app_controls(controls);
+        window(&mut app, Some(DVec2::new(2.0, 300.0)));
+        tenth_of_a_second(&mut app);
+        assert_moved(&app, camera, right(), -3.3);
+    }
+
+    #[test]
+    fn round_pan_keeps_a_diagonal_to_one_rate() {
+        let (mut app, camera) = app_controls(OrbitControls {
+            pan_keys: Some(PanKeys::default()),
+            round_pan: true,
+            ..default()
+        });
+        press_key(&mut app, KeyCode::KeyW);
+        press_key(&mut app, KeyCode::KeyD);
+        tenth_of_a_second(&mut app);
+        let moved = Vec3::from_array(orbit(&app, camera).focus);
+        assert!((moved.length() - 3.0).abs() < 1e-4, "{moved}");
+    }
+
+    #[test]
+    fn round_pan_caps_the_sum_of_keys_and_edge() {
+        let (mut app, camera) = app_controls(OrbitControls {
+            pan_keys: Some(PanKeys::default()),
+            round_pan: true,
+            ..edge_controls()
+        });
+        window(&mut app, Some(DVec2::new(798.0, 300.0)));
+        press_key(&mut app, KeyCode::KeyW);
+        press_key(&mut app, KeyCode::KeyD);
+        tenth_of_a_second(&mut app);
+        let moved = Vec3::from_array(orbit(&app, camera).focus);
+        // Keys and edge sum to (2, 1), which the cap scales to length 1.
+        let sum = Vec3::from_array(right()) * 2.0 + Vec3::from_array(forward());
+        let expected = sum / 5.0_f32.sqrt() * 3.0;
+        assert!(moved.abs_diff_eq(expected, 1e-3), "{moved} != {expected}");
+    }
+
+    #[test]
+    fn holding_orbit_camera_pan_holds_key_edge_and_ground_drag_pans_only() {
+        let (mut app, camera) = app_controls(OrbitControls {
+            pan_keys: Some(PanKeys::default()),
+            edge_pan: Some(10.0),
+            ..ground()
+        });
+        app.configure_sets(PostUpdate, OrbitCameraPan.run_if(|| false));
+        window(&mut app, Some(DVec2::new(2.0, 300.0)));
+        press_key(&mut app, KeyCode::KeyW);
+        // The edge first, as a held pan button would silence it by itself.
+        tenth_of_a_second(&mut app);
+        press_button(&mut app, MouseButton::Middle);
+        press_button(&mut app, MouseButton::Right);
+        frame(&mut app, Vec2::new(10.0, 10.0), MouseScrollUnit::Line, 0.0);
+        let held = orbit(&app, camera);
+        assert_ne!(held.yaw, Orbit::default().yaw);
+        assert_eq!(held.focus, Orbit::default().focus);
+    }
+
+    #[test]
+    fn a_key_pan_follows_this_frames_mouse_turn() {
+        let (mut app, camera) = app_controls(OrbitControls {
+            pan_keys: Some(PanKeys::default()),
+            ..default()
+        });
+        press_button(&mut app, MouseButton::Left);
+        press_key(&mut app, KeyCode::KeyW);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        // The first update has no time to pan in.
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        frame(&mut app, Vec2::new(100.0, 0.0), MouseScrollUnit::Line, 0.0);
+
+        let yaw = orbit(&app, camera).yaw;
+        assert!((yaw - (Orbit::default().yaw - 0.4)).abs() < 1e-4);
+        assert_moved(&app, camera, [-yaw.sin(), 0.0, -yaw.cos()], 3.0);
+    }
+
+    #[test]
+    fn the_press_frame_is_skipped_with_grab_cursor() {
+        let motion = Vec2::new(10.0, 0.0);
+        let (mut app, camera) = app_controls(grabbing());
+        press_button(&mut app, MouseButton::Right);
+        frame(&mut app, motion, MouseScrollUnit::Line, 0.0);
+        assert_eq!(orbit(&app, camera), Orbit::default());
+        clear_just_pressed(&mut app);
+        frame(&mut app, motion, MouseScrollUnit::Line, 0.0);
+        assert_ne!(orbit(&app, camera).yaw, Orbit::default().yaw);
+
+        // Without the grab the press frame rotates.
+        let (mut app, camera) = app_controls(ground());
+        press_button(&mut app, MouseButton::Right);
+        frame(&mut app, motion, MouseScrollUnit::Line, 0.0);
+        assert_ne!(orbit(&app, camera).yaw, Orbit::default().yaw);
+    }
+
+    #[test]
+    fn grab_cursor_locks_and_hides_while_rotating_and_frees_after() {
+        let (mut app, _) = app_controls(grabbing());
+        let window = window(&mut app, None);
+        press_button(&mut app, MouseButton::Right);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), LOCKED);
+
+        release_button(&mut app, MouseButton::Right);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), FREE);
+    }
+
+    #[test]
+    fn a_held_rig_frees_the_cursor() {
+        #[derive(Resource)]
+        struct Live(bool);
+
+        let (mut app, _) = app_controls(grabbing());
+        app.insert_resource(Live(true)).configure_sets(
+            PostUpdate,
+            OrbitCameraSystems.run_if(|live: Res<Live>| live.0),
+        );
+        let window = window(&mut app, None);
+        press_button(&mut app, MouseButton::Right);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), LOCKED);
+
+        app.world_mut().resource_mut::<Live>().0 = false;
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), FREE);
+    }
+
+    #[test]
+    fn despawning_the_grabbing_camera_frees_the_cursor() {
+        let (mut app, camera) = app_controls(grabbing());
+        let window = window(&mut app, None);
+        press_button(&mut app, MouseButton::Right);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), LOCKED);
+
+        app.world_mut().despawn(camera);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), FREE);
+
+        // Freed once: from here the cursor is the game's again.
+        let mut options = app.world_mut().get_mut::<CursorOptions>(window).unwrap();
+        (options.grab_mode, options.visible) = LOCKED;
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), LOCKED);
+    }
+
+    #[test]
+    fn a_game_without_grab_cursor_never_touches_the_cursor() {
+        let (mut app, _) = app();
+        let window = window(&mut app, None);
+        let mut options = app.world_mut().get_mut::<CursorOptions>(window).unwrap();
+        (options.grab_mode, options.visible) = LOCKED;
+        press_button(&mut app, MouseButton::Left);
+        frame(&mut app, Vec2::new(10.0, 10.0), MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), LOCKED);
+    }
+
+    #[test]
+    fn no_window_means_no_cursor_work() {
+        let (mut app, camera) = app_controls(grabbing());
+        press_button(&mut app, MouseButton::Right);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+
+        let window = window(&mut app, None);
+        app.world_mut().entity_mut(window).remove::<CursorOptions>();
+        clear_just_pressed(&mut app);
+        frame(&mut app, Vec2::new(10.0, 0.0), MouseScrollUnit::Line, 0.0);
+        assert!(app.world().get::<CursorOptions>(window).is_none());
+        assert_ne!(orbit(&app, camera).yaw, Orbit::default().yaw);
+    }
+
+    #[test]
+    fn the_rig_runs_in_the_schedule_it_is_given() {
+        #[derive(Resource, Default)]
+        struct Seen(Option<Vec3>);
+
+        let (mut app, camera) = app_with(OrbitCameraPlugin {
+            schedule: Update.intern(),
+            ..default()
+        });
+        app.init_resource::<Seen>().add_systems(
+            Update,
+            (|mut seen: ResMut<Seen>, cameras: Query<&Transform, With<OrbitCamera>>| {
+                seen.0 = cameras.single().ok().map(|transform| transform.translation);
+            })
+            .after(OrbitCameraSystems),
+        );
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 1.0);
+
+        let eye = Vec3::from_array(orbit(&app, camera).eye());
+        let seen = app.world().resource::<Seen>().0.expect("the probe ran");
+        assert!(seen.abs_diff_eq(eye, 1e-4), "{seen} != {eye}");
+    }
+
+    /// The default app, with this view on its camera.
+    fn app_view(view: OrbitView) -> (App, Entity) {
+        let (mut app, camera) = app();
+        app.world_mut().entity_mut(camera).insert(view);
+        (app, camera)
+    }
+
+    fn view(app: &App, camera: Entity) -> &OrbitView {
+        app.world().get::<OrbitView>(camera).unwrap()
+    }
+
+    fn placed(app: &App, camera: Entity) -> Transform {
+        *app.world().get::<Transform>(camera).unwrap()
+    }
+
+    /// The transform of a camera on this orbit with no lag and no floor.
+    fn on_orbit(orbit: Orbit) -> Transform {
+        Transform::from_translation(Vec3::from_array(orbit.eye()))
+            .looking_at(Vec3::from_array(orbit.focus), Vec3::Y)
+    }
+
+    fn change_orbit(app: &mut App, camera: Entity, change: impl FnOnce(&mut Orbit)) {
+        change(&mut app.world_mut().get_mut::<OrbitCamera>(camera).unwrap().0);
+    }
+
+    fn still_frame(app: &mut App) {
+        frame(app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+    }
+
+    #[test]
+    fn the_default_view_is_todays() {
+        let today = OrbitView {
+            lag: None,
+            clearance: None,
+            floor: 0.0,
+            turn_rate: 10.0,
+            shown: None,
+            eye: [0.0; 3],
+            focus: [0.0; 3],
+        };
+        assert_eq!(OrbitView::default(), today);
+        let (app, camera) = app();
+        assert_eq!(view(&app, camera), &today);
+        assert_eq!(Orbit::default().pending_turn, 0.0);
+    }
+
+    #[test]
+    fn without_lag_the_camera_is_placed_as_today() {
+        let (mut app, camera) = app();
+        for focus in [[0.0; 3], [4.0, 1.0, -2.0]] {
+            change_orbit(&mut app, camera, |orbit| orbit.focus = focus);
+            still_frame(&mut app);
+
+            let orbit = orbit(&app, camera);
+            assert_eq!(placed(&app, camera), on_orbit(orbit));
+            assert_eq!(view(&app, camera).eye(), orbit.eye());
+            assert_eq!(view(&app, camera).focus(), orbit.focus);
+        }
+    }
+
+    #[test]
+    fn a_lagging_view_places_the_camera_behind_a_moved_focus() {
+        let (mut app, camera) = app_view(OrbitView {
+            lag: Some(Lag {
+                focus_rate: [22.0; 3],
+                max_lag: 1.4,
+                distance_rate: 14.0,
+            }),
+            ..default()
+        });
+        tenth_of_a_second(&mut app);
+        let old = placed(&app, camera).translation;
+
+        change_orbit(&mut app, camera, |orbit| orbit.focus = [10.0, 0.0, 0.0]);
+        still_frame(&mut app);
+        let behind = placed(&app, camera).translation;
+        let new = Vec3::from_array(orbit(&app, camera).eye());
+        assert!(old.x < behind.x && behind.x < new.x, "{old} {behind} {new}");
+
+        app.world_mut().get_mut::<OrbitView>(camera).unwrap().snap();
+        still_frame(&mut app);
+        assert_eq!(placed(&app, camera), on_orbit(orbit(&app, camera)));
+    }
+
+    #[test]
+    fn the_floor_lifts_the_eye_by_the_clearance() {
+        let (mut app, camera) = app_view(OrbitView {
+            clearance: Some(0.5),
+            ..default()
+        });
+        app.add_systems(
+            PostUpdate,
+            (|mut views: Query<&mut OrbitView>| {
+                for mut view in &mut views {
+                    view.floor = view.eye()[1] + 50.0;
+                }
+            })
+            .in_set(OrbitCameraFloor),
+        );
+        still_frame(&mut app);
+
+        let eye = orbit(&app, camera).eye();
+        assert_eq!(view(&app, camera).eye(), eye);
+        let transform = placed(&app, camera);
+        assert_eq!(transform.translation.y, eye[1] + 50.0 + 0.5);
+        let towards_focus = -transform.translation.normalize(); // focus: origin
+        assert!(transform.forward().abs_diff_eq(towards_focus, 1e-4));
+    }
+
+    #[test]
+    fn no_clearance_ignores_the_floor() {
+        let (mut app, camera) = app_view(OrbitView {
+            floor: 1e6,
+            ..default()
+        });
+        still_frame(&mut app);
+        assert_eq!(placed(&app, camera), on_orbit(orbit(&app, camera)));
+    }
+
+    #[test]
+    fn a_pending_turn_eases_in_while_placing() {
+        let (mut app, camera) = app();
+        tenth_of_a_second(&mut app);
+        change_orbit(&mut app, camera, |orbit| orbit.add_turn(0.2));
+        still_frame(&mut app);
+
+        let turned = orbit(&app, camera);
+        let expected = Orbit::default().yaw + 0.2 * response(10.0, 0.1);
+        assert!((turned.yaw - expected).abs() < 1e-5, "{turned:?}");
+        assert_eq!(placed(&app, camera), on_orbit(turned));
+    }
+
+    #[test]
+    fn a_held_rotate_button_cancels_a_pending_turn() {
+        let (mut app, camera) = app();
+        tenth_of_a_second(&mut app);
+        change_orbit(&mut app, camera, |orbit| orbit.add_turn(0.2));
+        press_button(&mut app, MouseButton::Left);
+        still_frame(&mut app);
+
+        let held = orbit(&app, camera);
+        assert_eq!(held.pending_turn, 0.0);
+        assert_eq!(held.yaw, Orbit::default().yaw);
+    }
+
+    #[test]
+    fn holding_orbit_camera_place_leaves_the_transform_and_the_turn() {
+        #[derive(Resource)]
+        struct Live(bool);
+
+        let (mut app, camera) = app();
+        app.insert_resource(Live(true)).configure_sets(
+            PostUpdate,
+            OrbitCameraPlace.run_if(|live: Res<Live>| live.0),
+        );
+        tenth_of_a_second(&mut app);
+        let before = placed(&app, camera);
+
+        app.world_mut().resource_mut::<Live>().0 = false;
+        change_orbit(&mut app, camera, |orbit| {
+            orbit.focus = [10.0, 0.0, 0.0];
+            orbit.add_turn(0.2);
+        });
+        still_frame(&mut app);
+        assert_eq!(placed(&app, camera), before);
+        assert_eq!(orbit(&app, camera).yaw, Orbit::default().yaw);
+        assert_eq!(orbit(&app, camera).pending_turn, 0.2);
     }
 }

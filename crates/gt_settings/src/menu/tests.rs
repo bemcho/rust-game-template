@@ -205,6 +205,22 @@ fn tab_keys_cycle_tabs_and_reset_the_row() {
 }
 
 #[test]
+fn without_actions_there_is_no_controls_tab() {
+    let no_actions = BindingTable::new(vec![], vec!['!']).unwrap();
+    let mut menu = open_with(&values(), &no_actions);
+    assert_eq!(menu.tabs(), [Tab::Display, Tab::Audio, Tab::Graphics]);
+
+    menu.input(MenuInput::Tab(Tab::Graphics));
+    menu.input(MenuInput::NextTab);
+    assert_eq!(menu.tab(), Tab::Display);
+    menu.input(MenuInput::PrevTab);
+    assert_eq!(menu.tab(), Tab::Graphics);
+
+    menu.input(MenuInput::Tab(Tab::Controls));
+    assert_eq!(menu.tab(), Tab::Graphics);
+}
+
+#[test]
 fn a_tab_that_starts_with_a_header_selects_the_row_below_it() {
     let defs = vec![ActionDef {
         action: DRIVE,

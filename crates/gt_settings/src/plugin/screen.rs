@@ -610,7 +610,7 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         .entity(screen.body)
         .despawn_children()
         .with_children(|body| {
-            spawn_tabs(body, menu.tab(), &style);
+            spawn_tabs(body, &menu.tabs(), menu.tab(), &style);
             let selected = menu.selected();
             for (index, row) in menu.rows().into_iter().enumerate() {
                 spawn_row(body, index, row, index == selected, &style);
@@ -698,14 +698,14 @@ fn spawn_panel(
     (root, body, note)
 }
 
-fn spawn_tabs(body: &mut ChildSpawnerCommands, shown: Tab, style: &ScreenStyle) {
+fn spawn_tabs(body: &mut ChildSpawnerCommands, tabs: &[Tab], shown: Tab, style: &ScreenStyle) {
     let line = Node {
         column_gap: px(style.font_size),
         margin: UiRect::bottom(px(style.row_gap)),
         ..default()
     };
     body.spawn(line).with_children(|line| {
-        for tab in Tab::ALL {
+        for &tab in tabs {
             let (color, underline) = if tab == shown {
                 (style.selected, style.selected)
             } else {
@@ -1437,6 +1437,27 @@ mod tests {
         app.update();
         assert!(!shows(&mut app, "Press a key (Esc cancels)"));
         assert!(!shows(&mut app, "Space"));
+    }
+
+    #[test]
+    fn a_screen_without_actions_draws_three_tabs() {
+        let scratch = Scratch::new("a_screen_without_actions_draws_three_tabs");
+        let plugin = SettingsPlugin::<TestAction>::new("test-game")
+            .file(scratch.file())
+            .screen(ScreenStyle::default());
+        let mut app = screen_app_with(plugin);
+        open(&mut app);
+        let world = app.world_mut();
+        let mut buttons = world.query::<&Target>();
+        let mut tabs: Vec<Tab> = buttons
+            .iter(world)
+            .filter_map(|target| match target {
+                Target::Tab(tab) => Some(*tab),
+                _ => None,
+            })
+            .collect();
+        tabs.sort_by_key(|&tab| tab as usize);
+        assert_eq!(tabs, [Tab::Display, Tab::Audio, Tab::Graphics]);
     }
 
     /// The rows with a band behind them, each in the band's colour.
