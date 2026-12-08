@@ -1107,8 +1107,9 @@ mod tests {
         press_key(&mut app, KeyCode::KeyD);
         tenth_of_a_second(&mut app);
         let moved = Vec3::from_array(orbit(&app, camera).focus);
-        let expected =
-            (Vec3::from_array(right()) * 0.894 + Vec3::from_array(forward()) * 0.447) * 3.0;
+        // Keys and edge sum to (2, 1), which the cap scales to length 1.
+        let sum = Vec3::from_array(right()) * 2.0 + Vec3::from_array(forward());
+        let expected = sum / 5.0_f32.sqrt() * 3.0;
         assert!(moved.abs_diff_eq(expected, 1e-3), "{moved} != {expected}");
     }
 
