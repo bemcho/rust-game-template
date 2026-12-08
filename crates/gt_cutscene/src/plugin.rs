@@ -51,9 +51,9 @@ impl Plugin for CutscenePlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    // In the messages' order: a scene plays, then a skip or a
-                    // stop ends it.
-                    (play, skip, stop).chain().in_set(CutsceneSystems::Control),
+                    // In the order the contract gives them: a stop ends what
+                    // plays, a play starts the new scene, and a skip ends it.
+                    (stop, play, skip).chain().in_set(CutsceneSystems::Control),
                     roll.in_set(CutsceneSystems::Roll),
                 ),
             );
@@ -236,14 +236,25 @@ pub struct Cutscene {
 }
 
 /// Play this scene, replacing the one playing.
+///
+/// One frame's control messages apply as stop, then play, then skip: a stop and
+/// a play in the same frame end the old scene `Stopped` and play the new one,
+/// and a skip in that frame ends the new one at once.
 #[derive(Message, Clone, Debug)]
 pub struct PlayCutscene(pub Cutscene);
 
 /// End the scene playing early, where it stands: a skip key.
+///
+/// With no scene playing it does nothing. It applies after a [`PlayCutscene`]
+/// of the same frame, so that scene is skipped too.
 #[derive(Message, Clone, Copy, Debug, Default)]
 pub struct SkipCutscene;
 
 /// End the scene playing early, where it stands: the game is done with it.
+///
+/// With no scene playing it is ignored. It applies before this frame's
+/// [`PlayCutscene`], so a stop and a play together end the old scene `Stopped`
+/// and play the new one.
 #[derive(Message, Clone, Copy, Debug, Default)]
 pub struct StopCutscene;
 
@@ -329,7 +340,8 @@ pub(crate) struct Active(pub Option<Run>);
 pub(crate) struct Run {
     scene: Cutscene,
     reel: Reel,
-    /// Each anchor's last known place, held when the actor is gone.
+    /// Every anchor of every shot's last known place, held when the actor is
+    /// gone.
     anchors: HashMap<Entity, Vec3>,
 }
 
@@ -383,9 +395,12 @@ fn play(
             end(&mut commands, &mut active, &mut ended, Outcome::Replaced);
         }
         let mut anchors = HashMap::new();
+        // Every anchor is read now, not only the first shot's, so that one gone
+        // before its shot is reached still has a place.
+        remember(scene, &marks, &mut anchors);
         // The first pose is the first shot's start: `Reel::progress` is not
         // asked for it, as a zero-length shot at age 0 would divide by zero.
-        let (eye, look) = aim(&scene.shots[0], 0.0, &mut anchors, &marks);
+        let (eye, look) = aim(&scene.shots[0], 0.0, &anchors);
         let steps = scene
             .shots
             .iter()
@@ -476,6 +491,13 @@ fn step(
         warn!("Cutscene: {} lost its camera", run.scene.name);
         return Some(Outcome::LostCamera);
     }
+    // The anchors move with their actors whether or not their shot is on
+    // screen, so a later shot finds them where they were last seen.
+    for (actor, place) in run.anchors.iter_mut() {
+        if let Ok(now) = marks.get(*actor) {
+            *place = now.translation();
+        }
+    }
     // Every frame adds its time, the first included, as Roadside's did.
     for shot in run.reel.advance(dt, card_rate) {
         started.write(ShotStarted {
@@ -487,12 +509,7 @@ fn step(
         // The camera keeps last frame's pose, as in Roadside.
         return Some(Outcome::Finished);
     };
-    let (eye, look) = aim(
-        &run.scene.shots[index],
-        run.reel.progress(),
-        &mut run.anchors,
-        marks,
-    );
+    let (eye, look) = aim(&run.scene.shots[index], run.reel.progress(), &run.anchors);
     place_cameras(cameras, eye, look);
     if let Some(playing) = playing.as_mut() {
         **playing = CutscenePlaying {
@@ -507,32 +524,45 @@ fn step(
 }
 
 /// Where a shot's camera stands and looks, `t` of the way eased along it.
-fn aim(
-    shot: &Shot,
-    t: f32,
-    anchors: &mut HashMap<Entity, Vec3>,
-    marks: &Query<&GlobalTransform>,
-) -> (Vec3, Vec3) {
-    let eye = place(shot.eye[0], anchors, marks).lerp(place(shot.eye[1], anchors, marks), t);
-    let look = place(shot.look[0], anchors, marks).lerp(place(shot.look[1], anchors, marks), t);
+fn aim(shot: &Shot, t: f32, anchors: &HashMap<Entity, Vec3>) -> (Vec3, Vec3) {
+    let eye = place(shot.eye[0], anchors).lerp(place(shot.eye[1], anchors), t);
+    let look = place(shot.look[0], anchors).lerp(place(shot.look[1], anchors), t);
     (eye, look)
+}
+
+/// Every anchor of the scene's place, read from the world now.
+fn remember(
+    scene: &Cutscene,
+    marks: &Query<&GlobalTransform>,
+    anchors: &mut HashMap<Entity, Vec3>,
+) {
+    let actors = scene
+        .shots
+        .iter()
+        .flat_map(|shot| shot.eye.iter().chain(&shot.look))
+        .filter_map(|mark| mark.on);
+    for actor in actors {
+        anchors
+            .entry(actor)
+            .or_insert_with(|| world_place(actor, marks));
+    }
+}
+
+/// Where an actor is in the world; the origin if the world does not know it.
+fn world_place(actor: Entity, marks: &Query<&GlobalTransform>) -> Vec3 {
+    marks
+        .get(actor)
+        .map_or(Vec3::ZERO, |place| place.translation())
 }
 
 /// Where a mark stands: an actor's last known place plus the offset, or a fixed
 /// point. An actor that is gone holds its last known place rather than throwing
 /// the camera to the world origin.
-fn place(mark: Mark, anchors: &mut HashMap<Entity, Vec3>, marks: &Query<&GlobalTransform>) -> Vec3 {
-    let Some(anchor) = mark.on else {
+fn place(mark: Mark, anchors: &HashMap<Entity, Vec3>) -> Vec3 {
+    let Some(actor) = mark.on else {
         return mark.offset;
     };
-    match marks.get(anchor) {
-        Ok(place) => {
-            let place = place.translation();
-            anchors.insert(anchor, place);
-            place + mark.offset
-        }
-        Err(_) => anchors.get(&anchor).copied().unwrap_or(Vec3::ZERO) + mark.offset,
-    }
+    anchors.get(&actor).copied().unwrap_or(Vec3::ZERO) + mark.offset
 }
 
 /// Puts every marked camera at a pose.
@@ -592,7 +622,7 @@ mod tests {
     /// unread.
     #[derive(Resource, Default)]
     struct Seen {
-        started: Vec<usize>,
+        started: Vec<ShotStarted>,
         ended: Vec<CutsceneEnded>,
     }
 
@@ -601,8 +631,7 @@ mod tests {
         mut started: MessageReader<ShotStarted>,
         mut ended: MessageReader<CutsceneEnded>,
     ) {
-        seen.started
-            .extend(started.read().map(|message| message.shot));
+        seen.started.extend(started.read().cloned());
         seen.ended.extend(ended.read().cloned());
     }
 
@@ -615,10 +644,15 @@ mod tests {
             // After the plugin's own systems, so a frame's messages are seen the
             // moment its update is over.
             .add_systems(Last, collect);
-        // So that every later update, the first included, is one full frame.
-        app.update();
-        assert_eq!(app.world().resource::<Time>().delta_secs(), STEP);
-        app
+        // Bevy's first update only starts the clock: its delta is 0. Warm it up
+        // until a whole frame has gone by, so that every later update adds one.
+        for _ in 0..4 {
+            app.update();
+            if app.world().resource::<Time>().delta_secs() == STEP {
+                return app;
+            }
+        }
+        panic!("the clock never reached a frame");
     }
 
     fn run(app: &mut App, frames: usize) {
@@ -641,6 +675,15 @@ mod tests {
     }
 
     fn started(app: &App) -> Vec<usize> {
+        app.world()
+            .resource::<Seen>()
+            .started
+            .iter()
+            .map(|message| message.shot)
+            .collect()
+    }
+
+    fn started_messages(app: &App) -> Vec<ShotStarted> {
         app.world().resource::<Seen>().started.clone()
     }
 
@@ -665,7 +708,14 @@ mod tests {
 
     fn close(actual: &Transform, expected: &Transform) -> bool {
         actual.translation.distance(expected.translation) < 1e-4
-            && actual.rotation.angle_between(expected.rotation) < 1e-4
+            && same_rotation(actual.rotation, expected.rotation)
+    }
+
+    /// `q` and `-q` are the same rotation, so align their signs and compare the
+    /// components, which `angle_between`'s arc cosine cannot do reliably.
+    fn same_rotation(a: Quat, b: Quat) -> bool {
+        let b = if a.dot(b) < 0.0 { -b } else { b };
+        (Vec4::from(a) - Vec4::from(b)).abs().max_element() < 1e-4
     }
 
     fn at(x: f32, y: f32, z: f32) -> Mark {
@@ -912,6 +962,37 @@ mod tests {
     }
 
     #[test]
+    fn an_anchor_despawned_before_its_shot_holds_its_place() {
+        let mut app = app();
+        camera(&mut app);
+        let actor = app
+            .world_mut()
+            .spawn(Transform::from_xyz(5.0, 0.0, 0.0))
+            .id();
+        // Let the actor's global place settle before the scene reads it.
+        app.update();
+        play(
+            &mut app,
+            Cutscene {
+                name: "late".to_string(),
+                shots: vec![
+                    Shot::held(1.0, at(0.0, 10.0, 10.0), at(0.0, 0.0, 0.0)),
+                    Shot::held(1.0, at(0.0, 10.0, 10.0), Mark::on(actor, Vec3::Y)),
+                ],
+            },
+        );
+        app.world_mut().entity_mut(actor).despawn();
+        run(&mut app, 8);
+        assert_eq!(started(&app), [0, 1], "the second shot is on screen");
+        let want = Vec3::new(5.0, 1.0, 0.0);
+        assert!(
+            playing(&app).look.distance(want) < 1e-4,
+            "held where it was last seen: {:?}",
+            playing(&app)
+        );
+    }
+
+    #[test]
     fn bad_scenes_are_refused_and_change_nothing() {
         let mut app = app();
         let camera = camera(&mut app);
@@ -1092,8 +1173,11 @@ mod tests {
         assert_eq!(ended(&app), [end_of("two", Outcome::Replaced)]);
         assert_eq!(playing(&app).name, "b");
         assert_eq!(
-            started(&app)[seen..].to_vec(),
-            [0],
+            started_messages(&app)[seen..].to_vec(),
+            [ShotStarted {
+                name: "b".to_string(),
+                shot: 0
+            }],
             "the new scene starts its first shot"
         );
 
@@ -1105,6 +1189,62 @@ mod tests {
                 end_of("b", Outcome::Finished)
             ]
         );
+    }
+
+    #[test]
+    fn a_stop_then_a_play_in_one_frame_stops_the_old_and_plays_the_new() {
+        let mut app = app();
+        camera(&mut app);
+        play(&mut app, two());
+        run(&mut app, 3);
+        app.world_mut().write_message(StopCutscene);
+        app.world_mut().write_message(PlayCutscene(Cutscene {
+            name: "b".to_string(),
+            ..two()
+        }));
+        app.update();
+        assert_eq!(ended(&app), [end_of("two", Outcome::Stopped)]);
+        assert_eq!(playing(&app).name, "b", "the new scene plays");
+        assert_eq!(
+            started_messages(&app).last().cloned(),
+            Some(ShotStarted {
+                name: "b".to_string(),
+                shot: 0
+            })
+        );
+    }
+
+    #[test]
+    fn a_play_and_a_skip_in_one_frame_still_skips() {
+        let mut app = app();
+        camera(&mut app);
+        play(&mut app, two());
+        run(&mut app, 3);
+        app.world_mut().write_message(PlayCutscene(Cutscene {
+            name: "b".to_string(),
+            ..two()
+        }));
+        app.world_mut().write_message(SkipCutscene);
+        app.update();
+        assert_eq!(
+            ended(&app),
+            [
+                end_of("two", Outcome::Replaced),
+                end_of("b", Outcome::Skipped)
+            ]
+        );
+        assert!(app.world().get_resource::<CutscenePlaying>().is_none());
+    }
+
+    #[test]
+    fn a_stop_with_nothing_playing_is_ignored() {
+        let mut app = app();
+        let camera = camera(&mut app);
+        let before = pose_of(&app, camera);
+        app.world_mut().write_message(StopCutscene);
+        app.update();
+        assert!(ended(&app).is_empty(), "nothing ends");
+        assert!(close(&pose_of(&app, camera), &before), "the camera stays");
     }
 
     #[test]
