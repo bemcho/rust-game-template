@@ -4,11 +4,12 @@
 /// How much one notch of the wheel zooms.
 pub(crate) const ZOOM_STEP: f32 = 1.3;
 
-/// `centre` is the map share in the middle of the panel; `zoom` 1 is the whole
-/// map.
+/// What a panel shows of the map.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct View {
+    /// How far in the view is: at least 1, the whole map.
     pub zoom: f32,
+    /// The map share in the middle of the panel.
     pub centre: [f32; 2],
 }
 

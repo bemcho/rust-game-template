@@ -43,7 +43,8 @@ impl MapArea {
         std::array::from_fn(|i| self.min[i] + share[i] * self.size)
     }
 
-    /// Whether a world point lies on the map, its edges included.
+    /// Whether a world point lies on the map, its edges included; a non-finite
+    /// point is never contained.
     pub fn contains(&self, world: [f32; 2]) -> bool {
         (0..2).all(|i| world[i] >= self.min[i] && world[i] <= self.min[i] + self.size)
     }

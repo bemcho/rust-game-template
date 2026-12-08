@@ -22,6 +22,7 @@ pub(crate) struct Gesture {
 }
 
 impl Gesture {
+    /// A press at the frame share `at`, not yet a drag.
     pub fn press(at: [f32; 2]) -> Gesture {
         Gesture {
             start: at,
@@ -51,9 +52,12 @@ impl Gesture {
 /// Who a held press belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Hold {
+    /// No press is held.
     #[default]
     Free,
+    /// The press began on this panel: the pointer stays the map's.
     Map(MapPanel),
+    /// The press began off the maps: the pointer stays the game's.
     World,
 }
 
