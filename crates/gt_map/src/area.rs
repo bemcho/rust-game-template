@@ -1,11 +1,14 @@
 /// The world square a map shows. World points are (x, z) metres; a map share is
-/// 0..1 across the square, so +X is right and -Z is up.
+/// 0..1 across the square, so +X is right and -Z is up, unless `turned`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MapArea {
-    /// World (x, z) of the top-left corner.
+    /// World (x, z) of the least corner: the top left, or turned the bottom
+    /// right.
     pub min: [f32; 2],
     /// The side, in metres.
     pub size: f32,
+    /// Seen turned half round: +X to the left and +Z up.
+    pub turned: bool,
 }
 
 impl MapArea {
@@ -14,6 +17,7 @@ impl MapArea {
         Self {
             min: [-size / 2.0; 2],
             size,
+            turned: false,
         }
     }
 
@@ -35,12 +39,24 @@ impl MapArea {
     /// The map share of a world point. Not clamped: a point off the map has a
     /// share outside 0..1.
     pub fn to_share(&self, world: [f32; 2]) -> [f32; 2] {
-        std::array::from_fn(|i| (world[i] - self.min[i]) / self.size)
+        std::array::from_fn(|i| {
+            if self.turned {
+                (self.min[i] + self.size - world[i]) / self.size
+            } else {
+                (world[i] - self.min[i]) / self.size
+            }
+        })
     }
 
     /// The world point at a map share: the inverse of [`Self::to_share`].
     pub fn to_world(&self, share: [f32; 2]) -> [f32; 2] {
-        std::array::from_fn(|i| self.min[i] + share[i] * self.size)
+        std::array::from_fn(|i| {
+            if self.turned {
+                self.min[i] + self.size - share[i] * self.size
+            } else {
+                self.min[i] + share[i] * self.size
+            }
+        })
     }
 
     /// Whether a world point lies on the map, its edges included; a non-finite
@@ -73,7 +89,10 @@ mod tests {
 
     #[test]
     fn share_and_world_round_trip() {
-        let a = MapArea::centred(4096.0);
+        round_trips(MapArea::centred(4096.0));
+    }
+
+    fn round_trips(a: MapArea) {
         // A 10 x 10 grid over ±3000 m, so points off the map are included.
         let axis = |i: u8| -3000.0 + f32::from(i) * 6000.0 / 9.0;
         for p in (0..10).flat_map(|i| (0..10).map(move |j| [axis(i), axis(j)])) {
@@ -82,6 +101,31 @@ mod tests {
                 (back[0] - p[0]).abs() < 1e-3 && (back[1] - p[1]).abs() < 1e-3,
                 "{p:?} came back as {back:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_turned_area_puts_plus_x_left_and_plus_z_up() {
+        let a = MapArea {
+            turned: true,
+            ..MapArea::centred(3456.0)
+        };
+        assert_eq!(a.to_share([1728.0, 1728.0]), [0.0, 0.0]);
+        assert_eq!(a.to_share([-1728.0, -1728.0]), [1.0, 1.0]);
+        assert_eq!(a.to_share([0.0, 0.0]), [0.5, 0.5]);
+        round_trips(a);
+    }
+
+    #[test]
+    fn a_centred_area_is_not_turned() {
+        let plain = MapArea::centred(10.0);
+        assert!(!plain.turned);
+        let turned = MapArea {
+            turned: true,
+            ..plain
+        };
+        for at in [[0.0, 0.0], [5.0, -5.0], [5.01, 0.0]] {
+            assert_eq!(plain.contains(at), turned.contains(at), "{at:?}");
         }
     }
 
@@ -99,6 +143,7 @@ mod tests {
         let min = MapArea {
             min: [f32::NAN, 0.0],
             size: 10.0,
+            turned: false,
         };
         let min = min.validate().unwrap_err();
         assert!(min.contains("MapArea.min"), "{min}");

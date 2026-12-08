@@ -4,12 +4,13 @@ use bevy::ecs::system::SystemParam;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 
+use super::full::FullMapOpen;
 use super::layers::{MapImages, Panel};
-use super::{Config, MapStats};
+use super::{Config, FullMapView, MapStats};
 use crate::outline::{Ray, ground_quad};
 use crate::paint::{clear, layer_point, paint_dots, paint_quad};
 use crate::pointer::MapPanel;
-use crate::view::View;
+use crate::view::MapView;
 
 /// Shows the entity as a dot on the map, at the (x, z) of its `GlobalTransform`.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -25,10 +26,6 @@ pub struct MapCamera {
     /// The height of that plane, in world metres.
     pub ground: f32,
 }
-
-/// What the full map shows of the map.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct FullView(pub View);
 
 /// The quads an outline layer was last painted with, in its pixels.
 #[derive(Default)]
@@ -49,7 +46,8 @@ impl OutlineMemo {
 #[derive(SystemParam)]
 pub(super) struct Canvas<'w, 's> {
     config: Res<'w, Config>,
-    full_view: Res<'w, FullView>,
+    full_view: Res<'w, FullMapView>,
+    open: Option<Res<'w, FullMapOpen>>,
     layers: Res<'w, MapImages>,
     panels: Query<'w, 's, &'static Panel>,
     images: ResMut<'w, Assets<Image>>,
@@ -57,8 +55,13 @@ pub(super) struct Canvas<'w, 's> {
 }
 
 impl Canvas<'_, '_> {
+    /// Whether a view is to be painted: the full map's panel is always there,
+    /// so it counts only while open.
     fn shows(&self, view: MapPanel) -> bool {
-        self.panels.iter().any(|panel| panel.0 == view)
+        match view {
+            MapPanel::Full => self.open.is_some(),
+            MapPanel::Minimap => self.panels.iter().any(|panel| panel.0 == view),
+        }
     }
 
     /// Clears a layer, paints it afresh and adds the time that took to the
@@ -80,7 +83,7 @@ impl Canvas<'_, '_> {
         &mut self,
         layer: AssetId<Image>,
         pixels: u32,
-        view: View,
+        view: MapView,
         view_changed: bool,
         quads: &[[[f32; 2]; 4]],
         painted: &mut OutlineMemo,
@@ -130,7 +133,7 @@ pub(super) fn repaint_dots(
     if due && shows_minimap {
         let mut drawn = 0;
         canvas.repaint(canvas.layers.mini_dots.id(), |data| {
-            let view = View::default();
+            let view = MapView::default();
             drawn = paint_dots(data, mini.pixels, &area, &view, mini.dot, dots());
         });
         let counted = MapStats {
@@ -190,7 +193,7 @@ pub(super) fn repaint_outline(
         .collect();
     if canvas.shows(MapPanel::Minimap) {
         let layer = canvas.layers.mini_outline.id();
-        let view = View::default();
+        let view = MapView::default();
         canvas.outline(layer, mini, view, false, &quads, &mut mini_painted);
     }
     if canvas.shows(MapPanel::Full) {
@@ -354,9 +357,10 @@ mod tests {
 
         // No tick is due on the next frame, so only the view can ask for this
         // paint.
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         app.update();
         assert_eq!(pixel(&app, &dots, 911, 511), RED);
@@ -454,9 +458,10 @@ mod tests {
         // The top side, at four pixels a metre.
         assert_eq!(pixel(&app, &outline, 512, 310), WHITE);
 
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         app.update();
         assert_eq!(pixel(&app, &outline, 512, 107), WHITE);
@@ -537,6 +542,23 @@ mod tests {
         app.world_mut().write_message(OpenFullMap);
         app.update();
         assert_eq!(pixel(&app, &images(&app).full_dots, 511, 511), RED);
+    }
+
+    #[test]
+    fn a_closed_full_map_paints_nothing_and_opens_painted() {
+        let mut app = app();
+        red_dot(&mut app);
+        camera_overhead(&mut app);
+        // Ten frames include several dot ticks.
+        for _ in 0..10 {
+            app.update();
+        }
+        assert!(is_clear(&app, &images(&app).full_dots));
+        assert!(is_clear(&app, &images(&app).full_outline));
+        app.world_mut().write_message(OpenFullMap);
+        app.update();
+        assert_eq!(pixel(&app, &images(&app).full_dots, 511, 511), RED);
+        assert!(!is_clear(&app, &images(&app).full_outline));
     }
 
     #[test]

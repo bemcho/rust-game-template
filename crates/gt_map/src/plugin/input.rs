@@ -1,20 +1,20 @@
 //! The pointer over the maps: who owns it, the minimap's clicks and drags, and
-//! the full map's wheel, pan and clicks. Picking says what is under the mouse,
-//! so whatever covers a map takes the pointer from it.
+//! the full map's wheel, pan and clicks. [`MapHit`] says how the map under the
+//! mouse is found.
 
 use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine};
 use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
+use bevy::ui::RelativeCursorPosition;
 
-use super::Config;
 use super::full::{FullMapOpen, map_closed};
 use super::layers::Panel;
-use super::repaint::FullView;
+use super::{Config, FullMapView, MapHit};
 use crate::area::MapArea;
 use crate::pointer::{Gesture, Hold, MapPanel, owner};
-use crate::view::View;
+use crate::view::MapView;
 
 /// A click or drag on a map. What it means is the game's.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
@@ -44,30 +44,55 @@ pub fn pointer_off_map() -> impl SystemCondition<()> {
     map_closed().and_then(|pointer: Res<MapPointer>| pointer.panel.is_none())
 }
 
-/// The panels picking finds under the mouse.
+/// The panels under the mouse.
 #[derive(SystemParam)]
 pub(super) struct UnderMouse<'w, 's> {
+    config: Res<'w, Config>,
     hover: Res<'w, HoverMap>,
-    panels: Query<'w, 's, (Entity, &'static Panel)>,
+    panels: Query<'w, 's, (Entity, &'static Panel, &'static ChildOf)>,
+    holders: Query<
+        'w,
+        's,
+        (
+            &'static RelativeCursorPosition,
+            &'static InheritedVisibility,
+        ),
+    >,
 }
 
 impl UnderMouse<'_, '_> {
-    /// Where the mouse is on a view's panel, as a frame share.
-    fn frame(&self, panel: MapPanel) -> Option<[f32; 2]> {
-        let hits = self.hover.get(&PointerId::Mouse)?;
-        let mut panels = self
-            .panels
-            .iter()
-            .filter(|(_, candidate)| candidate.0 == panel);
-        panels.find_map(|(entity, _)| {
-            // From the node's middle, -0.5 to 0.5 across it.
-            let share = hits.get(&entity)?.position?.truncate() + 0.5;
+    /// Where the mouse is on a view's panel, as a frame share. The full map's is
+    /// asked for only while it is open.
+    fn frame(&self, view: MapPanel) -> Option<[f32; 2]> {
+        let mut panels = self.panels.iter().filter(|(_, panel, _)| panel.0 == view);
+        panels.find_map(|(entity, _, holder)| {
+            // From the middle, -0.5 to 0.5 across.
+            let from_middle = match self.config.0.hit {
+                MapHit::Picking => self.picked(entity),
+                MapHit::Bounds => self.within(view, holder.parent()),
+            };
+            let share = from_middle? + 0.5;
             share.is_finite().then(|| share.to_array())
         })
     }
+
+    /// Where picking finds the mouse on a panel.
+    fn picked(&self, panel: Entity) -> Option<Vec2> {
+        let hit = self.hover.get(&PointerId::Mouse)?.get(&panel)?;
+        Some(hit.position?.truncate())
+    }
+
+    /// Where the mouse is in the rectangle of the node that holds a panel. Bevy
+    /// leaves a hidden node's value as it was, so a minimap's counts only while
+    /// it is shown.
+    fn within(&self, view: MapPanel, holder: Entity) -> Option<Vec2> {
+        let (cursor, visibility) = self.holders.get(holder).ok()?;
+        let shown = view == MapPanel::Full || visibility.get();
+        cursor.normalized.filter(|_| shown && cursor.cursor_over)
+    }
 }
 
-fn world_at(area: &MapArea, view: View, frame: [f32; 2]) -> Vec2 {
+fn world_at(area: &MapArea, view: MapView, frame: [f32; 2]) -> Vec2 {
     Vec2::from_array(area.to_world(view.to_map(frame)))
 }
 
@@ -86,15 +111,15 @@ fn new_button(buttons: &ButtonInput<MouseButton>) -> Option<MouseButton> {
         })
 }
 
-/// The wheel zooms the full map, a left drag pans it, and a press released
-/// without a drag is a click.
+/// The wheel zooms the full map, a drag with its pan button pans it, and a
+/// press released without a drag is a click.
 pub(super) fn drive_full_map(
     mut followed: Local<Option<(MouseButton, Gesture)>>,
     open: Option<Res<FullMapOpen>>,
     under: UnderMouse,
     buttons: Res<ButtonInput<MouseButton>>,
     (scroll, pixels_per_line): (Res<AccumulatedMouseScroll>, Res<MouseScrollPixelsPerLine>),
-    mut view: ResMut<FullView>,
+    mut view: ResMut<FullMapView>,
     (config, mut clicks): (Res<Config>, MessageWriter<MapClicked>),
 ) {
     if open.is_none() {
@@ -107,7 +132,7 @@ pub(super) fn drive_full_map(
         && lines != 0.0
     {
         let zoomed = view.0.zoomed(lines, at, config.0.zoom_max);
-        view.set_if_neq(FullView(zoomed));
+        view.set_if_neq(FullMapView(zoomed));
     }
     if followed.is_none()
         && let Some(at) = at
@@ -123,10 +148,10 @@ pub(super) fn drive_full_map(
         gesture.leave_panel();
     }
     if let Some(delta) = at.and_then(|at| gesture.moved(at))
-        && button == MouseButton::Left
+        && config.0.full.drag_pan == Some(button)
     {
         let panned = view.0.panned(delta);
-        view.set_if_neq(FullView(panned));
+        view.set_if_neq(FullMapView(panned));
     }
     if buttons.pressed(button) {
         *followed = Some((button, gesture));
@@ -149,13 +174,13 @@ pub(super) fn track_pointer(
     open: Option<Res<FullMapOpen>>,
     under: UnderMouse,
     buttons: Res<ButtonInput<MouseButton>>,
-    full_view: Res<FullView>,
+    full_view: Res<FullMapView>,
     config: Res<Config>,
     mut pointer: ResMut<MapPointer>,
 ) {
     let (shown, view) = match open {
         Some(_) => (MapPanel::Full, full_view.0),
-        None => (MapPanel::Minimap, View::default()),
+        None => (MapPanel::Minimap, MapView::default()),
     };
     let at = under.frame(shown);
     let pressed = buttons.get_pressed().next().is_some();
@@ -211,22 +236,27 @@ pub(super) fn click_minimap(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::ecs::entity::EntityHashMap;
     use bevy::picking::backend::HitData;
     use bevy::picking::hover::HoverMap;
     use bevy::picking::pointer::PointerId;
+    use bevy::time::TimeUpdateStrategy;
 
     use super::super::full::{CloseFullMap, FullMapOpen, OpenFullMap};
     use super::super::layers::{Panel, Sheet};
-    use super::super::repaint::FullView;
-    use super::super::{MapPlugin, MapSystems, Minimap, headless};
+    use super::super::{FullMap, FullMapFrame, KeySlide, MapPlugin, MapSystems, Minimap, headless};
     use super::*;
     use crate::area::MapArea;
-    use crate::view::View;
 
     /// A 4096 m map with a minimap, one update in.
     fn app() -> App {
-        let mut app = headless(MapPlugin::new(MapArea::centred(4096.0)));
+        app_with(MapPlugin::new(MapArea::centred(4096.0)))
+    }
+
+    fn app_with(plugin: MapPlugin) -> App {
+        let mut app = headless(plugin);
         app.world_mut().spawn((Minimap, Node::default()));
         app.update();
         app
@@ -493,9 +523,10 @@ mod tests {
     fn a_left_drag_pans_and_a_short_press_clicks() {
         let mut app = app();
         open(&mut app);
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         app.update();
         assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
@@ -526,13 +557,84 @@ mod tests {
         assert_sheet(&mut app, [-40.0, -50.0, 200.0]);
     }
 
+    /// The full map open at zoom 2, with `button` as its pan button.
+    fn zoomed_with_pan(button: Option<MouseButton>) -> App {
+        let mut app = app_with(MapPlugin {
+            full: FullMap {
+                drag_pan: button,
+                ..FullMap::default()
+            },
+            ..MapPlugin::new(MapArea::centred(4096.0))
+        });
+        open(&mut app);
+        app.world_mut().resource_mut::<FullMapView>().0.zoom = 2.0;
+        app.update();
+        assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
+        app
+    }
+
+    /// A drag across the full map with `button`, from its middle.
+    fn drag(app: &mut App, button: MouseButton) {
+        point(app, MapPanel::Full, Some([0.5, 0.5]));
+        press(app, button);
+        point(app, MapPanel::Full, Some([0.6, 0.5]));
+        frame(app);
+        release(app, button);
+    }
+
+    #[test]
+    fn without_drag_pan_a_left_drag_leaves_the_view() {
+        let mut app = zoomed_with_pan(None);
+        drag(&mut app, MouseButton::Left);
+        assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
+        assert!(clicks(&mut app).is_empty(), "a drag is still no click");
+        click_in_one_frame(&mut app, MouseButton::Right);
+        assert_eq!(clicks(&mut app).len(), 1);
+    }
+
+    #[test]
+    fn another_drag_pan_button_pans() {
+        let mut app = zoomed_with_pan(Some(MouseButton::Right));
+        drag(&mut app, MouseButton::Left);
+        assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
+        drag(&mut app, MouseButton::Right);
+        assert_sheet(&mut app, [-40.0, -50.0, 200.0]);
+    }
+
+    #[test]
+    fn holding_the_slide_set_holds_only_the_keys() {
+        let mut app = app_with(MapPlugin {
+            full: FullMap {
+                slide: Some(KeySlide::arrows()),
+                ..FullMap::default()
+            },
+            ..MapPlugin::new(MapArea::centred(4096.0))
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )))
+        .configure_sets(PostUpdate, MapSystems::Slide.run_if(|| false));
+        open(&mut app);
+        app.world_mut().resource_mut::<FullMapView>().0.zoom = 2.0;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowRight);
+        app.update();
+        app.update();
+        assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
+        point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
+        scroll(&mut app, 1.0);
+        assert!((sheet(&mut app)[2] - 260.0).abs() < 1e-3);
+    }
+
     #[test]
     fn a_full_map_click_reports_the_world_point_at_press() {
         let mut app = app();
         open(&mut app);
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         point(&mut app, MapPanel::Full, Some([0.25, 0.5]));
         press(&mut app, MouseButton::Right);
@@ -570,9 +672,10 @@ mod tests {
     fn another_button_cannot_interrupt_a_full_map_pan() {
         let mut app = app();
         open(&mut app);
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
         press(&mut app, MouseButton::Left);
@@ -653,6 +756,96 @@ mod tests {
         point(&mut app, MapPanel::Full, None);
         scroll(&mut app, 3.0);
         assert_sheet(&mut app, [0.0, 0.0, 100.0]);
+    }
+
+    /// A 4096 m map that reads the pointer from its nodes' rectangles.
+    fn bounds() -> App {
+        app_with(MapPlugin {
+            hit: MapHit::Bounds,
+            ..MapPlugin::new(MapArea::centred(4096.0))
+        })
+    }
+
+    fn node_with<C: Component>(app: &mut App) -> Entity {
+        let mut nodes = app.world_mut().query_filtered::<Entity, With<C>>();
+        nodes.single(app.world()).unwrap()
+    }
+
+    /// What Bevy's UI focus system would write on a node, with the mouse at the
+    /// frame share `at` of it, or off it.
+    fn cursor<C: Component>(app: &mut App, at: Option<[f32; 2]>) {
+        let node = node_with::<C>(app);
+        let mut cursor = app
+            .world_mut()
+            .get_mut::<RelativeCursorPosition>(node)
+            .unwrap();
+        *cursor = RelativeCursorPosition {
+            cursor_over: at.is_some(),
+            normalized: at.map(|at| Vec2::from_array(at) - 0.5),
+        };
+    }
+
+    #[test]
+    fn bounds_mode_reads_the_frames_rectangle() {
+        let mut app = bounds();
+        open(&mut app);
+        cursor::<FullMapFrame>(&mut app, Some([0.25, 0.6]));
+        app.update();
+        assert_eq!(pointer(&app).panel, Some(MapPanel::Full));
+        assert!(at(&app).abs_diff_eq(Vec2::new(-1024.0, 409.6), 1e-2));
+    }
+
+    #[test]
+    fn in_bounds_mode_a_node_over_the_frame_does_not_take_the_pointer() {
+        let mut app = bounds();
+        open(&mut app);
+        let other = app.world_mut().spawn(Node::default()).id();
+        hover(&mut app, other, [0.5, 0.5]);
+        cursor::<FullMapFrame>(&mut app, Some([0.5, 0.5]));
+        app.update();
+        assert_eq!(pointer(&app).panel, Some(MapPanel::Full));
+    }
+
+    #[test]
+    fn bounds_mode_off_the_frame_is_off_the_map() {
+        let mut app = bounds();
+        open(&mut app);
+        // Picking would find the panel: it does not count here.
+        point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
+        cursor::<FullMapFrame>(&mut app, None);
+        scroll(&mut app, 3.0);
+        assert_eq!(pointer(&app), MapPointer::default());
+        assert_sheet(&mut app, [0.0, 0.0, 100.0]);
+    }
+
+    #[test]
+    fn bounds_mode_wheel_zooms_around_the_pointer() {
+        let mut app = bounds();
+        open(&mut app);
+        cursor::<FullMapFrame>(&mut app, Some([0.25, 0.25]));
+        app.update();
+        let under = Vec2::new(-1024.0, -1024.0);
+        assert_eq!(at(&app), under);
+        scroll(&mut app, 1.0);
+        assert!((sheet(&mut app)[2] - 130.0).abs() < 1e-3);
+        assert!(at(&app).abs_diff_eq(under, 1e-1));
+    }
+
+    #[test]
+    fn a_hidden_holder_never_holds_the_pointer_in_bounds_mode() {
+        let mut app = bounds();
+        let minimap = node_with::<Minimap>(&mut app);
+        cursor::<Minimap>(&mut app, Some([0.5, 0.5]));
+        // The closed full map's frame keeps what it last saw, too.
+        cursor::<FullMapFrame>(&mut app, Some([0.5, 0.5]));
+        let shown = |app: &mut App, visibility: InheritedVisibility| {
+            app.world_mut().entity_mut(minimap).insert(visibility);
+            app.update();
+        };
+        shown(&mut app, InheritedVisibility::HIDDEN);
+        assert_eq!(pointer(&app), MapPointer::default());
+        shown(&mut app, InheritedVisibility::VISIBLE);
+        assert_eq!(pointer(&app).panel, Some(MapPanel::Minimap));
     }
 
     #[test]
