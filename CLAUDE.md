@@ -78,7 +78,7 @@ From a clean, committed worktree, with
 | `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
 | `gate` | fmt, clippy, all tests |
 | `build` | `cargo build --profile playtest -p dataviz`, then `-p rts` |
-| `verify` | `build`, then a scripted walk of dataviz with the shots `start`, `turned`, `settings`, `rebound`; checks the stored rebind and one save from the new key; then a scripted walk of rts with the shots `start`, `jumped`, `whole`, `restored`, and the log line `Terrain: N samples built in M ms` (needs 12 GiB free RAM) |
+| `verify` | `build`, then a scripted walk of dataviz with the shots `start`, `turned`, `settings`, `rebound`, `audio_tab`; checks the stored rebind and one save from the new key; then a scripted walk of rts with the shots `start`, `jumped`, `whole`, `restored`, and the log line `Terrain: N samples built in M ms` (needs 12 GiB free RAM) |
 
 ## Agent playtest contract
 
@@ -106,7 +106,9 @@ rm -f "$data/settings.txt"   # the walker keeps it, with the last run's rebind
       key:Tab:0.1 key:Tab:0.1 key:Tab:0.1 sleep:0.3
       key:Return:0.1 sleep:0.3 key:F6:0.1 sleep:0.3
       key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:0.5
-      key:Escape:0.1 sleep:0.5 key:F5:0.1 sleep:0.5 key:F6:0.1 sleep:1 shot:rebound' -- --new
+      key:Escape:0.1 sleep:0.5 key:F5:0.1 sleep:0.5 key:F6:0.1 sleep:1 shot:rebound
+      key:Escape:0.1 sleep:1 at:514:272 drag:1:0:0:0.1 sleep:0.5 shot:audio_tab
+      key:Escape:0.1 sleep:0.5' -- --new
 # Save was rebound to F6, and only F6 saved.
 grep -qx 'keys.save = F6' "$data/settings.txt"
 test "$(grep -c 'Saved the view to Player(1)' target/playtest/walk-dataviz/game.log)" = 1
@@ -116,7 +118,9 @@ The shots and `game.log` land in `target/playtest/walk-dataviz/`: `start` is the
 view at the start, `turned` the view after A turned it, `settings` the screen
 over that view, and `rebound` the closed screen after the rebind. A is held again
 while the screen is open, so `rebound` must show the same view as `settings`:
-the camera is held under the screen. Add `-f` before `--` for `frames.csv`
+the camera is held under the screen.
+`audio_tab` is the screen after a mouse click on its Audio tab: it shows the
+Master and Effects rows. Add `-f` before `--` for `frames.csv`
 (through the queue: `pwq verify -- -f`). Walker changes go into dark-factory,
 never into a copy here.
 
