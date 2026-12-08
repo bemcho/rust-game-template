@@ -142,7 +142,7 @@ The doc comments there are the reference; this is the map.
   | `edge_pan` | `None` | `Some(margin)` pans while the cursor is within `margin` logical pixels of the focused window's edge; `edge_direction` is the plain function behind it, and a cursor outside the window asks for no pan. A walker's mouse rests at the window's edge, so a game turns it off under `--agent-playtest` |
   | `pan_rate` | 1.0 | Distances per second that keys and the edge pan |
   | `round_pan` | `false` | The sum of keys and edge is capped to length 1. Without it each axis is capped on its own, so a diagonal is √2 times as fast |
-  | `grab_cursor` | `false` | Locks and hides the primary window's cursor while the rotate button is held and ignores the drag of the press frame; a held rig frees it. With no camera asking, the rig never writes `CursorOptions` |
+  | `grab_cursor` | `false` | Locks and hides the primary window's cursor while the rotate button is held and ignores the drag of the press frame; a held rig frees it, as does despawning the camera mid-drag. With no camera asking, the rig writes `CursorOptions` only to free a cursor it had locked |
 
 - `OrbitView` is how one camera shows its orbit. It has private fields, so a
   game changes a default one (`let mut view = OrbitView::default();`):
@@ -167,12 +167,12 @@ The doc comments there are the reference; this is the map.
   `OrbitCameraPan` (ground drag, then keys and edge), `OrbitCameraAdjust`, then
   `OrbitCameraPlace` (ease turns and take up the orbit, `OrbitCameraFloor`,
   move the camera). Every pan follows the same frame's turn, by key or by
-  mouse.
+  mouse, and zoom.
 - The rig runs in `schedule`, `PostUpdate` by default; a game that must read
   this frame's view in `Update` passes `Update.intern()` and orders its systems
   after `OrbitCameraSystems`. Hold the rig while UI, a menu or a pause wants
-  the input:
-  `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`. A held rig
+  the input, with a run condition in the plugin's `schedule`:
+  `app.configure_sets(schedule, OrbitCameraSystems.run_if(...))`. A held rig
   neither drags, zooms, nor pans, and leaves the camera transform alone. Hold
   just `OrbitCameraMouse` to stop drag and wheel without stopping key/edge pan
   or placement, just `OrbitCameraPan` to stop the pans alone (a

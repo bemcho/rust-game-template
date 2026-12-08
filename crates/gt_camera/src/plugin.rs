@@ -20,9 +20,9 @@ const ROTATE_SENSITIVITY: f32 = 0.004;
 const KEY_TURN_RATE: f32 = 1.5;
 
 /// The rig's systems, in the plugin's schedule (`PostUpdate` by default). A
-/// game holds the rig, for UI, menus or
-/// pause, with a run condition:
-/// `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`.
+/// game holds the rig, for UI, menus or pause, with a run condition in the
+/// plugin's `schedule`:
+/// `app.configure_sets(schedule, OrbitCameraSystems.run_if(...))`.
 /// While held, input is ignored and the camera transform is left alone.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OrbitCameraSystems;
@@ -404,14 +404,17 @@ fn apply_mouse_input(
 /// otherwise. A game where no camera grabs keeps its cursor to itself.
 fn grab_cursor(
     mut wanted: ResMut<GrabWanted>,
+    // Whether the last write here locked the cursor.
+    mut locked: Local<bool>,
     controls: Query<&OrbitControls>,
     mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    if !controls.iter().any(|controls| controls.grab_cursor) {
-        return;
-    }
     // Taken, so that a frame in which the rig is held frees the cursor.
     let orbiting = std::mem::take(&mut wanted.0);
+    // A cursor locked here is freed even when the camera that asked is gone.
+    if !*locked && !controls.iter().any(|controls| controls.grab_cursor) {
+        return;
+    }
     let Ok(mut cursor) = cursors.single_mut() else {
         return;
     };
@@ -424,6 +427,7 @@ fn grab_cursor(
         cursor.grab_mode = grab_mode;
         cursor.visible = !orbiting;
     }
+    *locked = orbiting;
 }
 
 /// Eases pending turns in, and takes up the orbits that input and the game have
@@ -1197,6 +1201,25 @@ mod tests {
         app.world_mut().resource_mut::<Live>().0 = false;
         frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
         assert_eq!(cursor(&app, window), FREE);
+    }
+
+    #[test]
+    fn despawning_the_grabbing_camera_frees_the_cursor() {
+        let (mut app, camera) = app_controls(grabbing());
+        let window = window(&mut app, None);
+        press_button(&mut app, MouseButton::Right);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), LOCKED);
+
+        app.world_mut().despawn(camera);
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), FREE);
+
+        // Freed once: from here the cursor is the game's again.
+        let mut options = app.world_mut().get_mut::<CursorOptions>(window).unwrap();
+        (options.grab_mode, options.visible) = LOCKED;
+        frame(&mut app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+        assert_eq!(cursor(&app, window), LOCKED);
     }
 
     #[test]
