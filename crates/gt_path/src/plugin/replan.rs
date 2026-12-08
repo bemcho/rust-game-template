@@ -378,7 +378,7 @@ mod tests {
             .unwrap()
             .slot()
             .unwrap();
-        teleport(&mut walk, unit, slot - Vec2::new(0.1, 0.0));
+        walk.teleport(unit, slot - Vec2::new(0.1, 0.0));
         walk.grid().fill(
             (slot - Vec2::splat(2.0)).to_array(),
             (slot + Vec2::splat(2.0)).to_array(),
@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(walk.stats().running, 1);
         // The running snapshot still has a clear slot at TARGET. Block only
         // its neighbour: a 1 m radius unit no longer fits at the open slot.
-        teleport(&mut walk, unit, TARGET);
+        walk.teleport(unit, TARGET);
         walk.grid().fill(
             (TARGET - Vec2::X).to_array(),
             (TARGET - Vec2::X).to_array(),
@@ -466,13 +466,6 @@ mod tests {
         assert_eq!(walk.stats().planned, 2);
     }
 
-    fn teleport(walk: &mut Walk, unit: Entity, at: Vec2) {
-        walk.app.world_mut().entity_mut(unit).insert((
-            Transform::from_xyz(at.x, 0.0, at.y),
-            GlobalTransform::from(Transform::from_xyz(at.x, 0.0, at.y)),
-        ));
-    }
-
     #[test]
     fn a_lost_unit_settles_even_when_its_plan_is_refreshed() {
         let mut walk = walk();
@@ -501,7 +494,7 @@ mod tests {
             old.direction(&walk.grid(), at.to_array(), slot.to_array(), 1.0),
             Steer::Lost
         );
-        teleport(&mut walk, unit, at);
+        walk.teleport(unit, at);
         for _ in 0..3 {
             walk.step_after_tasks();
         }
@@ -548,7 +541,7 @@ mod tests {
             field(&walk, units[0]).direction(&walk.grid(), at.to_array(), slot.to_array(), 0.5),
             Steer::Lost
         );
-        teleport(&mut walk, units[0], at);
+        walk.teleport(units[0], at);
         for _ in 0..10 {
             walk.step_after_tasks();
         }
@@ -584,7 +577,7 @@ mod tests {
             old.direction(&walk.grid(), at.to_array(), slot.to_array(), 0.5),
             Steer::Direction(_)
         ));
-        teleport(&mut walk, units[0], at);
+        walk.teleport(units[0], at);
         fresh_fields(&mut walk, &[units[0]], &[old], 0);
         assert!(Arc::ptr_eq(&field(&walk, units[1]), &other));
         assert_eq!(walk.stats().planned, 2);
@@ -620,7 +613,7 @@ mod tests {
         assert_eq!(slot(&walk, units[0]), TARGET);
         let held = slot(&walk, units[1]);
         let old = field(&walk, units[1]);
-        teleport(&mut walk, units[1], at);
+        walk.teleport(units[1], at);
         fresh_fields(&mut walk, &[units[1]], &[old], 0);
         assert_eq!(slot(&walk, units[1]), held);
         assert_ne!(slot(&walk, units[1]), slot(&walk, units[0]));
@@ -639,7 +632,7 @@ mod tests {
         // As if its slot had gone bad with no change to refresh the group: it is in the pit.
         let mut order = walk.app.world_mut().get_mut::<NavOrder>(units[1]).unwrap();
         order.plan.as_mut().unwrap().0 = at + Vec2::new(3.0, 0.0);
-        teleport(&mut walk, units[1], at);
+        walk.teleport(units[1], at);
         fresh_fields(&mut walk, &[units[1]], &[old], 0);
         let new = slot(&walk, units[1]);
         assert!(new.distance(slot(&walk, units[0])) >= 1.2, "{new}");
@@ -653,14 +646,14 @@ mod tests {
         let held = units.map(|unit| slot(&walk, unit));
         // The unit with the spot at the click arrives, and two others change places.
         let first = held.iter().position(|&s| s == TARGET).unwrap();
-        teleport(&mut walk, units[first], TARGET);
+        walk.teleport(units[first], TARGET);
         walk.step_after_tasks();
         assert_eq!(walk.arrived, vec![units[first]]);
         let rest: Vec<usize> = (0..4).filter(|&i| i != first).collect();
         let [a, b] = [units[rest[0]], units[rest[2]]];
         let [at_a, at_b] = [walk.position(a), walk.position(b)];
-        teleport(&mut walk, a, at_b);
-        teleport(&mut walk, b, at_a);
+        walk.teleport(a, at_b);
+        walk.teleport(b, at_a);
         let moving: Vec<Entity> = rest.iter().map(|&i| units[i]).collect();
         let old: Vec<Arc<Field>> = moving.iter().map(|&unit| field(&walk, unit)).collect();
         walk.grid()
@@ -727,7 +720,7 @@ mod tests {
         let at = pit(&mut walk);
         let units = route(&mut walk);
         let other = field(&walk, units[0]);
-        teleport(&mut walk, units[1], at);
+        walk.teleport(units[1], at);
         walk.hold_plans();
         walk.step();
         walk.step();
@@ -746,7 +739,7 @@ mod tests {
     fn a_unit_off_the_map_asks_for_no_replan() {
         let mut walk = walk();
         let units = route(&mut walk);
-        teleport(&mut walk, units[0], Vec2::new(-140.5, -48.5));
+        walk.teleport(units[0], Vec2::new(-140.5, -48.5));
         for _ in 0..25 {
             walk.step_after_tasks();
         }

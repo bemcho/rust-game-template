@@ -97,6 +97,10 @@ pub struct NavStats {
     pub steer_ms: f32,
 }
 
+/// How long a unit may move less than its radius before its order ends where it stands, in
+/// seconds. Other units, which the grid does not hold, can keep it from its slot for good.
+const HELD_BACK_S: f32 = 3.0;
+
 /// A radius as it is planned and steered: none below 0, none above the plugin's `max_radius`.
 fn bounded(radius: f32, max_radius: f32) -> f32 {
     radius.max(0.0).min(max_radius)
@@ -119,6 +123,10 @@ pub struct NavOrder {
     plan: Option<(Vec2, Arc<Field>)>,
     best: f32,
     since_best: f32,
+    /// Where the unit stood when it last moved its radius, once it has a plan.
+    anchor: Option<Vec2>,
+    /// The time since then, in seconds.
+    since_moved: f32,
     next_lost_replan: f64,
 }
 
@@ -154,6 +162,8 @@ pub struct MoveOrder {
     pub to: Vec2,
 }
 
+/// A unit's order ended where it stands: at its slot, settled near it in a crowd, or held back
+/// by other units for three seconds.
 #[derive(Message)]
 pub struct Arrived {
     pub unit: Entity,
@@ -235,6 +245,8 @@ fn poll_tasks(
                     if order.slot() != Some(slot) {
                         order.best = f32::INFINITY;
                         order.since_best = 0.0;
+                        order.anchor = None;
+                        order.since_moved = 0.0;
                     }
                     order.plan = Some((slot, field));
                     routed.push(unit);
@@ -287,6 +299,8 @@ fn read_orders(
                 plan: None,
                 best: f32::INFINITY,
                 since_best: 0.0,
+                anchor: None,
+                since_moved: 0.0,
                 next_lost_replan: previous.map_or(0.0, |order| order.next_lost_replan),
             });
             units.push(unit);
@@ -426,8 +440,19 @@ fn steer(
             } else {
                 order.since_best += dt;
             }
-            let close_or_settled =
-                distance <= 0.5 * radius || (distance <= 4.0 * radius && order.since_best >= 1.0);
+            // A crowd can hold a unit farther than four radii from its slot: a jam, or a slot
+            // past units that have settled in a narrow street.
+            match order.anchor {
+                Some(anchor) if anchor.distance(at) <= radius => order.since_moved += dt,
+                _ => {
+                    order.anchor = Some(at);
+                    order.since_moved = 0.0;
+                }
+            }
+            let held_back = order.since_moved >= HELD_BACK_S;
+            let close_or_settled = distance <= 0.5 * radius
+                || (distance <= 4.0 * radius && order.since_best >= 1.0)
+                || held_back;
             // A live plan or a newly polled snapshot may have an invalid slot
             // while the grid-change refresh is still pending.
             if close_or_settled && grid.passable(slot.to_array(), radius) {
@@ -509,6 +534,15 @@ mod tests {
                 .id()
         }
 
+        /// Puts `unit` at `at` at once, where steering sees it in the next frame.
+        pub(super) fn teleport(&mut self, unit: Entity, at: Vec2) {
+            let transform = Transform::from_xyz(at.x, 0.0, at.y);
+            self.app
+                .world_mut()
+                .entity_mut(unit)
+                .insert((transform, GlobalTransform::from(transform)));
+        }
+
         pub(super) fn grid(&mut self) -> Mut<'_, NavGrid> {
             self.app.world_mut().resource_mut::<NavGrid>()
         }
@@ -533,6 +567,8 @@ mod tests {
                 plan: Some((slot, Arc::new(field))),
                 best: f32::INFINITY,
                 since_best: 0.0,
+                anchor: None,
+                since_moved: 0.0,
                 next_lost_replan: 0.0,
             });
             unit
@@ -750,6 +786,42 @@ mod tests {
         // Within half of 3 m, not half of 10 m.
         let off = walk.position(unit).distance(walk.slots[&unit]);
         assert!(off <= 1.5, "arrived {off} m from its slot");
+    }
+
+    /// Orders a unit 41 m along x and, after each frame, puts it where `at` says for that
+    /// frame, as a crowd would hold it. Returns the frame it arrived in, if within 60.
+    fn arrival_when_held(at: impl Fn(u32) -> Vec2) -> Option<u32> {
+        let mut walk = Walk::new();
+        let unit = walk.spawn(at(0).x, at(0).y);
+        walk.step();
+        walk.order(&[unit], Vec2::new(20.5, 0.5));
+        for frame in 1..=60 {
+            walk.step_after_tasks();
+            if !walk.arrived.is_empty() {
+                assert_eq!(walk.arrived, vec![unit]);
+                assert!(walk.failed.is_empty());
+                assert!(walk.app.world().get::<NavOrder>(unit).is_none());
+                assert_eq!(walk.direction(unit), Vec2::ZERO);
+                return Some(frame);
+            }
+            walk.teleport(unit, at(frame));
+        }
+        None
+    }
+
+    #[test]
+    fn a_unit_held_back_far_from_its_slot_stops_where_it_is() {
+        let frame = arrival_when_held(|_| Vec2::new(-20.5, 0.5));
+        // Frames of 100 ms: the plan lands in the second, then three seconds pass.
+        let frame = frame.expect("the order never ended");
+        assert!((30..=35).contains(&frame), "arrived in frame {frame}");
+    }
+
+    #[test]
+    fn a_unit_that_creeps_on_keeps_its_order() {
+        // 0.6 m every 3 s, more than its radius of 0.5 m.
+        let creeping = |frame: u32| Vec2::new(-20.5 + 0.02 * frame as f32, 0.5);
+        assert_eq!(arrival_when_held(creeping), None);
     }
 
     #[test]
