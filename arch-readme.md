@@ -761,13 +761,13 @@ The doc comments there are the reference; this is the map.
 
 | | |
 |---|---|
-| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style, full }`, built with `MapPlugin::new(area)` |
+| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style, full, open_schedule }`, built with `MapPlugin::new(area)` |
 | Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }` |
 | Send | `OpenFullMap`, `CloseFullMap`, `SetMapBackground` |
 | Receive | `MapClicked { at, button, panel, drag }` |
 | Resources | `FullMapOpen`, `FullMapView`, `MapPointer`, `MapStats { dots, paint_ms }` |
-| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Paint}` sets |
-| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `Layers`, `MapStyle`, `MapBackground` |
+| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Open, Slide, Paint}` sets; `FullMapFrame` and `FullMapChrome::{Top, Bottom}` for your nodes |
+| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `Layers`, `MapStyle`, `MapBackground` |
 | Flags | none |
 
 - **One conversion.** The map shows a square of the world, +X to the right and
@@ -800,16 +800,30 @@ The doc comments there are the reference; this is the map.
   minimap takes the pointer from it, and a hidden minimap has none. Hold
   `MapSystems::Input` only to silence the map for another reason; held,
   `MapPointer` keeps its value and nothing is sent.
-- **Keys.** The open full map takes `InputFocus` and gives it back on closing
+- **The full map waits hidden** from start-up and opens in place, so its nodes
+  and yours keep their layout between openings. Around its `FullMapFrame`
+  (`height` tall, `span`'s shape, clipped) are two empty slots,
+  `FullMapChrome::Top` and `Bottom`, `gap` pixels off, for your title and hints;
+  `z` is its `GlobalZIndex`. Add your nodes to them after `Startup`.
+- **Open and slide.** `KeySlide` (`KeySlide::arrows()`) slides the open map
+  while its keys are held. `MapSystems::Open` then `Slide` run in
+  `open_schedule` (`PostUpdate`); to have the frame your key opens the map count
+  as open for your own systems, set `Update` and order them around your toggle.
+  Hold `Slide` while the keys are for something else, but never `Open`: a close
+  must go through.
+- **Keys.** By default (`FullMapKeys::Hold`) the open full map takes `InputFocus` and gives it back on closing
   only if it still has focus (including its descendants). The caller must not
   open a lower layer while a higher layer has focus. All focused keyboard events
   stop at the map; only Escape closes it. `ButtonInput<KeyCode>` still reports
   raw keys, so an Escape action of your own needs `map_closed()` and must
-  not run on the same press that closed the map.
+  not run on the same press that closed the map. With `FullMapKeys::Pass`, for
+  a map your game's keys go on under, it takes no focus, never writes
+  `InputFocus`, and closes only on `CloseFullMap`.
 - **Painting.** Dots repaint every 100 ms (`repaint_every`), the camera's
   outline when it moves; `MapStats` is for your trace. The background arrives
   by message, as an image or as a colour function painted off-thread.
-- The full map sits at `GlobalZIndex(900)`, under `gt_settings`' screen.
+- The full map sits at `GlobalZIndex(900)` by default, under `gt_settings`'
+  screen.
 - **What it needs:** `DefaultPlugins` with Bevy's `ui_picking` feature (the
   `3d` profile has it), and `multi_threaded` for off-thread colour background
   painting. To be seen, `bevy_ui_render` and a UI camera.

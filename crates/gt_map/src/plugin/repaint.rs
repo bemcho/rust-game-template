@@ -4,6 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 
+use super::full::FullMapOpen;
 use super::layers::{MapImages, Panel};
 use super::{Config, FullMapView, MapStats};
 use crate::outline::{Ray, ground_quad};
@@ -46,6 +47,7 @@ impl OutlineMemo {
 pub(super) struct Canvas<'w, 's> {
     config: Res<'w, Config>,
     full_view: Res<'w, FullMapView>,
+    open: Option<Res<'w, FullMapOpen>>,
     layers: Res<'w, MapImages>,
     panels: Query<'w, 's, &'static Panel>,
     images: ResMut<'w, Assets<Image>>,
@@ -53,8 +55,13 @@ pub(super) struct Canvas<'w, 's> {
 }
 
 impl Canvas<'_, '_> {
+    /// Whether a view is to be painted: the full map's panel is always there,
+    /// so it counts only while open.
     fn shows(&self, view: MapPanel) -> bool {
-        self.panels.iter().any(|panel| panel.0 == view)
+        match view {
+            MapPanel::Full => self.open.is_some(),
+            MapPanel::Minimap => self.panels.iter().any(|panel| panel.0 == view),
+        }
     }
 
     /// Clears a layer, paints it afresh and adds the time that took to the
@@ -535,6 +542,23 @@ mod tests {
         app.world_mut().write_message(OpenFullMap);
         app.update();
         assert_eq!(pixel(&app, &images(&app).full_dots, 511, 511), RED);
+    }
+
+    #[test]
+    fn a_closed_full_map_paints_nothing_and_opens_painted() {
+        let mut app = app();
+        red_dot(&mut app);
+        camera_overhead(&mut app);
+        // Ten frames include several dot ticks.
+        for _ in 0..10 {
+            app.update();
+        }
+        assert!(is_clear(&app, &images(&app).full_dots));
+        assert!(is_clear(&app, &images(&app).full_outline));
+        app.world_mut().write_message(OpenFullMap);
+        app.update();
+        assert_eq!(pixel(&app, &images(&app).full_dots, 511, 511), RED);
+        assert!(!is_clear(&app, &images(&app).full_outline));
     }
 
     #[test]

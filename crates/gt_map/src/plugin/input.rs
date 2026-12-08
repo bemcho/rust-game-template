@@ -210,14 +210,17 @@ pub(super) fn click_minimap(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::ecs::entity::EntityHashMap;
     use bevy::picking::backend::HitData;
     use bevy::picking::hover::HoverMap;
     use bevy::picking::pointer::PointerId;
+    use bevy::time::TimeUpdateStrategy;
 
     use super::super::full::{CloseFullMap, FullMapOpen, OpenFullMap};
     use super::super::layers::{Panel, Sheet};
-    use super::super::{FullMap, MapPlugin, MapSystems, Minimap, headless};
+    use super::super::{FullMap, KeySlide, MapPlugin, MapSystems, Minimap, headless};
     use super::*;
     use crate::area::MapArea;
 
@@ -570,6 +573,32 @@ mod tests {
         assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
         drag(&mut app, MouseButton::Right);
         assert_sheet(&mut app, [-40.0, -50.0, 200.0]);
+    }
+
+    #[test]
+    fn holding_the_slide_set_holds_only_the_keys() {
+        let mut app = app_with(MapPlugin {
+            full: FullMap {
+                slide: Some(KeySlide::arrows()),
+                ..FullMap::default()
+            },
+            ..MapPlugin::new(MapArea::centred(4096.0))
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )))
+        .configure_sets(PostUpdate, MapSystems::Slide.run_if(|| false));
+        open(&mut app);
+        app.world_mut().resource_mut::<FullMapView>().0.zoom = 2.0;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowRight);
+        app.update();
+        app.update();
+        assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
+        point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
+        scroll(&mut app, 1.0);
+        assert!((sheet(&mut app)[2] - 260.0).abs() < 1e-3);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The Bevy side: the plugin and its config, the system sets and the stats.
 //! The images and panels are in `layers`, the background in `background`, the
 //! dots and the camera's outline in `repaint`, the pointer and clicks in
-//! `input`, the full map in `full`.
+//! `input`, the full map, its opening and its key slide in `full`.
 
 mod background;
 mod full;
@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use bevy::asset::AssetEventSystems;
 use bevy::camera::CameraUpdateSystems;
+use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel};
 use bevy::input::InputSystems;
 use bevy::picking::PickingSystems;
 use bevy::prelude::*;
@@ -24,7 +25,7 @@ use crate::area::MapArea;
 use crate::view::MapView;
 
 pub use background::{MapBackground, SetMapBackground};
-pub use full::{CloseFullMap, FullMapOpen, OpenFullMap, map_closed};
+pub use full::{CloseFullMap, FullMapChrome, FullMapFrame, FullMapOpen, OpenFullMap, map_closed};
 pub use input::{MapClicked, MapPointer, pointer_off_map};
 pub use layers::Minimap;
 pub use repaint::{MapCamera, MapDot};
@@ -56,6 +57,10 @@ pub struct MapPlugin {
     pub style: MapStyle,
     /// How the full map is framed and driven.
     pub full: FullMap,
+    /// Where [`MapSystems::Open`] and [`MapSystems::Slide`] run: `PostUpdate`,
+    /// or earlier for a game whose own systems must see the map open or closed
+    /// the same frame.
+    pub open_schedule: InternedScheduleLabel,
 }
 
 /// How the full map is framed and driven.
@@ -70,15 +75,80 @@ pub struct FullMap {
     pub home: Option<[f32; 2]>,
     /// The button whose drag pans; `None` never pans.
     pub drag_pan: Option<MouseButton>,
+    /// The frame's height, border included; `span` gives its width.
+    pub height: Val,
+    /// The space between the frame and the slots above and below, in pixels.
+    pub gap: f32,
+    /// The full map's `GlobalZIndex`.
+    pub z: i32,
+    /// Who has the keys while it is open.
+    pub keys: FullMapKeys,
+    /// The keys that slide the open map; `None` slides with none.
+    pub slide: Option<KeySlide>,
 }
 
 impl Default for FullMap {
-    /// The whole square map, panned by a left drag.
+    /// The whole square map over the window, panned by a left drag, holding the
+    /// keys.
     fn default() -> Self {
         Self {
             span: [1.0, 1.0],
             home: None,
             drag_pan: Some(MouseButton::Left),
+            height: Val::VMin(90.0),
+            gap: 0.0,
+            // Over the game's UI, and under a settings screen at 1000.
+            z: 900,
+            keys: FullMapKeys::Hold,
+            slide: None,
+        }
+    }
+}
+
+/// Who has the keys while the full map is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FullMapKeys {
+    /// The map: it takes `InputFocus` and gives it back, Escape closes it and
+    /// focused keys stop at it.
+    #[default]
+    Hold,
+    /// The game: the map never writes `InputFocus`, and no key closes it.
+    Pass,
+}
+
+/// Keys that slide the open full map while they are held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeySlide {
+    /// Slides the view towards the left of the map.
+    pub left: KeyCode,
+    /// Slides the view towards the right of the map.
+    pub right: KeyCode,
+    /// Slides the view towards the top of the map.
+    pub up: KeyCode,
+    /// Slides the view towards the bottom of the map.
+    pub down: KeyCode,
+    /// Either of these held slides faster.
+    pub fast: [KeyCode; 2],
+    /// Visible frames slid a second.
+    pub per_second: f32,
+    /// How many times faster with a `fast` key.
+    pub fast_times: f32,
+    /// The longest frame taken at its word, in seconds.
+    pub max_step: f32,
+}
+
+impl KeySlide {
+    /// The arrow keys, half a frame a second, three times that with Shift.
+    pub fn arrows() -> Self {
+        Self {
+            left: KeyCode::ArrowLeft,
+            right: KeyCode::ArrowRight,
+            up: KeyCode::ArrowUp,
+            down: KeyCode::ArrowDown,
+            fast: [KeyCode::ShiftLeft, KeyCode::ShiftRight],
+            per_second: 0.5,
+            fast_times: 3.0,
+            max_step: 0.1,
         }
     }
 }
@@ -139,6 +209,7 @@ impl MapPlugin {
             zoom_max: 4.0,
             style: MapStyle::default(),
             full: FullMap::default(),
+            open_schedule: PostUpdate.intern(),
         }
     }
 
@@ -180,7 +251,13 @@ impl MapPlugin {
                 self.repaint_every
             ));
         }
-        let FullMap { span, home, .. } = self.full;
+        let FullMap {
+            span,
+            home,
+            gap,
+            slide,
+            ..
+        } = self.full;
         if !span.iter().all(|&share| share > 0.0 && share <= 1.0) {
             return Err(format!(
                 "MapPlugin.full.span must be above 0 and at most 1, not {span:?}"
@@ -193,6 +270,30 @@ impl MapPlugin {
                 "MapPlugin.full.home must be a point on the map, not {home:?}"
             ));
         }
+        if !(gap.is_finite() && gap >= 0.0) {
+            return Err(format!(
+                "MapPlugin.full.gap must be finite and at least 0, not {gap}"
+            ));
+        }
+        if let Some(slide) = slide {
+            let slid = |field: &str, value: f32, ok: bool, wants: &str| {
+                if value.is_finite() && ok {
+                    return Ok(());
+                }
+                Err(format!(
+                    "MapPlugin.full.slide.{field} must be finite and {wants}, not {value}"
+                ))
+            };
+            let KeySlide {
+                per_second,
+                fast_times,
+                max_step,
+                ..
+            } = slide;
+            slid("per_second", per_second, per_second > 0.0, "above 0")?;
+            slid("fast_times", fast_times, fast_times >= 1.0, "at least 1")?;
+            slid("max_step", max_step, max_step > 0.0, "above 0")?;
+        }
         Ok(())
     }
 }
@@ -204,7 +305,13 @@ pub enum MapSystems {
     /// [`MapPointer`], clicks, the wheel and drags. While a game holds it,
     /// [`MapPointer`] keeps its value and nothing is sent.
     Input,
-    /// In `PostUpdate`: opening and closing, the panels and what they show.
+    /// In [`MapPlugin::open_schedule`]: [`OpenFullMap`] and [`CloseFullMap`]
+    /// take effect. The map never holds it, so a close always goes through.
+    Open,
+    /// In [`MapPlugin::open_schedule`], after `Open`: the [`KeySlide`] moves the
+    /// view. Hold it while the keys are for something else.
+    Slide,
+    /// In `PostUpdate`: the panels and what they show.
     Paint,
 }
 
@@ -227,6 +334,7 @@ fn headless(plugin: MapPlugin) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Image>()
+        .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<AccumulatedMouseScroll>()
         .init_resource::<MouseScrollPixelsPerLine>()
@@ -269,14 +377,33 @@ impl Plugin for MapPlugin {
                     .chain()
                     .in_set(MapSystems::Input),
             )
-            .configure_sets(PostUpdate, MapSystems::Paint)
-            .add_systems(Startup, layers::create_images)
+            .configure_sets(
+                self.open_schedule,
+                (MapSystems::Open, MapSystems::Slide).chain(),
+            )
+            .add_systems(
+                self.open_schedule,
+                (
+                    full::open_and_close.in_set(MapSystems::Open),
+                    full::slide_full_map.in_set(MapSystems::Slide),
+                ),
+            )
+            // These matter when `open_schedule` is `PostUpdate`.
+            .configure_sets(
+                PostUpdate,
+                (MapSystems::Open, MapSystems::Slide)
+                    .before(MapSystems::Paint)
+                    .before(UiSystems::Layout),
+            )
+            .add_systems(
+                Startup,
+                (layers::create_images, full::spawn_full_map).chain(),
+            )
             .add_systems(
                 PostUpdate,
                 (
                     background::receive_background,
                     layers::add_minimap_panels,
-                    full::open_and_close.before(UiSystems::Layout),
                     background::show_background,
                     full::place_sheet.before(UiSystems::Layout),
                     layers::warn_stretched_minimaps,
@@ -293,7 +420,6 @@ impl Plugin for MapPlugin {
                     .after(CameraUpdateSystems)
                     .before(AssetEventSystems)
                     .after(layers::add_minimap_panels)
-                    .after(full::open_and_close)
                     .in_set(MapSystems::Paint),
             );
     }
@@ -581,8 +707,15 @@ mod tests {
             span: [1.0, 1.0],
             home: None,
             drag_pan: Some(MouseButton::Left),
+            height: Val::VMin(90.0),
+            gap: 0.0,
+            z: 900,
+            keys: FullMapKeys::Hold,
+            slide: None,
         };
-        assert_eq!(MapPlugin::new(MapArea::centred(256.0)).full, todays);
+        let plugin = MapPlugin::new(MapArea::centred(256.0));
+        assert_eq!(plugin.full, todays);
+        assert_eq!(plugin.open_schedule, PostUpdate.intern());
     }
 
     #[test]
@@ -679,6 +812,43 @@ mod tests {
             },
             "MapPlugin.repaint_every",
         );
+        let full = |full| MapPlugin { full, ..d() };
+        for gap in [-1.0, f32::NAN] {
+            let spaced = FullMap {
+                gap,
+                ..FullMap::default()
+            };
+            bad(full(spaced), "MapPlugin.full.gap");
+        }
+        let slid = |slide| {
+            full(FullMap {
+                slide: Some(slide),
+                ..FullMap::default()
+            })
+        };
+        let arrows = KeySlide::arrows();
+        bad(
+            slid(KeySlide {
+                per_second: 0.0,
+                ..arrows
+            }),
+            "MapPlugin.full.slide.per_second",
+        );
+        bad(
+            slid(KeySlide {
+                fast_times: 0.5,
+                ..arrows
+            }),
+            "MapPlugin.full.slide.fast_times",
+        );
+        bad(
+            slid(KeySlide {
+                max_step: 0.0,
+                ..arrows
+            }),
+            "MapPlugin.full.slide.max_step",
+        );
+        assert_eq!(slid(arrows).validate(), Ok(()));
         bad(MapPlugin::new(MapArea::centred(-1.0)), "MapArea.size");
         assert_eq!(d().validate(), Ok(()));
     }
