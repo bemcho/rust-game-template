@@ -53,6 +53,18 @@ impl Reacts {
         self.active = Some(Active::new(what.to_bits(), home, &self.rule, edge));
         self.calm_left = 0.0;
     }
+
+    /// The reaction under way is over for `end`, if any: the calm starts, and
+    /// the report for the game is returned.
+    pub(super) fn stop(&mut self, end: ReactionEnd, npc: Entity) -> Option<ReactionEnded> {
+        let active = self.active.take()?;
+        self.calm_left = self.rule.calm_s;
+        Some(ReactionEnded {
+            npc,
+            what: Entity::from_bits(active.what),
+            end,
+        })
+    }
 }
 
 /// A game says an NPC noticed `what` now, whatever the distance: a shot heard,
@@ -152,7 +164,15 @@ pub(super) fn look_around(
         // The sensing clock runs only while the set does, so a held set or a
         // paused clock freezes the wait. It runs on while a reaction does,
         // though a reacting NPC has no time to look.
-        let left = reacts.look_left.unwrap_or_else(|| sense.0 * spread(entity)) - dt;
+        let left = match reacts.look_left {
+            Some(left) => left - dt,
+            // The clock starts on the first frame that passes time, with its
+            // whole phase ahead and nothing taken off it: one long first frame
+            // cannot bring a whole crowd's first look at once.
+            None if dt > 0.0 => sense.0 * spread(entity),
+            // A paused frame changes no clock.
+            None => continue,
+        };
         // The wait never runs negative, so a long reaction or calm leaves no
         // burst of looks behind it.
         reacts.look_left = Some(left.max(0.0));
@@ -167,12 +187,16 @@ pub(super) fn look_around(
                 continue;
             }
         }
-        if left > 0.0 {
+        // A due look waits for a frame that passes time: a paused frame neither
+        // looks nor sets the clock back up.
+        if left > 0.0 || dt == 0.0 {
             continue;
         }
         // The overshoot carries, so a crowd of looks keeps its rate at one
         // `sense_every` each; no frame takes a second look.
         reacts.look_left = Some((left + sense.0).max(0.0));
+        // `notice` is edge to edge, so the query reaches the NPC's own radius
+        // past it (the index adds each body's own radius).
         let seen = index
             .near(at, rule.notice + body.radius)
             .map(|(entity, at, radius, tags)| Seen {
@@ -239,11 +263,6 @@ pub(super) fn react(
                 },
             );
             if let Some(ended) = end(&rule, &active, at.to_array(), body.radius, thing) {
-                let what = Entity::from_bits(active.what);
-                reacts.active = None;
-                reacts.calm_left = rule.calm_s;
-                *wanted = NpcMove::default();
-                state.set_if_neq(NpcState::Idle);
                 // The routine's clocks start afresh: a walker that fled far
                 // from its next point must not be declared stuck on the way
                 // back.
@@ -253,13 +272,13 @@ pub(super) fn react(
                 if let Some(mut follow) = follow {
                     follow.restart_clock();
                 }
-                commands.command_scope(|mut commands| {
-                    commands.write_message(ReactionEnded {
-                        npc: entity,
-                        what,
-                        end: ended,
+                if let Some(report) = reacts.stop(ended, entity) {
+                    commands.command_scope(|mut commands| {
+                        commands.write_message(report);
                     });
-                });
+                }
+                *wanted = NpcMove::default();
+                state.set_if_neq(NpcState::Idle);
                 return;
             }
             // A gone thing ended above, so there is one to head for.
@@ -559,6 +578,77 @@ mod tests {
     }
 
     #[test]
+    fn the_reaction_count_describes_this_frame() {
+        let mut run = Run::new();
+        let deer = run.reacter(
+            Npc::new(1.5, 7.0),
+            Vec2::ZERO,
+            Reacts::new(Reaction::flee(THREAT)),
+        );
+        let far = run.tagged(Vec2::new(200.0, 0.0), 0.5, THREAT);
+
+        // Started this frame: counted this frame.
+        run.app.world_mut().write_message(Notice {
+            npc: deer,
+            what: far,
+        });
+        run.frame();
+        assert_eq!(run.state(deer), NpcState::Fleeing(far));
+        assert_eq!(run.reacting(), 1);
+
+        // Ended this frame: no longer counted this frame.
+        run.app.world_mut().despawn(far);
+        run.frame();
+        assert_eq!(run.reactions_of(deer), [(far, ReactionEnd::Gone)]);
+        assert_eq!(run.reacting(), 0);
+    }
+
+    #[test]
+    fn a_reacting_npc_that_loses_its_body_ends_the_reaction() {
+        let mut run = Run::new();
+        let wolf = run.reacter(
+            Npc::new(1.5, 7.0),
+            Vec2::ZERO,
+            Reacts::new(Reaction::chase(PREY)),
+        );
+        let deer = run.tagged(Vec2::new(15.0, 0.0), 0.5, PREY);
+        run.frames(10);
+        assert_eq!(run.state(wolf), NpcState::Chasing(deer));
+        assert_eq!(run.reacting(), 1);
+
+        // Its body taken away: there is nothing left to react from.
+        run.app.world_mut().entity_mut(wolf).remove::<Body>();
+        run.frame();
+
+        assert_eq!(run.reactions_of(wolf), [(deer, ReactionEnd::Gone)]);
+        assert_eq!(run.state(wolf), NpcState::Idle);
+        assert_eq!(run.velocity(wolf), Vec2::ZERO);
+        assert_eq!(run.reacting(), 0);
+        assert!(!run.get::<Reacts>(wolf).reacting());
+
+        // And a place to stand taken away ends it the same way.
+        let hunter = run.reacter(
+            Npc::new(1.5, 7.0),
+            Vec2::new(0.0, 100.0),
+            Reacts::new(Reaction::chase(PREY)),
+        );
+        let prey = run.tagged(Vec2::new(0.0, 110.0), 0.5, PREY);
+        frames_until(&mut run, 10, |run| !run.noticed_by(hunter).is_empty());
+        assert_eq!(run.state(hunter), NpcState::Chasing(prey));
+
+        run.app
+            .world_mut()
+            .entity_mut(hunter)
+            .remove::<GlobalTransform>();
+        run.frame();
+
+        assert_eq!(run.reactions_of(hunter), [(prey, ReactionEnd::Gone)]);
+        assert_eq!(run.state(hunter), NpcState::Idle);
+        assert_eq!(run.reacting(), 0);
+        assert!(!run.get::<Reacts>(hunter).reacting());
+    }
+
+    #[test]
     fn notice_starts_a_reaction_at_any_distance() {
         let mut run = Run::new();
         let deer = run.reacter(
@@ -644,6 +734,33 @@ mod tests {
     }
 
     #[test]
+    fn a_big_npc_notices_to_its_own_edge() {
+        let mut run = Run::new();
+        // 5 m across, so a body 26 m from its centre is 20.5 m off edge to
+        // edge, inside the 23 m its rule notices.
+        let big = run
+            .app
+            .world_mut()
+            .spawn((
+                Npc::new(1.5, 7.0),
+                Body {
+                    radius: 5.0,
+                    tags: 0,
+                },
+                place(Vec2::ZERO),
+                Reacts::new(Reaction::flee(THREAT)),
+            ))
+            .id();
+        let threat = run.tagged(Vec2::new(26.0, 0.0), 0.5, THREAT);
+
+        let frame = frames_until(&mut run, 10, |run| !run.noticed_by(big).is_empty());
+
+        assert!(frame <= 6, "{frame} frames to its first look");
+        assert_eq!(run.noticed_by(big), [threat]);
+        assert_eq!(run.state(big), NpcState::Fleeing(threat));
+    }
+
+    #[test]
     fn a_held_set_freezes_the_sensing_clock() {
         let mut run = Run::new();
         let npc = run.reacter(
@@ -695,6 +812,50 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_frame_does_not_look_around() {
+        let mut run = Run::new();
+        // A flight with no calm after it, so a paused frame with the look due
+        // is the only thing between it and a look.
+        let rule = Reaction {
+            calm_s: 0.0,
+            ..Reaction::flee(THREAT)
+        };
+        let deer = run.reacter(Npc::new(1.5, 7.0), Vec2::ZERO, Reacts::new(rule));
+        let far = run.tagged(Vec2::new(200.0, 0.0), 0.5, THREAT);
+        run.app.world_mut().write_message(Notice {
+            npc: deer,
+            what: far,
+        });
+
+        // The clock runs out while the flight keeps the look from happening.
+        run.frames(10);
+        assert_eq!(run.state(deer), NpcState::Fleeing(far));
+        let clock = |run: &Run| run.get::<Reacts>(deer).look_left.expect("a clock");
+        assert_eq!(clock(&run), 0.0, "the look is due");
+
+        // A threat by its new side, then a pause: the flight ends on the paused
+        // frame, and the due look waits for a frame that passes time.
+        let beside = run.at(deer) + Vec2::new(-4.5, 0.0);
+        let near = run.tagged(beside, 0.5, THREAT);
+        run.app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        run.app.world_mut().despawn(far);
+        run.frame();
+        assert_eq!(run.reactions_of(deer), [(far, ReactionEnd::Gone)]);
+        run.frames(5);
+        assert_eq!(clock(&run), 0.0, "the clock was set back up while paused");
+        assert_eq!(run.noticed_by(deer), [far], "a look while paused");
+
+        // Unpaused, the look it was due happens at once.
+        run.app
+            .world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .unpause();
+        run.frame();
+        assert_eq!(run.noticed_by(deer), [far, near]);
+        assert_eq!(run.state(deer), NpcState::Fleeing(near));
+    }
+
+    #[test]
     fn with_no_reaction_and_no_routine_it_stands() {
         let mut run = Run::new();
         // A flight a fresh rule drops: nothing else steers it, so the flight's
@@ -728,7 +889,8 @@ mod tests {
                 Npc::new(2.0, 4.0),
                 body(0.5),
                 place(Vec2::new(0.0, 100.0)),
-                WalkRoute::new(to_x(20.0)),
+                // Its point beside it, so its first step is at its full pace.
+                WalkRoute::new(Route::new(vec![[20.0, 100.0]], Ends::Stop).unwrap()),
                 Reacts::new(Reaction::flee(THREAT)),
             ))
             .id();
@@ -896,6 +1058,36 @@ mod tests {
             (most - fewest) as f32 <= mean / 3.0,
             "{fewest} to {most} looks in a frame of {mean:.0}: {per_frame:?}"
         );
+    }
+
+    #[test]
+    fn one_long_frame_does_not_look_at_a_whole_crowd() {
+        let mut run = Run::new();
+        // 100 NPCs, each with a threat of its own a metre off.
+        let crowd: Vec<Entity> = (0..100)
+            .map(|i| {
+                let at = Vec2::new((i % 10) as f32 * 5.0, (i / 10) as f32 * 5.0);
+                run.tagged(at + Vec2::new(1.0, 0.0), 0.5, THREAT);
+                run.reacter(Npc::new(1.5, 7.0), at, Reacts::new(Reaction::flee(THREAT)))
+            })
+            .collect();
+
+        // A 250 ms first frame brings on only the look whose phase is 0: the
+        // frame that starts a clock takes no time off it.
+        run.long_frame(250);
+        assert!(
+            run.noticed.len() <= 1,
+            "{} saw it at once",
+            run.noticed.len()
+        );
+
+        // Then 50 ms frames, and each of the crowd looks once as its phase
+        // comes.
+        run.frames(5);
+        assert_eq!(run.noticed.len(), crowd.len());
+        for &npc in &crowd {
+            assert_eq!(run.noticed_by(npc).len(), 1, "{npc} looked twice");
+        }
     }
 
     #[test]

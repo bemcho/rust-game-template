@@ -8,6 +8,9 @@ use crate::{Ends, FollowEnd, ReactionEnd, Route, RouteEnd};
 
 const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
 
+/// The time one frame of a test passes, 50 ms.
+const FRAME: Duration = Duration::from_millis(50);
+
 /// A rectangle on the ground the test motor lets nobody step into.
 #[derive(Component)]
 struct Wall {
@@ -62,9 +65,7 @@ impl Run {
     pub fn new() -> Run {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TransformPlugin, NpcPlugin::new()))
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-                50,
-            )))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
             .init_resource::<Held>()
             .configure_sets(Update, NpcSystems.run_if(|held: Res<Held>| !held.0))
             .add_systems(Update, motor.after(NpcSystems));
@@ -117,6 +118,17 @@ impl Run {
     /// way.
     pub fn hold(&mut self, held: bool) {
         self.app.world_mut().resource_mut::<Held>().0 = held;
+    }
+
+    /// One frame that passes `millis` milliseconds, then the usual 50 ms
+    /// frames again.
+    pub fn long_frame(&mut self, millis: u64) {
+        let long = TimeUpdateStrategy::ManualDuration(Duration::from_millis(millis));
+        self.app.world_mut().insert_resource(long);
+        self.frame();
+        self.app
+            .world_mut()
+            .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
     }
 
     /// An NPC of radius 0.5 m at `at`, walking `route`.

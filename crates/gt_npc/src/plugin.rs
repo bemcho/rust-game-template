@@ -14,8 +14,8 @@ pub use follow::{Follow, FollowEnded};
 pub use react::{Notice, Noticed, ReactionEnded, Reacts};
 pub use route::WalkRoute;
 
-use crate::RouteEnd;
 use crate::grid::{BodyGrid, Entry};
+use crate::{ReactionEnd, RouteEnd};
 
 /// The largest radius a [`Body`] may have, metres.
 const MAX_RADIUS: f32 = 100.0;
@@ -336,22 +336,25 @@ type CheckedNpc<'a> = (
     Option<&'a GlobalTransform>,
     Has<WalkRoute>,
     Option<&'a Follow>,
-    Option<&'a Reacts>,
+    Option<&'a mut Reacts>,
     &'a mut NpcMove,
     &'a mut NpcState,
 );
 
 /// Warns once about each NPC, follow, reaction rule and body that is left out,
-/// stands the NPCs that are unusable or have no behaviour, and counts the
-/// usable ones.
+/// stands the NPCs that are unusable or have no behaviour, ends a reaction one
+/// of them can no longer act from, and counts the usable ones.
 fn check_npcs(
     mut npcs: Query<CheckedNpc>,
     bodies: Query<(Entity, &Body, &GlobalTransform), Without<Npc>>,
     mut warned: Local<HashSet<Entity>>,
+    mut ended: MessageWriter<ReactionEnded>,
     mut stats: ResMut<NpcStats>,
 ) {
     stats.npcs = 0;
-    for (entity, npc, body, transform, walks, follow, reacts, mut wanted, mut state) in &mut npcs {
+    for (entity, npc, body, transform, walks, follow, mut reacts, mut wanted, mut state) in
+        &mut npcs
+    {
         let checked = usable(npc, body, transform);
         match checked {
             Ok(_) => stats.npcs += 1,
@@ -364,16 +367,27 @@ fn check_npcs(
             warn_once(&mut warned, entity, field);
         }
         // A rule names its own bad field, so it is warned about as it worded it.
-        let bad_rule = reacts.and_then(|reacts| reacts.rule().validate().err());
+        let bad_rule = reacts
+            .as_ref()
+            .and_then(|reacts| reacts.rule().validate().err());
         if let Some(error) = &bad_rule
             && first_time(&mut warned, entity)
         {
             warn!("{entity} is left out: {error}");
         }
+        // A reaction cannot outlive the body or position it reacts from: left
+        // under way, it would never end.
+        if checked.is_err()
+            && let Some(report) = reacts
+                .as_mut()
+                .and_then(|reacts| reacts.stop(ReactionEnd::Gone, entity))
+        {
+            ended.write(report);
+        }
         let follows = follow.is_some() && bad_follow.is_none();
         // A rule steers only while its reaction is under way: a `Reacts`
         // waiting for a look has nothing to want.
-        let reacting = reacts.is_some_and(Reacts::reacting);
+        let reacting = reacts.as_ref().is_some_and(|reacts| reacts.reacting());
         if checked.is_err() || !(walks || follows || reacting) {
             *wanted = NpcMove::default();
             state.set_if_neq(NpcState::Idle);

@@ -49,7 +49,8 @@ pub enum ReactionEnd {
     Caught,
     /// What it chased or gathered at got farther than `forget`.
     Lost,
-    /// It is no more, or a flight or chase found no watched tag left on it.
+    /// It is no more, a flight or chase found no watched tag left on it, or
+    /// the reacting NPC lost the body or position it reacts from.
     Gone,
     /// The chase went too far from where it started.
     Leashed,
