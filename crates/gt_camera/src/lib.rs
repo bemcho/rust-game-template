@@ -7,9 +7,9 @@ mod orbit;
 mod pan;
 mod plugin;
 
-pub use orbit::Orbit;
+pub use orbit::{Orbit, ZoomPitch};
 pub use pan::edge_direction;
 pub use plugin::{
-    OrbitCamera, OrbitCameraAdjust, OrbitCameraMouse, OrbitCameraPlugin, OrbitCameraSystems,
-    OrbitControls, PanKeys,
+    DragPan, OrbitCamera, OrbitCameraAdjust, OrbitCameraMouse, OrbitCameraPan, OrbitCameraPlugin,
+    OrbitCameraSystems, OrbitControls, PanKeys,
 };
