@@ -211,7 +211,7 @@ The doc comments there are the reference; this is the map.
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
 | Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder` |
-| Feature | `screen` (on by default): the built-in settings screen |
+| Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text` and `ui_picking` |
 | Flags | `--settings <FILE>` |
 
 **What the game supplies**
@@ -238,6 +238,10 @@ The doc comments there are the reference; this is the map.
   plugins of `DefaultPlugins`. The built-in screen also needs UI rendering (the
   `bevy_ui_render` feature, which the `3d` profile lacks) and a font (Bevy's
   `default_font`, or `ScreenStyle::font`).
+- The screen's clicks are picking's. The crate adds no plugin for them: with
+  `screen` on, `DefaultPlugins` has `DefaultPickingPlugins`, and its `UiPlugin`
+  the UI picking backend. A game without `DefaultPlugins` adds `UiPlugin` and
+  `DefaultPickingPlugins` itself (without them the screen takes keys only).
 - `bevy_audio`, so on Linux the build needs the ALSA development package and
   the game `libasound.so.2`.
 
@@ -262,6 +266,9 @@ The doc comments there are the reference; this is the map.
 - On the screen: arrows, Tab and Shift+Tab, Enter, Delete (an action's default
   key), Esc and the mouse, none of them rebindable. Changes take effect on
   Apply; volumes are heard at once, and Back puts back what was not applied.
+- A click is the primary button (or a touch) pressed and released on the same
+  part of a button (its text, or its bare area), and acts on the release. The
+  screen blocks the pointer from what is behind it.
 - **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
   `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
   by writing `BaseVolume`, not the sink.
@@ -544,15 +551,10 @@ Where Bevy renamed a shader import or a shader def, fix `ground.wesl` and the
 `FLAGS` and `VALUES` lists in the test; run it with
 `cargo test -p gt_terrain --test ground_shader`,
 and expect the starters (which are Bevy code throughout) and the `src/plugin/`
-files of `gt_gpu` and `gt_settings` to change too. Two known spots in
-`gt_settings`:
-
-- Its screen reads clicks through `Interaction`, deprecated in 0.20. Once that
-  is gone, clicks move to picking and `bevy_ui_widgets`, which need more Bevy
-  features.
-- The settings file holds `KeyCode` names. A renamed variant fails the test
-  `every_key_name_is_pinned`; keep reading the old name, or players lose that
-  binding.
+files of `gt_gpu` and `gt_settings` to change too. One known spot in
+`gt_settings`: the settings file holds `KeyCode` names. A renamed variant fails
+the test `every_key_name_is_pinned`; keep reading the old name, or players lose
+that binding.
 
 `gt_collision`'s overlay is behind its `gizmos` feature, which the gate does not
 turn on. Check it too:

@@ -6,11 +6,13 @@ license.workspace = true
 
 [features]
 default = ["screen"]
-screen = ["bevy/bevy_ui", "bevy/bevy_text"]
+screen = ["bevy/bevy_ui", "bevy/bevy_text", "bevy/ui_picking"]
 
 [dependencies]
 bevy = { workspace = true, features = ["bevy_audio", "bevy_log", "bevy_window", "keyboard", "mouse"] }
 
 [dev-dependencies]
+# A camera and a font, to lay the screen out and click it with a real pointer.
+bevy = { workspace = true, features = ["bevy_camera", "bevy_mesh", "default_font"] }
 # Builds sinks without an audio device; keep on Bevy's rodio version.
 rodio = { version = "0.22", default-features = false }
