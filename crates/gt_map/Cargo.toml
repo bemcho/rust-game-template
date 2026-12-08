@@ -1,0 +1,9 @@
+[package]
+name = "gt_map"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_input_focus", "bevy_log", "bevy_picking", "bevy_ui"] }
+wgpu-types.workspace = true
