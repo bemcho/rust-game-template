@@ -1,7 +1,9 @@
 //! The ground of a big map under a top-down camera: the skeleton of the RTS
 //! starter. Make it your own here; `main.rs` only starts the app.
 
+mod buildings;
 mod land;
+pub mod sites;
 
 pub use land::height;
 
@@ -12,10 +14,13 @@ use gt_camera::{
     Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraPlugin, OrbitCameraSystems, OrbitControls,
     PanKeys,
 };
+use gt_collision::CollisionPlugin;
 use gt_gpu::{
     DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuFrameTime, GpuGovernorPlugin, GpuQuality,
     QualityCeiling,
 };
+// A dependency already, for the walk grid that is not wired in yet.
+use gt_path as _;
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin, TraceColumns};
 use gt_settings::{
     Actions, Binding, Defaults, DisplayMode, DisplaySettings, OpenSettings, PixelSize,
@@ -23,9 +28,14 @@ use gt_settings::{
 };
 use gt_terrain::{TerrainFocus, TerrainHeights, TerrainPlugin, TerrainStats, TerrainSystems};
 
+use crate::buildings::add_buildings;
+
 /// Names the data folder: `<data>/<GAME_ID>/`, with `settings.txt`.
 pub const GAME_ID: &str = "rust-game-template-rts";
 
+/// Turns the start view to the mesa: `atan2(-(m.x - s.x), -(m.z - s.z))` for
+/// the mesa's centre `m` and the start `s`.
+const START_YAW: f32 = -0.933;
 /// A jump moves the view this far along x.
 const JUMP_METRES: f32 = 1500.0;
 /// A little space around the whole map, in fractions of the view.
@@ -112,6 +122,7 @@ impl Plugin for RtsPlugin {
                 GpuCheckPlugin::from_args(args.clone()),
                 GpuGovernorPlugin::from_args(args.clone(), playing),
                 OrbitCameraPlugin::default(),
+                CollisionPlugin::from_args(args),
                 settings_plugin(args.clone()),
                 TerrainPlugin::new(land::height),
             ))
@@ -123,6 +134,7 @@ impl Plugin for RtsPlugin {
             .add_systems(PostUpdate, fill_trace_columns.after(TerrainSystems));
         add_view_systems(app);
         add_loading(app);
+        add_buildings(app);
         // The settings screen takes the mouse and keys, so the camera takes none.
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
     }
@@ -203,11 +215,12 @@ fn controls(args: &[String]) -> OrbitControls {
     }
 }
 
-/// The view at the start, over the level pad.
+/// The view at the start: the mesa's rim ahead, the town to the side.
 fn start_orbit() -> Orbit {
+    let [x, z] = sites::START;
     Orbit {
-        focus: [0.0, land::height([0.0, 0.0]), 0.0],
-        yaw: 0.6,
+        focus: [x, land::height(sites::START), z],
+        yaw: START_YAW,
         pitch: 0.95,
         distance: 180.0,
         min_distance: 60.0,
@@ -478,6 +491,17 @@ mod tests {
     fn jump_moves_1500_m_and_stays_on_the_map() {
         assert_eq!(jumped([0.0, 5.0], BOUNDS), [1500.0, 5.0]);
         assert_eq!(jumped([1000.0, 5.0], BOUNDS), [-500.0, 5.0]);
+    }
+
+    #[test]
+    fn the_start_view_looks_at_the_mesa() {
+        let orbit = start_orbit();
+        let ground = |p: [f32; 3]| Vec2::new(p[0], p[2]);
+        let back = ground(orbit.eye()) - ground(orbit.focus);
+        let ahead = Vec2::from_array(land::MESA_CENTRE) - Vec2::from_array(sites::START);
+        let alignment = back.normalize().dot(ahead.normalize());
+        assert!(alignment < -0.99, "{alignment}");
+        assert_eq!(ground(orbit.focus), Vec2::from_array(sites::START));
     }
 
     #[test]

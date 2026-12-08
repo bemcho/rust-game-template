@@ -9,8 +9,10 @@ const HILL_SEED: u32 = 7;
 const HILL_SCALE: f32 = 600.0;
 const HILL_AMPLITUDE: f32 = 40.0;
 
-const MESA_CENTRE: [f32; 2] = [600.0, -400.0];
-const MESA_RADIUS: f32 = 250.0;
+/// The middle of the mesa.
+pub const MESA_CENTRE: [f32; 2] = [600.0, -400.0];
+/// How far from its middle the mesa's foot is.
+pub const MESA_RADIUS: f32 = 250.0;
 const MESA_HEIGHT: f32 = 60.0;
 /// Over how many metres inside its radius the mesa's rim climbs: a cliff.
 const MESA_RIM: f32 = 15.0;
@@ -19,6 +21,12 @@ const MESA_RIM: f32 = 15.0;
 const RIDGE_X: f32 = -900.0;
 const RIDGE_WIDTH: f32 = 300.0;
 const RIDGE_HEIGHT: f32 = 230.0;
+/// A pass cuts through the ridge around this z, so that the land west of it can
+/// be walked to: half the width of its floor, and over how many metres the
+/// ridge rises again on each side of that.
+const PASS_Z: f32 = -400.0;
+const PASS_HALF: f32 = 40.0;
+const PASS_BLEND: f32 = 100.0;
 
 /// Within this radius of the origin the ground is level, for the camera to
 /// start on; it blends into the land over the next `PAD_BLEND` metres.
@@ -26,7 +34,7 @@ const PAD_RADIUS: f32 = 120.0;
 const PAD_BLEND: f32 = 60.0;
 
 /// The ground's height at a world `[x, z]`: hills, a mesa with cliffs, a high
-/// ridge, and a level pad at the origin.
+/// ridge with a pass through it, and a level pad at the origin.
 pub fn height(at: [f32; 2]) -> f32 {
     let land = hills(at) + mesa(at) + ridge(at);
     let pad = smoothstep(PAD_RADIUS + PAD_BLEND, PAD_RADIUS, at[0].hypot(at[1]));
@@ -46,11 +54,14 @@ fn mesa(at: [f32; 2]) -> f32 {
 
 fn ridge(at: [f32; 2]) -> f32 {
     let distance = (at[0] - RIDGE_X).abs();
-    RIDGE_HEIGHT * smoothstep(RIDGE_WIDTH / 2.0, 0.0, distance)
+    let beside_pass = smoothstep(PASS_HALF, PASS_HALF + PASS_BLEND, (at[1] - PASS_Z).abs());
+    RIDGE_HEIGHT * smoothstep(RIDGE_WIDTH / 2.0, 0.0, distance) * beside_pass
 }
 
 #[cfg(test)]
 mod tests {
+    use gt_terrain::{Heightfield, Layout};
+
     use super::*;
 
     #[test]
@@ -74,6 +85,28 @@ mod tests {
             .map(|i| height([-900.0, i as f32 * 10.0]))
             .fold(f32::MIN, f32::max);
         assert!(highest > 200.0, "{highest}");
+    }
+
+    /// The steepest slope met walking east along `z` over the whole ridge.
+    fn steepest_across_the_ridge(heights: &Heightfield, z: f32) -> f32 {
+        let from = RIDGE_X - RIDGE_WIDTH;
+        (0..=2 * RIDGE_WIDTH as u32)
+            .map(|metres| heights.slope_at([from + metres as f32, z]))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn the_pass_is_walkable_and_the_rest_of_the_ridge_is_not() {
+        let heights = Heightfield::build(Layout::default(), &height);
+        // The pass is wide enough for a group, not only a line.
+        for z in [PASS_Z - 20.0, PASS_Z, PASS_Z + 20.0] {
+            let steepest = steepest_across_the_ridge(&heights, z);
+            assert!(steepest < 0.7, "{steepest} at z {z}");
+        }
+        for z in [PASS_Z - 400.0, PASS_Z + 400.0] {
+            let steepest = steepest_across_the_ridge(&heights, z);
+            assert!(steepest >= 0.7, "{steepest} at z {z}");
+        }
     }
 
     #[test]
