@@ -76,7 +76,6 @@ pub(crate) struct KindLook {
     /// Its colour.
     pub material: Handle<StandardMaterial>,
     /// Its colour while selected.
-    #[expect(dead_code, reason = "selection will use it")]
     pub selected: Handle<StandardMaterial>,
 }
 

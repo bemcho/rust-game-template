@@ -2,11 +2,13 @@
 //! starter. Make it your own here; `main.rs` only starts the app.
 
 mod buildings;
+mod input;
 mod land;
 mod motion;
 mod nav;
 mod play;
 mod script;
+mod select;
 pub mod sites;
 mod spawn;
 mod units;
@@ -37,6 +39,7 @@ use gt_terrain::{
 };
 
 use crate::buildings::add_buildings;
+use crate::input::add_input;
 use crate::nav::{GridReady, add_nav};
 use crate::play::add_play;
 use crate::units::add_units;
@@ -79,6 +82,10 @@ pub enum Action {
     WholeMap,
     /// Opens the settings screen over the view.
     Settings,
+    /// Places a building on the ground under the pointer.
+    Build,
+    /// Removes the building under the pointer.
+    Raze,
 }
 
 /// Carries the [`TerrainFocus`]: the point on the ground the camera looks at.
@@ -155,6 +162,7 @@ impl Plugin for RtsPlugin {
         add_nav(app);
         add_units(app);
         add_play(app, events);
+        add_input(app);
         // The settings screen takes the mouse and keys, so the camera takes none.
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
     }
@@ -168,6 +176,10 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .action("jump", Action::Jump, Binding::Key(KeyCode::KeyJ))
         .action("whole_map", Action::WholeMap, Binding::Key(KeyCode::KeyM))
         .action("settings", Action::Settings, Binding::Key(KeyCode::Escape))
+        .action("build", Action::Build, Binding::Key(KeyCode::KeyB))
+        .action("raze", Action::Raze, Binding::Key(KeyCode::KeyX))
+        .label("build", "Place a building")
+        .label("raze", "Remove a building")
         .label("jump", "Jump 1.5 km")
         .label("whole_map", "Whole map")
         .label("settings", "Settings")
@@ -591,10 +603,14 @@ mod tests {
     }
 
     /// A settings file of the test's own, removed when the test ends.
-    struct Scratch(PathBuf);
+    pub(super) struct Scratch(
+        /// Directory for the test's settings file.
+        pub(super) PathBuf,
+    );
 
     impl Scratch {
-        fn new(test: &str) -> Self {
+        /// A fresh directory named for the test.
+        pub(super) fn new(test: &str) -> Self {
             let name = format!("rts-{}-{test}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             let _ = std::fs::remove_dir_all(&dir);
@@ -659,7 +675,8 @@ mod tests {
         (app, marker)
     }
 
-    fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
+    /// Sends one physical key event, as Bevy receives it from the window.
+    pub(super) fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
         app.world_mut().write_message(KeyboardInput {
             key_code,
             logical_key: Key::Dead(None),
@@ -693,6 +710,8 @@ mod tests {
             (Action::Jump, KeyCode::KeyJ),
             (Action::WholeMap, KeyCode::KeyM),
             (Action::Settings, KeyCode::Escape),
+            (Action::Build, KeyCode::KeyB),
+            (Action::Raze, KeyCode::KeyX),
         ] {
             assert_eq!(bindings.binding(action), Binding::Key(key_code));
         }
