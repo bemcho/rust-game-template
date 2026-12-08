@@ -180,8 +180,10 @@ pub(crate) struct MoveStats {
 /// What became of the orders given so far.
 #[derive(Resource, Default)]
 pub(crate) struct Arrivals {
-    /// Units that arrived.
+    /// Units that got to their slots, or settled near them.
     pub arrived: u32,
+    /// Units that gave up on the way, held back too long.
+    pub held_back: u32,
     /// Units for which no path was found.
     pub failed: u32,
     /// How often the last unit under way has stopped.
@@ -287,13 +289,19 @@ fn note_arrivals(
     mut arrivals: ResMut<Arrivals>,
     mut under_way: Local<bool>,
 ) {
-    arrivals.arrived += arrived.read().count() as u32;
+    for order in arrived.read() {
+        if order.held_back {
+            arrivals.held_back += 1;
+        } else {
+            arrivals.arrived += 1;
+        }
+    }
     arrivals.failed += failed.read().count() as u32;
     let still_under_way = !ordered.is_empty();
     if *under_way && !still_under_way {
         info!(
-            "Every unit has arrived: {} arrived, {} failed",
-            arrivals.arrived, arrivals.failed
+            "Every unit has arrived: {} arrived, {} held back, {} failed",
+            arrivals.arrived, arrivals.held_back, arrivals.failed
         );
         arrivals.announced += 1;
     }
@@ -581,9 +589,30 @@ mod tests {
         }
         let arrivals = app.world().resource::<Arrivals>();
         assert_eq!(
-            (arrivals.arrived, arrivals.failed, arrivals.announced),
-            (10, 0, 1)
+            (
+                arrivals.arrived,
+                arrivals.held_back,
+                arrivals.failed,
+                arrivals.announced
+            ),
+            (10, 0, 0, 1)
         );
+    }
+
+    #[test]
+    fn a_unit_that_gave_up_is_not_counted_as_arrived() {
+        let mut app = App::new();
+        app.add_message::<Arrived>()
+            .add_message::<PathFailed>()
+            .init_resource::<Arrivals>()
+            .add_systems(Update, note_arrivals);
+        let unit = app.world_mut().spawn_empty().id();
+        for held_back in [false, true, false] {
+            app.world_mut().write_message(Arrived { unit, held_back });
+        }
+        app.update();
+        let arrivals = app.world().resource::<Arrivals>();
+        assert_eq!((arrivals.arrived, arrivals.held_back), (2, 1));
     }
 
     /// The town walk without the window: 60 large units at the start, ordered
@@ -708,17 +737,15 @@ mod tests {
         (lines, counts)
     }
 
-    /// Every order of the town walk ends, and few by being held back. The slots
-    /// reach past both ends of the street, so some units must pass the units
-    /// that have settled in it.
+    /// Every order of the town walk ends, and none by being held back: the
+    /// queue into the street clears. The slots reach past both ends of the
+    /// street, so some units must pass the units that have settled in it.
     #[test]
     fn sixty_large_units_ordered_into_the_town_all_end_their_orders() {
         /// 90 s of 50 ms frames; in the walk the last of 57 orders ended at 60 s.
         const FRAMES: u32 = 1800;
-        /// Twice the 3 of 60 that never arrived in the walk before the held-back
-        /// rule. More means that units give up which would have got there.
-        const MOST_HELD_BACK: usize = 6;
-        let mut app = town_order(3.0);
+        let default = PathPlugin::new([0.0; 2], 64.0).held_back_s;
+        let mut app = town_order(default);
         let (frames, held_back) = until_arrived(&mut app, FRAME, FRAMES);
         let (open, _) = under_way(&mut app);
         let seconds = frames as f32 * FRAME.as_secs_f32();
@@ -728,16 +755,15 @@ mod tests {
             open.len(),
             open.join("\n")
         );
+        assert!(
+            held_back.is_empty(),
+            "{} orders ended held back: {held_back:?}",
+            held_back.len()
+        );
         let arrivals = app.world().resource::<Arrivals>();
         assert_eq!(
             (arrivals.arrived, arrivals.failed, arrivals.announced),
             (60, 0, 1)
-        );
-        println!("{} orders ended held back: {held_back:?}", held_back.len());
-        assert!(
-            held_back.len() <= MOST_HELD_BACK,
-            "{} orders ended held back: {held_back:?}",
-            held_back.len()
         );
     }
 
