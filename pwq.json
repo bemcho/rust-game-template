@@ -38,7 +38,7 @@
         "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-compound -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -i 'sleep:6 shot:ordered sleep:54 shot:at_wall' \"$@\" -- --no-intro --units 0 --show-paths --show-collision --script '0 spawn 100 -300 -480; 0 look -300 -540 200; 2 order -300 -600'",
         "grep -q 'Every unit has arrived: 100 arrived, 0 held back, 0 failed' \"$PWQ_TREE/target/playtest/walk-rts-compound/game.log\"",
         "rm -f \"$PWQ_TREE/target/playtest/walk-rts-stack/data/rust-game-template-rts/settings.txt\"",
-        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-stack -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -f -i 'sleep:19 shot:opened sleep:6 shot:cleared' \"$@\" -- --no-intro --units 0 --show-collision --script '0 stack 200 -260 0; 0 look -260 0 70; 20 build -260 0 12 12 0'",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-stack -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -f -i 'sleep:19 shot:opened sleep:6 shot:cleared' \"$@\" -- --no-intro --no-npcs --units 0 --show-collision --script '0 stack 200 -260 0; 0 look -260 0 70; 20 build -260 0 12 12 0'",
         "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} NR==2{t0=$c[\"elapsed_s\"]} $c[\"elapsed_s\"]-t0<19.5{o=$c[\"max_overlap\"]} {b=$c[\"in_blocked\"];s=$c[\"stuck\"]} END{exit !(o!=\"\" && o<0.05 && b==0 && s==0)}' \"$PWQ_TREE/target/playtest/walk-rts-stack/frames.csv\"",
         "rm -f \"$PWQ_TREE/target/playtest/walk-rts-sound/data/rust-game-template-rts/settings.txt\"",
         "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-sound -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -f -i 'sleep:6 shot:ordered sleep:14 shot:moved' \"$@\" -- --no-intro --units 0 --script '0 spawn 200 330 -200; 0 look 330 -200 220; 3 order 330 -200; 10 build 330 -140 20 12 0; 13 raze 330 -140; 15 order 450 -200'",
@@ -49,7 +49,16 @@
         "python3 -c 'import array,sys,wave; w=wave.open(sys.argv[1]); p=max(map(abs, array.array(\"h\", w.readframes(w.getnframes())))); print(\"peak\", p); sys.exit(not p < 33)' \"$PWQ_TREE/target/playtest/walk-rts-sound-muted/game.wav\"",
         "rm -f \"$PWQ_TREE/target/playtest/walk-rts-intro/data/rust-game-template-rts/settings.txt\"",
         "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-intro -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -i 'sleep:0.2 shot:intro-card sleep:5.3 shot:intro-town key:Escape:0.1 sleep:1 shot:intro-skipped key:Escape:0.1 sleep:1 shot:settings-after' \"$@\"",
-        "grep -q 'Intro: Skipped' \"$PWQ_TREE/target/playtest/walk-rts-intro/game.log\""
+        "grep -q 'Intro: Skipped' \"$PWQ_TREE/target/playtest/walk-rts-intro/game.log\"",
+        "rm -f \"$PWQ_TREE/target/playtest/walk-rts-npc/data/rust-game-template-rts/settings.txt\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-npc -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -i 'sleep:3 shot:start sleep:11 shot:scatter sleep:24 shot:gather sleep:22 shot:resumed sleep:10 shot:caravan' \"$@\" -- --no-intro --units 0 --show-paths --script '0 look 322 -195 240; 0 stack 3 285 -270 1; 0 spawn 12 470 -50 0; 6 order 420 -110 small; 9 look 428 -103 120; 20 build 215 -270 12 12; 22 look 228 -270 80; 30 order 470 -50 small; 44 look 322 -195 240; 64 look 322 -280 120'",
+        "grep -Eq 'flees from [0-9]+v[0-9]+ \\(unit\\)' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
+        "grep -Eq '\\(townsperson\\) gathers at [0-9]+v[0-9]+ \\(building\\)' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
+        "grep -q '(townsperson) reaction ended: Expired' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
+        "grep -q '(townsperson) route ended: Blocked; turns back' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
+        "grep -q 'Caravan reached point 1' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
+        "! grep -q 'route ended: Stuck' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
+        "! grep -q 'follow ended' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     }

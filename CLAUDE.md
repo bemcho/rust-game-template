@@ -82,7 +82,7 @@ From a clean, committed worktree, with
 | `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
 | `gate` | fmt, clippy, all tests, then the two `gt_collision` lines above |
 | `build` | `cargo build --profile playtest -p dataviz`, then `-p rts` |
-| `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `hud`, `ordered`, `stopped`, `building`, `around`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`), rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`), rts-sound and rts-sound-muted (`ordered`, `moved`, with `-f`) and rts-intro (`intro-card`, `intro-town`, `intro-skipped`, `settings-after`). Every rts walk runs with `-A`, which records the game's audio in `game.wav` on a private null sink, so none plays on the speakers; every rts walk but rts-intro passes `--no-intro`. The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection (one `Selected` line only: the click on Stop did not reach the world), the stop, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`, or 59 with 1 held back (see todo-issues.md); rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; the stack's `frames.csv` columns; for rts-sound a `game.wav` that is heard but not clipped and at least one sound request in `frames.csv`; for rts-sound-muted (`volume.master = 0`) a silent `game.wav`; and for rts-intro `Intro: Skipped`. The phase needs 12 GiB free RAM |
+| `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `hud`, `ordered`, `stopped`, `building`, `around`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`), rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`), rts-sound and rts-sound-muted (`ordered`, `moved`, with `-f`), rts-intro (`intro-card`, `intro-town`, `intro-skipped`, `settings-after`) and rts-npc (`start`, `scatter`, `gather`, `resumed`, `caravan`). Every rts walk runs with `-A`, which records the game's audio in `game.wav` on a private null sink, so none plays on the speakers; every rts walk but rts-intro passes `--no-intro`, and rts-stack alone passes `--no-npcs`, since its overlap check counts every disc on the map. The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection (one `Selected` line only: the click on Stop did not reach the world), the stop, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`, or 59 with 1 held back (see todo-issues.md); rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; the stack's `frames.csv` columns; for rts-sound a `game.wav` that is heard but not clipped and at least one sound request in `frames.csv`; for rts-sound-muted (`volume.master = 0`) a silent `game.wav`; for rts-intro `Intro: Skipped`; and for rts-npc a flight from a unit, a townsperson gathering at the building and that reaction `Expired`, a townsperson's `route ended: Blocked; turns back`, `Caravan reached point 1`, and no `route ended: Stuck` or `follow ended`. The phase needs 12 GiB free RAM |
 
 ## Agent playtest contract
 
@@ -177,6 +177,45 @@ still be streaming in), and `settings-after` the settings screen, which the next
 Escape opens. The walker sees `Game ready` up to 2 s late, so its sleeps allow
 for that.
 
+`rts-npc`, also in `pwq.json`, is the walk of the demo's NPCs. Three large units
+stand in the town's street, in a street walker's way; twelve small ones are
+ordered into the meadow at 6 s and out at 30 s; and a building goes up west of
+the town at 20 s. The script moves the view to each shot's subject. By hand:
+
+```bash
+cargo build --profile playtest -p rts
+rm -f target/playtest/walk-rts-npc/data/rust-game-template-rts/settings.txt
+script='0 look 322 -195 240; 0 stack 3 285 -270 1; 0 spawn 12 470 -50 0; 6 order 420 -110 small
+  ; 9 look 428 -103 120; 20 build 215 -270 12 12; 22 look 228 -270 80; 30 order 470 -50 small
+  ; 44 look 322 -195 240; 64 look 322 -280 120'
+~/Projects/agentic/XPerimental/dark-factory/integrations/roadside/walk/walk.sh \
+  -t rts-npc -c "$PWD" -b target/playtest/rts -r 'Game ready' \
+  -i 'sleep:3 shot:start sleep:11 shot:scatter sleep:24 shot:gather sleep:22 shot:resumed sleep:10 shot:caravan' \
+  -- --no-intro --no-sound --units 0 --show-paths --script "$script"
+log=target/playtest/walk-rts-npc/game.log
+grep -Eq 'flees from [0-9]+v[0-9]+ \(unit\)' "$log"
+grep -Eq '\(townsperson\) gathers at [0-9]+v[0-9]+ \(building\)' "$log"
+grep -q '(townsperson) reaction ended: Expired' "$log"
+grep -q '(townsperson) route ended: Blocked; turns back' "$log"
+grep -q 'Caravan reached point 1' "$log"
+! grep -q 'route ended: Stuck' "$log"
+! grep -q 'follow ended' "$log"
+```
+
+| Shot | At | Shows |
+|---|---|---|
+| `start` | 3 s | walkers on their loops, the caravan in line, the herd grazing |
+| `scatter` | 14 s | the herd running from the units walking into the meadow |
+| `gather` | 38 s | townsfolk standing in a ring 3 m outside the new building |
+| `resumed` | 60 s | the townsfolk back on their loops, the herd back on its loops |
+| `caravan` | 70 s | the column strung behind the leader past the town's end, the path drawn |
+
+Only the shots prove that NPCs walk on the ground and not through houses, that
+two walkers pass rather than push, that the gather is a ring outside the
+building, and that the column follows the leader's line rather than cutting
+corners. A wolf's chase depends on where a deer is when a wolf passes, so the
+walk does not ask for one: report a `chases` line when the log has one.
+
 The load test by hand (the frame-trace job runs the same script through the
 walker, at 1,000 and 5,000 units):
 
@@ -190,9 +229,10 @@ XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --no-intro --no-sound --units 0 -
 
 5,000 units on the pad wander in groups of 100 and are then ordered onto one
 point. The trace's `main_ms`, `sim_ms`, `path_ms`, `max_overlap` and the rest are
-the verdict. For the map comparison, run each for the same duration and report
-the mean and max of `map_ms` and the difference of each map run's p99
-`main_ms` from the no-map run (budget: at most 1 ms with minimap, 2 ms with
+the verdict. The demo's NPCs are in these runs, and `units` and `max_overlap`
+count their discs too: pass `--no-npcs` to judge the units alone. For the map
+comparison, run each for the same duration and report the mean and max of
+`map_ms` and the difference of each map run's p99 `main_ms` from the no-map run (budget: at most 1 ms with minimap, 2 ms with
 full map open); a walk's `frame_ms` is capped by its Xvfb display and judges nothing.
 For the cost of sound, run one of them again without `--no-sound` (it plays on
 the speakers) and compare `sound_ms` and `main_ms`.
