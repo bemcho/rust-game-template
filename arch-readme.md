@@ -341,7 +341,7 @@ The doc comments there are the reference; this is the map.
 - Removing `ManualVolume`, `VolumeChannel` or `BaseVolume` from a playing sound
   takes effect at the next settings change.
 
-### `gt_collision`: solids, separation and what is near
+### `gt_collision`: solids, separation, what is near, and pillars
 
 | | |
 |---|---|
@@ -353,11 +353,17 @@ The doc comments there are the reference; this is the map.
 | Also | `Shape`, `Footprint` (`distance`, `push_out`, `bounds`), `SeparationRules { strength, max_speed }` |
 | Feature | `gizmos` (off by default): the overlay |
 | Flags | `--show-collision` |
+| Pillars | `Pillars(&'static [Pillar])` component (`posed(transform)`), `posed_pillars(colliders)`, `Pillar { x, z, radius, bottom, top }` (`centered(radius, height)`, `xz()`), `Upright { radius, height }` |
+| Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
+
+Two models that share nothing: `Solid` and `Unit`, flat and indexed, for many
+units; and [pillars](#pillars), with heights, for a walking hero. Down to
+**Pillars**, this section is about the first.
 
 **The ground**
 
-- Everything is flat on (x, z): the crate's `Vec2` is (x, z), in metres. Heights
-  are ignored, so a solid blocks at any height.
+- Everything is flat on (x, z): the crate's `Vec2` is (x, z), in metres. `Solid`
+  and `Unit` ignore heights, so a solid blocks at any height.
 - A solid's yaw is its entity's rotation about Y. Positive turns
   counter-clockwise seen from +Y, as `Quat::from_rotation_y` does: local +x
   goes to `(cos θ, -sin θ)` on (x, z). Scale is ignored.
@@ -428,6 +434,68 @@ The doc comments there are the reference; this is the map.
   Bevy's gizmo plugins with their rendering (`bevy_gizmos_render`, part of the
   `3d` profile). Without the feature, `show` only logs a warning. Its tests run
   with `cargo test -p gt_collision --features gizmos`.
+
+#### Pillars
+
+**The model**
+
+- A solid is a slice of upright discs, `Pillars`, each with a `bottom` and a
+  `top`, posed by the entity's `GlobalTransform`: the axis goes through the
+  whole transform, the radius is scaled by x, the band by y. Tilt moves the axes
+  but is not folded into the band, so keep tilted solids upright or small.
+- A body is an `Upright` cylinder standing on its feet. A top within `step` of
+  the feet is walked over and stood on; a bottom at or above the head is passed
+  under. `fence_out` holds at any height, except for a body that fits under.
+- `Vec2` is (x, z), `feet` a height; `fits`, `obstruction` and `ceiling` take
+  the feet as a `Vec3`. `ceiling` returns how high the feet may rise, not the
+  pillar's bottom. `climb_top` takes `toward` as a unit vector and counts what
+  lies within about 45° of it.
+
+**No plugin and no system**
+
+Pillars are not indexed, and `CollisionPlugin` is not needed. A query visits the
+pillars it is given, in that order (the push is a fold, so another order can end
+elsewhere). So the game chooses them with its own markers (a fence marker for
+`fence_out`, a weight for things that give way), and streamed solids need
+nothing from the crate: no index has to catch up with one that comes or goes.
+Posing reads the `GlobalTransform`, so a solid just spawned is at the identity
+until propagation unless it is spawned with one. The cost is proportional to
+what is passed.
+
+**What the game does**
+
+It moves the body. Cut the step into pieces of at most half the radius, so that
+a long frame cannot cross a thin pillar. Here `open` and `fences` are queries of
+`(&Pillars, &GlobalTransform)`, without and with the game's fence marker:
+
+```rust
+let step = velocity * dt; // on (x, z)
+let pieces = (step.length() / (body.radius * 0.5)).ceil().max(1.0) as u32;
+let mut clear = from;
+let mut probe = from;
+for _ in 0..pieces {
+    probe = clear + step / pieces as f32;
+    let pushed = rules.push_out(probe, feet, body, posed_pillars(&open));
+    let pushed = rules.fence_out(pushed, feet, body, posed_pillars(&fences));
+    if !ground_allows(clear, pushed) {
+        break; // the game's own ground checks: slope, water, the map's edge
+    }
+    clear = pushed;
+}
+// What the feet are on now: the ground, or a top within a step of it.
+let floor = ground_height(clear);
+let floor = rules
+    .support_height(clear, feet, body.radius, posed_pillars(&open))
+    .map_or(floor, |top| top.max(floor));
+// Pressing on against something: climb toward its top.
+let climb = rules.climb_top(probe, feet, body, step.normalize_or_zero(), posed_pillars(&open));
+// Before rising (a step up, a jump, a climb): the highest the feet may go.
+let ceiling = rules.ceiling(
+    vec3(clear.x, feet, clear.y),
+    body,
+    posed_pillars(&open).chain(posed_pillars(&fences)),
+);
+```
 
 ### `gt_path`: the walk grid and group orders
 
