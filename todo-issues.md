@@ -45,3 +45,13 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Found:** 2026-12-08, the fix 3 review (item 3).
 - **Suggested fix:** measure progress by the field's distance of the unit's cell to the goal (or the distance to the
   slot once it is in sight) instead of displacement.
+
+## starters/rts: the arrival line's counts run from the start of the game
+
+- **What:** `Arrivals` is never reset, so the line counts every order that ever ended, not the units of the order that
+  just finished. A unit ordered twice is counted twice.
+- **Shows:** the 1,000-unit load test logs "Every unit has arrived: 1760 arrived, 0 held back, 0 failed".
+- **Where:** `starters/rts/src/units.rs` (`note_arrivals`, `Arrivals`).
+- **Found:** 2026-12-08, the RTS starter's frame-trace runs.
+- **Suggested fix:** zero the three counts when the first order of a new batch starts (`under_way` going from false
+  to true), keeping `announced`.
