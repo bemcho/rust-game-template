@@ -1,19 +1,23 @@
 //! The Bevy side: the plugin and its config, the system sets and the stats.
-//! The images and panels are in `layers`, the background in `background`.
+//! The images and panels are in `layers`, the background in `background`, the
+//! dots and the camera's outline in `repaint`.
 
 mod background;
 mod layers;
+mod repaint;
 
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use bevy::prelude::*;
+use bevy::transform::TransformSystems;
 use bevy::ui::UiSystems;
 
 use crate::area::MapArea;
 
 pub use background::{MapBackground, SetMapBackground};
 pub use layers::Minimap;
+pub use repaint::{MapCamera, MapDot};
 
 /// The sides a layer or the background may have, in pixels.
 const PIXELS: RangeInclusive<u32> = 16..=4096;
@@ -159,6 +163,7 @@ impl Plugin for MapPlugin {
         app.add_message::<SetMapBackground>()
             .insert_resource(Config(self.clone()))
             .init_resource::<MapStats>()
+            .init_resource::<repaint::FullView>()
             .configure_sets(PreUpdate, MapSystems::Input.after(UiSystems::Focus))
             .configure_sets(PostUpdate, MapSystems::Paint)
             .add_systems(Startup, layers::create_images)
@@ -171,6 +176,14 @@ impl Plugin for MapPlugin {
                     layers::warn_stretched_minimaps,
                 )
                     .chain()
+                    .in_set(MapSystems::Paint),
+            )
+            .add_systems(
+                PostUpdate,
+                (repaint::repaint_dots, repaint::repaint_outline)
+                    .chain()
+                    .after(TransformSystems::Propagate)
+                    .after(layers::add_minimap_panels)
                     .in_set(MapSystems::Paint),
             );
     }
