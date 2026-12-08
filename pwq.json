@@ -9,7 +9,7 @@
       "mem_gb": 12,
       "run": [
         "rm -f \"$PWQ_TREE/target/playtest/walk-dataviz/data/rust-game-template-dataviz/settings.txt\"",
-        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t dataviz -c \"$PWQ_TREE\" -b target/playtest/dataviz -r 'Game ready' -i 'shot:start down:a sleep:1 up:a shot:turned key:Escape:0.1 sleep:1 shot:settings down:a sleep:1 up:a key:Tab:0.1 key:Tab:0.1 key:Tab:0.1 sleep:0.3 key:Return:0.1 sleep:0.3 key:F6:0.1 sleep:0.3 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 key:F5:0.1 sleep:0.5 key:F6:0.1 sleep:1 shot:rebound' \"$@\" -- --new",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t dataviz -c \"$PWQ_TREE\" -b target/playtest/dataviz -r 'Game ready' -i 'shot:start down:a sleep:1 up:a shot:turned key:Escape:0.1 sleep:1 shot:settings down:a sleep:1 up:a key:Tab:0.1 key:Tab:0.1 key:Tab:0.1 sleep:0.3 key:Return:0.1 sleep:0.3 key:F6:0.1 sleep:0.3 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 key:F5:0.1 sleep:0.5 key:F6:0.1 sleep:1 shot:rebound key:Escape:0.1 sleep:1 at:514:272 drag:1:0:0:0.1 sleep:0.5 shot:audio_tab key:Escape:0.1 sleep:0.5' \"$@\" -- --new",
         "grep -qx 'keys.save = F6' \"$PWQ_TREE/target/playtest/walk-dataviz/data/rust-game-template-dataviz/settings.txt\"",
         "test \"$(grep -c 'Saved the view to Player(1)' \"$PWQ_TREE/target/playtest/walk-dataviz/game.log\")\" = 1",
         "rm -f \"$PWQ_TREE/target/playtest/walk-rts/data/rust-game-template-rts/settings.txt\"",
