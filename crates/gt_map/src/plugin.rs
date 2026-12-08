@@ -1,13 +1,15 @@
 //! The Bevy side: the plugin and its config, the system sets and the stats.
 //! The images and panels are in `layers`, the background in `background`, the
 //! dots and the camera's outline in `repaint`, the pointer and clicks in
-//! `input`, the full map, its opening and its key slide in `full`.
+//! `input`, the full map, its opening and its key slide in `full`, the game's
+//! nodes on it in `sheet`.
 
 mod background;
 mod full;
 mod input;
 mod layers;
 mod repaint;
+mod sheet;
 
 use std::ops::RangeInclusive;
 use std::time::Duration;
@@ -29,6 +31,7 @@ pub use full::{CloseFullMap, FullMapChrome, FullMapFrame, FullMapOpen, OpenFullM
 pub use input::{MapClicked, MapPointer, pointer_off_map};
 pub use layers::Minimap;
 pub use repaint::{MapCamera, MapDot};
+pub use sheet::{MapAnchor, SheetLayer};
 
 /// The sides a layer or the background may have, in pixels.
 const PIXELS: RangeInclusive<u32> = 16..=4096;
@@ -36,8 +39,9 @@ const PIXELS: RangeInclusive<u32> = 16..=4096;
 const DOT: RangeInclusive<u32> = 1..=16;
 
 /// A minimap in every [`Minimap`] node and a full map on [`OpenFullMap`], both
-/// showing the square `area`. Add it after `DefaultPlugins`. The pointer is
-/// read through picking, so the game needs Bevy's `ui_picking` feature.
+/// showing the square `area`. Add it after `DefaultPlugins`. The game needs
+/// Bevy's `ui_picking` feature, through which the pointer is read unless `hit`
+/// says otherwise.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapPlugin {
     /// The world square the map shows.
@@ -61,6 +65,19 @@ pub struct MapPlugin {
     /// or earlier for a game whose own systems must see the map open or closed
     /// the same frame.
     pub open_schedule: InternedScheduleLabel,
+    /// How the map under the pointer is found.
+    pub hit: MapHit,
+}
+
+/// How the map under the pointer is found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MapHit {
+    /// Through picking: whatever covers a map takes the pointer from it.
+    #[default]
+    Picking,
+    /// By the rectangle of the full map's frame or of a [`Minimap`] node, border
+    /// included: nothing over it takes the pointer.
+    Bounds,
 }
 
 /// How the full map is framed and driven.
@@ -210,6 +227,7 @@ impl MapPlugin {
             style: MapStyle::default(),
             full: FullMap::default(),
             open_schedule: PostUpdate.intern(),
+            hit: MapHit::Picking,
         }
     }
 
@@ -301,7 +319,8 @@ impl MapPlugin {
 /// When the map's systems run.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MapSystems {
-    /// In `PreUpdate`, after picking has found what is under the pointer:
+    /// In `PreUpdate`, after picking and the UI have found what is under the
+    /// pointer:
     /// [`MapPointer`], clicks, the wheel and drags. While a game holds it,
     /// [`MapPointer`] keeps its value and nothing is sent.
     Input,
@@ -365,7 +384,9 @@ impl Plugin for MapPlugin {
                 PreUpdate,
                 MapSystems::Input
                     .after(InputSystems)
-                    .after(PickingSystems::Hover),
+                    .after(PickingSystems::Hover)
+                    // Where `RelativeCursorPosition` is written.
+                    .after(UiSystems::Focus),
             )
             .add_systems(
                 PreUpdate,
@@ -406,6 +427,7 @@ impl Plugin for MapPlugin {
                     layers::add_minimap_panels,
                     background::show_background,
                     full::place_sheet.before(UiSystems::Layout),
+                    sheet::place_anchors.before(UiSystems::Layout),
                     layers::warn_stretched_minimaps,
                 )
                     .chain()
@@ -716,6 +738,7 @@ mod tests {
         let plugin = MapPlugin::new(MapArea::centred(256.0));
         assert_eq!(plugin.full, todays);
         assert_eq!(plugin.open_schedule, PostUpdate.intern());
+        assert_eq!(plugin.hit, MapHit::Picking);
     }
 
     #[test]

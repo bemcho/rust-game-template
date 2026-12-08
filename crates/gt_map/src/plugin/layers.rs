@@ -4,10 +4,12 @@ use bevy::asset::RenderAssetUsages;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
+use bevy::ui::RelativeCursorPosition;
 use bevy::ui::widget::NodeImageMode;
 use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
 
-use super::{Config, MapStyle};
+use super::sheet::SheetLayer;
+use super::{Config, MapHit, MapStyle};
 use crate::pointer::MapPanel;
 
 /// Put on a UI node of the game's to show the minimap in it. The node is the
@@ -123,7 +125,11 @@ pub(crate) fn spawn_panel(
                 // The layers let the pointer through to the panel.
                 let mut child = children.spawn((fill_parent(), layer, image, Pickable::IGNORE));
                 if (panel, layer) == (MapPanel::Full, Layer::Background) {
-                    child.insert(Sheet);
+                    child.insert(Sheet).with_children(|sheet| {
+                        for layer in [SheetLayer::UnderFog, SheetLayer::OverFog] {
+                            sheet.spawn((fill_parent(), layer, Pickable::IGNORE));
+                        }
+                    });
                 }
             }
         })
@@ -155,7 +161,11 @@ pub(super) fn add_minimap_panels(
         }) {
             continue;
         }
-        commands.entity(minimap).with_children(|parent| {
+        let mut node = commands.entity(minimap);
+        if config.0.hit == MapHit::Bounds {
+            node.insert_if_new(RelativeCursorPosition::default());
+        }
+        node.with_children(|parent| {
             spawn_panel(parent, MapPanel::Minimap, &images, &config.0.style);
         });
     }

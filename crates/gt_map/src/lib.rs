@@ -11,9 +11,9 @@ mod view;
 pub use area::MapArea;
 pub use plugin::{
     CloseFullMap, FullMap, FullMapChrome, FullMapFrame, FullMapKeys, FullMapOpen, FullMapView,
-    KeySlide, Layers, MapBackground, MapCamera, MapClicked, MapDot, MapPlugin, MapPointer,
-    MapStats, MapStyle, MapSystems, Minimap, OpenFullMap, SetMapBackground, map_closed,
-    pointer_off_map,
+    KeySlide, Layers, MapAnchor, MapBackground, MapCamera, MapClicked, MapDot, MapHit, MapPlugin,
+    MapPointer, MapStats, MapStyle, MapSystems, Minimap, OpenFullMap, SetMapBackground, SheetLayer,
+    map_closed, pointer_off_map,
 };
 pub use pointer::MapPanel;
 pub use view::MapView;

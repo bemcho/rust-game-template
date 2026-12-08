@@ -8,9 +8,10 @@ use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
 use bevy::picking::Pickable;
 use bevy::prelude::*;
+use bevy::ui::RelativeCursorPosition;
 
 use super::layers::{MapImages, Sheet, fill_parent, spawn_panel};
-use super::{Config, FullMapKeys, FullMapView};
+use super::{Config, FullMapKeys, FullMapView, MapHit};
 use crate::pointer::MapPanel;
 
 const FRAME_BORDER: f32 = 2.0;
@@ -140,10 +141,13 @@ pub(super) fn spawn_full_map(mut commands: Commands, images: Res<MapImages>, con
     root.with_children(|root| {
         let slot = |chrome| (chrome, Node::default(), Pickable::IGNORE);
         root.spawn(slot(FullMapChrome::Top));
-        root.spawn((FullMapFrame, frame, BorderColor::all(style.frame)))
-            .with_children(|frame| {
-                spawn_panel(frame, MapPanel::Full, &images, style);
-            });
+        let mut framed = root.spawn((FullMapFrame, frame, BorderColor::all(style.frame)));
+        if config.0.hit == MapHit::Bounds {
+            framed.insert(RelativeCursorPosition::default());
+        }
+        framed.with_children(|frame| {
+            spawn_panel(frame, MapPanel::Full, &images, style);
+        });
         root.spawn(slot(FullMapChrome::Bottom));
     });
 }

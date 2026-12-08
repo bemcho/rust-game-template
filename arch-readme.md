@@ -761,13 +761,13 @@ The doc comments there are the reference; this is the map.
 
 | | |
 |---|---|
-| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style, full, open_schedule }`, built with `MapPlugin::new(area)` |
-| Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }` |
+| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style, full, open_schedule, hit }`, built with `MapPlugin::new(area)` |
+| Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }`, `MapAnchor(world)` |
 | Send | `OpenFullMap`, `CloseFullMap`, `SetMapBackground` |
 | Receive | `MapClicked { at, button, panel, drag }` |
 | Resources | `FullMapOpen`, `FullMapView`, `MapPointer`, `MapStats { dots, paint_ms }` |
-| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Open, Slide, Paint}` sets; `FullMapFrame` and `FullMapChrome::{Top, Bottom}` for your nodes |
-| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `Layers`, `MapStyle`, `MapBackground` |
+| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Open, Slide, Paint}` sets; `FullMapFrame`, `FullMapChrome::{Top, Bottom}` and `SheetLayer::{UnderFog, OverFog}` for your nodes |
+| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `MapHit`, `Layers`, `MapStyle`, `MapBackground` |
 | Flags | none |
 
 - **One conversion.** The map shows a square of the world, +X to the right and
@@ -796,8 +796,12 @@ The doc comments there are the reference; this is the map.
   selection box dragged over the minimap stays yours. In a game with `gt_hud`,
   gate world input on its world conditions; `pointer_off_map()` is for a game
   using `gt_map` alone.
-- **The pointer is read through picking:** a layer of yours that covers the
-  minimap takes the pointer from it, and a hidden minimap has none. Hold
+- **The pointer is read through picking** by default: a layer of yours that
+  covers the minimap takes the pointer from it, and a hidden minimap has none.
+  With `MapHit::Bounds` it is read from the rectangle of the full map's frame or
+  of your `Minimap` node (`RelativeCursorPosition`, border included), so nothing
+  over them takes it; the full map counts only while open, a minimap only while
+  visible. Hold
   `MapSystems::Input` only to silence the map for another reason; held,
   `MapPointer` keeps its value and nothing is sent.
 - **The full map waits hidden** from start-up and opens in place, so its nodes
@@ -805,6 +809,10 @@ The doc comments there are the reference; this is the map.
   (`height` tall, `span`'s shape, clipped) are two empty slots,
   `FullMapChrome::Top` and `Bottom`, `gap` pixels off, for your title and hints;
   `z` is its `GlobalZIndex`. Add your nodes to them after `Startup`.
+- **On the sheet.** Under the full map's background are two `SheetLayer`s that
+  grow and move with the view, under the dots and the outline: put your nodes in
+  one (later children draw on top), after `Startup`. `MapAnchor` holds an
+  absolute node of a layer at a world point (x, z) while its size stays yours.
 - **Open and slide.** `KeySlide` (`KeySlide::arrows()`) slides the open map
   while its keys are held. `MapSystems::Open` then `Slide` run in
   `open_schedule` (`PostUpdate`); to have the frame your key opens the map count
