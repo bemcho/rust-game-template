@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use bevy::ecs::system::ParallelCommands;
 use bevy::prelude::*;
 
-use super::{Body, Npc, NpcMove, NpcState, WalkRoute, usable};
+use super::{Body, Npc, NpcMove, NpcState, Reacts, WalkRoute, usable};
 use crate::FollowEnd;
 use crate::trail::{FollowLimits, FollowStep, Follower, STEP};
 
@@ -130,6 +130,7 @@ type Following<'a> = (
     &'a mut Follow,
     &'a mut NpcMove,
     &'a mut NpcState,
+    Option<&'a Reacts>,
 );
 
 pub(super) fn steer_followers(
@@ -139,7 +140,11 @@ pub(super) fn steer_followers(
 ) {
     let dt = time.delta_secs();
     followers.par_iter_mut().for_each(
-        |(entity, npc, body, transform, mut follow, mut wanted, mut state)| {
+        |(entity, npc, body, transform, mut follow, mut wanted, mut state, reacts)| {
+            // A reaction has it: the trail keeps recording, its clocks do not run.
+            if reacts.is_some_and(Reacts::reacting) {
+                return;
+            }
             // The unusable have been warned about and stand already.
             let Ok(at) = usable(npc, Some(body), Some(transform)) else {
                 return;

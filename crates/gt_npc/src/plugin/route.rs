@@ -4,7 +4,7 @@
 use bevy::ecs::system::ParallelCommands;
 use bevy::prelude::*;
 
-use super::{Body, BodyIndex, Npc, NpcMove, NpcState, PointReached, RouteEnded, usable};
+use super::{Body, BodyIndex, Npc, NpcMove, NpcState, PointReached, Reacts, RouteEnded, usable};
 use crate::grid::BodyGrid;
 use crate::progress::{Doing, Leg, Limits};
 use crate::route::{Arrival, Cursor};
@@ -201,6 +201,7 @@ type Walker<'a> = (
     &'a mut WalkRoute,
     &'a mut NpcMove,
     &'a mut NpcState,
+    Option<&'a Reacts>,
 );
 
 pub(super) fn steer_routes(
@@ -211,7 +212,11 @@ pub(super) fn steer_routes(
 ) {
     let dt = time.delta_secs();
     walkers.par_iter_mut().for_each(
-        |(entity, npc, body, transform, mut walk, mut wanted, mut state)| {
+        |(entity, npc, body, transform, mut walk, mut wanted, mut state, reacts)| {
+            // A reaction has it: the route waits where it is, its clocks with it.
+            if reacts.is_some_and(Reacts::reacting) {
+                return;
+            }
             // The unusable have been warned about and stand already.
             let Ok(at) = usable(npc, Some(body), Some(transform)) else {
                 return;

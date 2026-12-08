@@ -7,9 +7,11 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 
 mod follow;
+mod react;
 mod route;
 
 pub use follow::{Follow, FollowEnded};
+pub use react::{Notice, Noticed, ReactionEnded, Reacts};
 pub use route::WalkRoute;
 
 use crate::RouteEnd;
@@ -70,16 +72,23 @@ impl Plugin for NpcPlugin {
         }
         app.insert_resource(BodyIndex(BodyGrid::new(self.cell)))
             .insert_resource(Started(Instant::now()))
+            .insert_resource(SenseEvery(self.sense_every))
             .init_resource::<NpcStats>()
             .add_message::<PointReached>()
             .add_message::<RouteEnded>()
             .add_message::<FollowEnded>()
+            .add_message::<Notice>()
+            .add_message::<Noticed>()
+            .add_message::<ReactionEnded>()
             .add_systems(
                 Update,
                 (
                     start_clock,
                     check_npcs,
                     index_bodies,
+                    react::look_around,
+                    react::react,
+                    count_reacting,
                     route::steer_routes,
                     follow::record_trails,
                     follow::steer_followers,
@@ -270,12 +279,21 @@ pub struct NpcSystems;
 #[derive(Resource)]
 struct Started(Instant);
 
+/// Seconds between one NPC's looks around, for [`react::look_around`].
+#[derive(Resource)]
+struct SenseEvery(f32);
+
 fn start_clock(mut started: ResMut<Started>) {
     started.0 = Instant::now();
 }
 
 fn report_time(started: Res<Started>, mut stats: ResMut<NpcStats>) {
     stats.ms = started.0.elapsed().as_secs_f32() * 1000.0;
+}
+
+/// Counts the reactions under way, for a game's trace.
+fn count_reacting(reacters: Query<&Reacts>, mut stats: ResMut<NpcStats>) {
+    stats.reacting = reacters.iter().filter(|reacts| reacts.reacting()).count() as u32;
 }
 
 /// Where the NPC stands, or the field that keeps it from being steered.
@@ -304,12 +322,14 @@ type CheckedNpc<'a> = (
     Option<&'a GlobalTransform>,
     Has<WalkRoute>,
     Option<&'a Follow>,
+    Option<&'a Reacts>,
     &'a mut NpcMove,
     &'a mut NpcState,
 );
 
-/// Warns once about each NPC, follow and body that is left out, stands the NPCs
-/// that are unusable or have no behaviour, and counts the usable ones.
+/// Warns once about each NPC, follow, reaction rule and body that is left out,
+/// stands the NPCs that are unusable or have no behaviour, and counts the
+/// usable ones.
 fn check_npcs(
     mut npcs: Query<CheckedNpc>,
     bodies: Query<(Entity, &Body, &GlobalTransform), Without<Npc>>,
@@ -317,7 +337,7 @@ fn check_npcs(
     mut stats: ResMut<NpcStats>,
 ) {
     stats.npcs = 0;
-    for (entity, npc, body, transform, walks, follow, mut wanted, mut state) in &mut npcs {
+    for (entity, npc, body, transform, walks, follow, reacts, mut wanted, mut state) in &mut npcs {
         let checked = usable(npc, body, transform);
         match checked {
             Ok(_) => stats.npcs += 1,
@@ -327,8 +347,16 @@ fn check_npcs(
         if let Some(field) = bad_follow {
             warn_once(&mut warned, entity, field);
         }
+        // A rule names its own bad field, so it is warned about as it worded it.
+        let bad_rule = reacts.and_then(|reacts| reacts.rule().validate().err());
+        if let Some(error) = &bad_rule
+            && warned.insert(entity)
+        {
+            warn!("{entity} is left out: {error}");
+        }
         let follows = follow.is_some() && bad_follow.is_none();
-        if checked.is_err() || !(walks || follows) {
+        let notices = reacts.is_some() && bad_rule.is_none();
+        if checked.is_err() || !(walks || follows || notices) {
             *wanted = NpcMove::default();
             state.set_if_neq(NpcState::Idle);
         }
@@ -375,7 +403,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
 
     use super::*;
-    use crate::{Ends, FollowEnd, Route, RouteEnd};
+    use crate::{Ends, FollowEnd, ReactionEnd, Route, RouteEnd};
 
     const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
 
@@ -418,13 +446,15 @@ mod tests {
         }
     }
 
-    /// An app stepped in frames of 50 ms, and every route and follow message it
-    /// wrote.
+    /// An app stepped in frames of 50 ms, and every route, follow and reaction
+    /// message it wrote.
     pub(super) struct Run {
         pub app: App,
-        reached: Vec<(Entity, usize)>,
-        ended: Vec<(Entity, RouteEnd)>,
+        pub reached: Vec<(Entity, usize)>,
+        pub ended: Vec<(Entity, RouteEnd)>,
         pub followed: Vec<(Entity, FollowEnd)>,
+        pub noticed: Vec<(Entity, Entity)>,
+        pub reactions: Vec<(Entity, Entity, ReactionEnd)>,
     }
 
     impl Run {
@@ -444,6 +474,8 @@ mod tests {
                 reached: Vec::new(),
                 ended: Vec::new(),
                 followed: Vec::new(),
+                noticed: Vec::new(),
+                reactions: Vec::new(),
             }
         }
 
@@ -458,6 +490,12 @@ mod tests {
             let mut followed = world.resource_mut::<Messages<FollowEnded>>();
             self.followed
                 .extend(followed.drain().map(|m| (m.npc, m.end)));
+            let mut noticed = world.resource_mut::<Messages<Noticed>>();
+            self.noticed
+                .extend(noticed.drain().map(|m| (m.npc, m.what)));
+            let mut reactions = world.resource_mut::<Messages<ReactionEnded>>();
+            self.reactions
+                .extend(reactions.drain().map(|m| (m.npc, m.what, m.end)));
         }
 
         /// A wall around everything: the test motor refuses every step.
@@ -483,6 +521,45 @@ mod tests {
         /// A body that is not an NPC.
         pub fn parked(&mut self, at: Vec2, radius: f32) -> Entity {
             self.app.world_mut().spawn((body(radius), place(at))).id()
+        }
+
+        /// A body of `radius` at `at` that its `tags` say what it is.
+        pub fn tagged(&mut self, at: Vec2, radius: f32, tags: u32) -> Entity {
+            self.app
+                .world_mut()
+                .spawn((Body { radius, tags }, place(at)))
+                .id()
+        }
+
+        /// An NPC of radius 0.5 m at `at` that reacts as `reacts` says.
+        pub fn reacter(&mut self, npc: Npc, at: Vec2, reacts: Reacts) -> Entity {
+            self.app
+                .world_mut()
+                .spawn((npc, body(0.5), place(at), reacts))
+                .id()
+        }
+
+        /// What `npc` noticed, in order.
+        pub fn noticed_by(&self, npc: Entity) -> Vec<Entity> {
+            self.noticed
+                .iter()
+                .filter(|(reactor, _)| *reactor == npc)
+                .map(|&(_, what)| what)
+                .collect()
+        }
+
+        /// How `npc`'s reactions ended, in order, and at what.
+        pub fn reactions_of(&self, npc: Entity) -> Vec<(Entity, ReactionEnd)> {
+            self.reactions
+                .iter()
+                .filter(|(reactor, ..)| *reactor == npc)
+                .map(|&(_, what, end)| (what, end))
+                .collect()
+        }
+
+        /// Reactions under way, as the crate counted them.
+        pub fn reacting(&self) -> u32 {
+            self.app.world().resource::<NpcStats>().reacting
         }
 
         pub fn get<T: Component>(&self, entity: Entity) -> &T {
