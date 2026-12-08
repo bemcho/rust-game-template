@@ -58,7 +58,8 @@
         "grep -q '(townsperson) route ended: Blocked; turns back' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
         "grep -q 'Caravan reached point 1' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
         "! grep -q 'route ended: Stuck' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
-        "! grep -q 'follow ended' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\""
+        "! grep -q 'follow ended' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\"",
+        "! grep -q 'No room for a' \"$PWQ_TREE/target/playtest/walk-rts-npc/game.log\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     }

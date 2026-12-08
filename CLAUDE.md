@@ -82,7 +82,7 @@ From a clean, committed worktree, with
 | `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
 | `gate` | fmt, clippy, all tests, then the two `gt_collision` lines above |
 | `build` | `cargo build --profile playtest -p dataviz`, then `-p rts` |
-| `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `hud`, `ordered`, `stopped`, `building`, `around`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`), rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`), rts-sound and rts-sound-muted (`ordered`, `moved`, with `-f`), rts-intro (`intro-card`, `intro-town`, `intro-skipped`, `settings-after`) and rts-npc (`start`, `scatter`, `gather`, `resumed`, `caravan`). Every rts walk runs with `-A`, which records the game's audio in `game.wav` on a private null sink, so none plays on the speakers; every rts walk but rts-intro passes `--no-intro`, and rts-stack alone passes `--no-npcs`, since its overlap check counts every disc on the map. The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection (one `Selected` line only: the click on Stop did not reach the world), the stop, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`, or 59 with 1 held back (see todo-issues.md); rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; the stack's `frames.csv` columns; for rts-sound a `game.wav` that is heard but not clipped and at least one sound request in `frames.csv`; for rts-sound-muted (`volume.master = 0`) a silent `game.wav`; for rts-intro `Intro: Skipped`; and for rts-npc a flight from a unit, a townsperson gathering at the building and that reaction `Expired`, a townsperson's `route ended: Blocked; turns back`, `Caravan reached point 1`, and no `route ended: Stuck` or `follow ended`. The phase needs 12 GiB free RAM |
+| `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `hud`, `ordered`, `stopped`, `building`, `around`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`), rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`), rts-sound and rts-sound-muted (`ordered`, `moved`, with `-f`), rts-intro (`intro-card`, `intro-town`, `intro-skipped`, `settings-after`) and rts-npc (`start`, `scatter`, `gather`, `resumed`, `caravan`). Every rts walk runs with `-A`, which records the game's audio in `game.wav` on a private null sink, so none plays on the speakers; every rts walk but rts-intro passes `--no-intro`, and rts-stack alone passes `--no-npcs`, since its overlap check counts every disc on the map. The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection (one `Selected` line only: the click on Stop did not reach the world), the stop, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`, or 59 with 1 held back (see todo-issues.md); rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; the stack's `frames.csv` columns; for rts-sound a `game.wav` that is heard but not clipped and at least one sound request in `frames.csv`; for rts-sound-muted (`volume.master = 0`) a silent `game.wav`; for rts-intro `Intro: Skipped`; and for rts-npc a flight from a unit, a townsperson gathering at the building and that reaction `Expired`, a townsperson's `route ended: Blocked; turns back`, `Caravan reached point 1`, and no `route ended: Stuck`, `follow ended` or `No room for a` (a member of the cast left out). The phase needs 12 GiB free RAM |
 
 ## Agent playtest contract
 
@@ -147,8 +147,8 @@ grep -Eq 'Map click at -?[0-9]+, -?[0-9]+ [(]Full[)]' target/playtest/walk-rts/g
 ```
 
 `start` is the view at the mesa's rim: its cliff in the steep colour, fine tiles,
-the town and the default units, small and large. `jumped` is the view 1.5 km along
-x, and `whole` the whole map: centred, nearly top-down, fitting all four edges in
+the town and the default units, small and large, with the demo's NPCs round the
+town and in the meadow beside it. `jumped` is the view 1.5 km along x, and `whole` the whole map: centred, nearly top-down, fitting all four edges in
 the viewport, with coarse tiles, nothing past the edge and no cracks. `restored`
 returns to the jumped view with fine tiles streaming back in, and `ridge` the
 ridge's flank close up, in the steep colour (the script's `look` puts the camera
@@ -170,10 +170,10 @@ building and razing, judged by `game.wav` and `frames.csv`. All their shots and
 log checks are the `verify` row above.
 
 `rts-intro`, also in `pwq.json`, is the one walk with the intro. Its shots:
-`intro-card` the black title card, `intro-town` the letterbox over the town with
-its caption and neither HUD nor minimap, `intro-skipped` (after Escape) no bars
-and the rts walk's `start` view with the HUD and minimap back (fine tiles may
-still be streaming in), and `settings-after` the settings screen, which the next
+`intro-card` the black title card, `intro-town` the letterbox over the town and
+its NPCs with its caption and neither HUD nor minimap, `intro-skipped` (after
+Escape) no bars and the rts walk's `start` view, NPCs too, with the HUD and
+minimap back (fine tiles may still be streaming in), and `settings-after` the settings screen, which the next
 Escape opens. The walker sees `Game ready` up to 2 s late, so its sleeps allow
 for that.
 
@@ -200,13 +200,14 @@ grep -q '(townsperson) route ended: Blocked; turns back' "$log"
 grep -q 'Caravan reached point 1' "$log"
 ! grep -q 'route ended: Stuck' "$log"
 ! grep -q 'follow ended' "$log"
+! grep -q 'No room for a' "$log"
 ```
 
 | Shot | At | Shows |
 |---|---|---|
 | `start` | 3 s | walkers on their loops, the caravan in line, the herd grazing |
 | `scatter` | 14 s | the herd running from the units walking into the meadow |
-| `gather` | 38 s | townsfolk standing in a ring 3 m outside the new building |
+| `gather` | 38 s | townsfolk standing in a ring round the new building, 3 m outside its 8.5 m disc (about 5.5 m off the middle of each wall) |
 | `resumed` | 60 s | the townsfolk back on their loops, the herd back on its loops |
 | `caravan` | 70 s | the column strung behind the leader past the town's end, the path drawn |
 

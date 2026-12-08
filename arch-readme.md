@@ -871,7 +871,7 @@ with the default units beside it and the town to the side.
   drawing is not charged to `path_ms`.
 - `--show-collision`: `gt_collision`'s overlay of solids and unit discs.
 - `--no-npcs`: leaves the demo's walkers out, for comparison; `NpcPlugin` stays,
-  so `herd` still works.
+  so `herd` still works, and `NpcSystems` does not run until there is an NPC.
 - `--no-map`: omits the map plugin, panels and marker tagging for comparison.
 - `--no-sound`: omits `gt_sound`, the clips and the ears for comparison; the game
   still asks for its cues, and nothing reads them.
@@ -923,10 +923,13 @@ Bevy; [npc.rs](starters/rts/src/npc.rs): the rest): put out on entering
   half-diagonal, tagged `BUILDING` for 20 s; then the tag goes, so nobody
   gathers at it again. The load's own sites have none, or walkers would wait
   for them.
-- **Order.** `NpcSystems` (only in `Playing`, before the starter's pre-path work,
-  so none of it is in `path_ms`), the bridge, `PathSystems`, the motor. The
-  motor is the units' own (`move_body`), by `NpcMove`, or along `NavDirection`
-  while an order steers.
+- **Order.** `NpcSystems` (before the starter's pre-path work, so none of it is
+  in `path_ms`), the bridge, `PathSystems`, the motor. The motor is the units'
+  own (`move_body`), by `NpcMove`, or along `NavDirection` while an order steers.
+- **When they run.** `NpcSystems` runs only in `Playing` and while an `Npc`
+  exists, so a game without NPCs does not index its units' bodies. A game that
+  takes the last `Npc` off a living entity must drop that condition, or the crate
+  never stands it (`gt_npc` zeroes its `NpcMove` in that set).
 - **The bridge** sends the leader's every route point through `gt_path`, as
   [`gt_npc`](#gt_npc-routes-trails-and-reactions) describes: its first leg would
   cut through the houses.
@@ -972,7 +975,7 @@ order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
   between its own systems is, so it is not a sum of CPU use.
 - `sim_ms` runs from the start of `CollisionSystems` to the end of `move_units`,
   so it nests inside `main_ms` and holds the units' systems: separation, planning
-  and steering, and the movement itself. The walk grid's refill of a changed
+  and steering, and the movement itself, with the NPCs' steering and motor. The walk grid's refill of a changed
   solid runs in that window too (it must happen before planning), so on a frame
   that refills, `sim_ms` is not the units alone.
 - `path_ms` runs from the end of the starter's own pre-path work (the grid
@@ -992,7 +995,8 @@ order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
   requests it read and `voices` those alive. All three are empty with
   `--no-sound`.
 - `npcs` is the NPCs `gt_npc` steered, `npcs_reacting` those in a reaction and
-  `npc_ms` the time of `NpcSystems`, 0 on a frame that steered none. `units`,
+  `npc_ms` the time of `NpcSystems`; all three are 0 while no `Npc` exists, when
+  the set does not run. `units`,
   `pair_tests` and `max_overlap` are `gt_collision`'s, so they count the NPCs'
   discs too; `moving` counts units only.
 

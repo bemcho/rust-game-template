@@ -38,7 +38,7 @@ use gt_cutscene::{CutsceneCamera, CutsceneSystems, cutscene_idle};
 use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
 use gt_hud::{keys_on_world, pointer_on_world};
 use gt_map::{MapCamera, MapStats, map_closed};
-use gt_npc::{NpcPlugin, NpcSystems};
+use gt_npc::NpcPlugin;
 use gt_path::PathPlugin;
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
 use gt_settings::{
@@ -172,15 +172,6 @@ impl Plugin for RtsPlugin {
             .add_systems(OnEnter(playing), spawn_scene)
             // In any state: the stored preset is announced once, at startup.
             .add_systems(Update, apply_preset.before(GovernorSystems));
-        // The NPCs are steered before the starter's own pre-path work, so that
-        // their time is not charged to `path_ms`, and only while playing, as
-        // the motor that moves them is.
-        app.configure_sets(
-            Update,
-            NpcSystems
-                .run_if(in_state(playing))
-                .before(BeforePathPlanning),
-        );
         add_view_systems(app);
         add_loading(app);
         add_buildings(app);

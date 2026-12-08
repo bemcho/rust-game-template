@@ -15,10 +15,10 @@ use gt_npc::{
 use gt_path::{Grid, MoveOrder, NavAgent, NavDirection, NavGrid, NavOrder, PathSystems};
 use gt_terrain::{Heightfield, TerrainHeights};
 
-use crate::AppState;
 use crate::buildings::Building;
 use crate::npcs::{self, NpcKind};
-use crate::units::{UnitKind, move_body};
+use crate::units::{UnitKind, move_body, move_units};
+use crate::{AppState, BeforePathPlanning};
 
 /// How long a street walker stands at each end of its there-and-back, seconds.
 const STREET_REST_S: f32 = 3.0;
@@ -235,8 +235,21 @@ pub(crate) fn spawn_herd(
 
 /// Adds the demo's walkers: their looks, the cast put out on entering play when
 /// `spawn_demo`, and the motor that moves them as `gt_npc` asks.
+///
+/// `gt_npc` steers only while playing, as the motor does, and only while there
+/// is an `Npc`: without one, the units' bodies are not indexed every frame for
+/// nothing. So the crate does not see the last `Npc` taken off a living entity;
+/// the starter takes none off. It runs before the starter's own pre-path work,
+/// so that its time is not charged to `path_ms`.
 pub(crate) fn add_npcs(app: &mut App, spawn_demo: bool) {
-    app.add_systems(
+    app.configure_sets(
+        Update,
+        NpcSystems
+            .run_if(in_state(AppState::Playing))
+            .run_if(any_with_component::<Npc>)
+            .before(BeforePathPlanning),
+    )
+    .add_systems(
         Startup,
         make_look.run_if(resource_exists::<Assets<StandardMaterial>>),
     )
@@ -248,7 +261,8 @@ pub(crate) fn add_npcs(app: &mut App, spawn_demo: bool) {
             bridge_paths.after(NpcSystems).before(PathSystems),
             turn_back.after(NpcSystems),
             log_npcs.after(NpcSystems),
-            move_npcs.after(PathSystems),
+            // Before the units' motor, so that the trace's `sim_ms` holds it.
+            move_npcs.after(PathSystems).before(move_units),
             time_news,
         )
             .run_if(in_state(AppState::Playing)),
@@ -476,25 +490,27 @@ fn move_npcs(
     mut npcs: Query<Mover>,
 ) {
     let dt = time.delta_secs();
-    for (body, wanted, order, direction, separation, mut transform) in &mut npcs {
-        let at = transform.translation.xz().to_array();
-        let velocity = match (order, direction) {
-            (Some(_), Some(direction)) => direction.0 * wanted.velocity.length(),
-            _ => wanted.velocity,
-        };
-        let moved = move_body(
-            at,
-            body.radius,
-            velocity.normalize_or_zero().to_array(),
-            velocity.length(),
-            dt,
-            separation.0.to_array(),
-            &grid,
-            &solids,
-            &heights,
-        );
-        transform.translation = Vec3::new(moved.at[0], moved.ground, moved.at[1]);
-    }
+    npcs.par_iter_mut().for_each(
+        |(body, wanted, order, direction, separation, mut transform)| {
+            let at = transform.translation.xz().to_array();
+            let velocity = match (order, direction) {
+                (Some(_), Some(direction)) => direction.0 * wanted.velocity.length(),
+                _ => wanted.velocity,
+            };
+            let moved = move_body(
+                at,
+                body.radius,
+                velocity.normalize_or_zero().to_array(),
+                velocity.length(),
+                dt,
+                separation.0.to_array(),
+                &grid,
+                &solids,
+                &heights,
+            );
+            transform.translation = Vec3::new(moved.at[0], moved.ground, moved.at[1]);
+        },
+    );
 }
 
 /// Writes the log lines a walk's evidence is read from: what an NPC noticed
@@ -542,6 +558,7 @@ struct Kinds<'w, 's> {
     npcs: Query<'w, 's, (&'static Cast, Has<Pathed>)>,
     units: Query<'w, 's, &'static UnitKind>,
     buildings: Query<'w, 's, (), With<Building>>,
+    homes: Query<'w, 's, (), With<HomeRoute>>,
 }
 
 impl Kinds<'_, '_> {
@@ -557,6 +574,12 @@ impl Kinds<'_, '_> {
         } else {
             "unknown"
         }
+    }
+
+    /// Whether a blocked walk of `entity` is turned back: it has the way home
+    /// that [`turn_back`] takes.
+    fn turns_back(&self, entity: Entity) -> bool {
+        self.homes.contains(entity)
     }
 
     /// Whether `entity` is the caravan's leader, whose points the log names.
@@ -588,7 +611,7 @@ fn ended_line(kinds: &Kinds, npc: Entity, what: &str, end: &impl Debug) -> Strin
 /// A route's end, saying when the starter turned the walk back.
 fn route_end_line(kinds: &Kinds, npc: Entity, end: RouteEnd) -> String {
     let line = ended_line(kinds, npc, "route", &end);
-    if end == RouteEnd::Blocked {
+    if end == RouteEnd::Blocked && kinds.turns_back(npc) {
         format!("{line}; turns back")
     } else {
         line
@@ -624,17 +647,17 @@ mod tests {
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use gt_collision::{CollisionPlugin, Footprint, Shape, Solid};
-    use gt_npc::{FollowEnd, NpcPlugin, NpcSystems, ReactionEnd};
+    use gt_npc::{FollowEnd, NpcPlugin, NpcStats, ReactionEnd};
     use gt_path::{Arrived, MoveOrder, NavStats, PathFailed, PathPlugin};
     use gt_terrain::Layout;
 
     use super::*;
     use crate::buildings::{Building, add_buildings};
+    use crate::land;
     use crate::nav::fill_rect;
     use crate::play;
     use crate::units::{Arrivals, UnitKind, add_units, unit_bundle};
     use crate::walk::Rect;
-    use crate::{BeforePathPlanning, land};
 
     const FRAME: Duration = Duration::from_millis(50);
     /// Some 90 times what the plan of a short leg takes.
@@ -673,15 +696,7 @@ mod tests {
         .insert_state(AppState::Playing)
         .insert_resource(TerrainHeights(Heightfield::build(map, &flat)))
         .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
-        app.configure_sets(
-            Update,
-            (
-                NpcSystems
-                    .run_if(in_state(AppState::Playing))
-                    .before(BeforePathPlanning),
-                BeforePathPlanning.before(PathSystems),
-            ),
-        );
+        app.configure_sets(Update, BeforePathPlanning.before(PathSystems));
         add_npcs(&mut app, false);
         // The first frame of an app takes no time.
         app.update();
@@ -707,15 +722,7 @@ mod tests {
         .init_state::<AppState>()
         .insert_resource(TerrainHeights(Heightfield::build(map, &flat)))
         .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
-        app.configure_sets(
-            Update,
-            (
-                NpcSystems
-                    .run_if(in_state(AppState::Playing))
-                    .before(BeforePathPlanning),
-                BeforePathPlanning.before(PathSystems),
-            ),
-        );
+        app.configure_sets(Update, BeforePathPlanning.before(PathSystems));
         add_npcs(&mut app, spawn_demo);
         play_ground(&mut app);
         app
@@ -1000,10 +1007,36 @@ mod tests {
         );
     }
 
+    /// `play`'s app, which builds by script, with `gt_npc` and the NPCs'
+    /// systems, whose messages are the crate's.
+    fn script_app(script: &str) -> App {
+        let mut app = play::tests::app(script);
+        app.add_plugins(NpcPlugin::new());
+        add_npcs(&mut app, false);
+        app
+    }
+
+    #[test]
+    fn npcs_are_steered_only_while_there_is_one() {
+        let mut app = app(128.0);
+        fill_whole_grid(&mut app);
+        // A time that no run of the set would leave.
+        app.insert_resource(NpcStats {
+            ms: -1.0,
+            ..default()
+        });
+        app.update();
+        let ms = app.world().resource::<NpcStats>().ms;
+        assert_eq!(ms, -1.0, "the set ran with no NPC");
+
+        spawn(&mut app, NpcKind::Deer, [0.0, 0.0]);
+        app.update();
+        assert_eq!(app.world().resource::<NpcStats>().npcs, 1);
+    }
+
     #[test]
     fn news_runs_out() {
-        let mut app = play::tests::app("0 build 10 10 12 12");
-        add_npcs(&mut app, false);
+        let mut app = script_app("0 build 10 10 12 12");
         play::tests::run(&mut app, 1);
         let building = only_building(&mut app);
         let news = app.world().get::<News>(building).expect("news").left_s;
@@ -1055,8 +1088,7 @@ mod tests {
 
         // A building placed by the script's `build` is a disc of its
         // half-diagonal, and news.
-        let mut app = play::tests::app("0 build 10 10 12 12");
-        add_npcs(&mut app, false);
+        let mut app = script_app("0 build 10 10 12 12");
         play::tests::run(&mut app, 1);
         let building = only_building(&mut app);
         let body = app.world().get::<Body>(building).expect("a body");
@@ -1386,6 +1418,12 @@ mod tests {
             !route_end_line(&kinds, npc, RouteEnd::Stuck).ends_with("; turns back"),
             "a stuck walk says it was turned back"
         );
+
+        // With no way home kept, nothing turns it back, and the log says so.
+        app.world_mut().entity_mut(npc).remove::<HomeRoute>();
+        let kinds = state.get_mut(app.world_mut()).expect("the log's queries");
+        let line = route_end_line(&kinds, npc, RouteEnd::Blocked);
+        assert!(line.ends_with("route ended: Blocked"), "{line}");
     }
 
     #[test]

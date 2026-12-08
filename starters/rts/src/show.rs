@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use gt_collision::{CollisionStats, CollisionSystems};
 use gt_gpu::{GpuFrameTime, GpuQuality};
 use gt_map::{MapStats, MapSystems};
-use gt_npc::NpcStats;
+use gt_npc::{Npc, NpcStats};
 use gt_path::{NavOrder, NavStats, PathSystems};
 use gt_playtest::{FrameTraceSystems, TraceColumns};
 use gt_sound::SoundStats;
@@ -93,7 +93,8 @@ pub(crate) struct Spans {
     /// time of planning.
     path: Span,
     /// The whole per-unit CPU: from the start of [`CollisionSystems`] to the
-    /// end of `move_units`.
+    /// end of `move_units`, with the NPCs' steering and motor, which run
+    /// before it.
     sim: Span,
 }
 
@@ -195,7 +196,8 @@ fn fill_trace_columns(
     refill: Res<RefillStats>,
     map: Option<Res<MapStats>>,
     sound: Option<Res<SoundStats>>,
-    npcs: Res<NpcStats>,
+    npc_stats: Res<NpcStats>,
+    any_npc: Query<(), With<Npc>>,
     ordered: Query<(), (With<UnitKind>, With<NavOrder>)>,
     spans: Res<Spans>,
     mut columns: ResMut<TraceColumns>,
@@ -244,10 +246,14 @@ fn fill_trace_columns(
         columns.set("sound_requested", sound.requested);
         columns.set("voices", sound.voices);
     }
-    // None of the set's work is charged to a frame that steered no NPC: that is
-    // the `--no-npcs` baseline.
-    let npc_ms = if npcs.npcs == 0 { 0.0 } else { npcs.ms };
-    columns.set("npc_ms", format_args!("{npc_ms:.3}"));
+    // `NpcSystems` runs only while there is an `Npc`: without one, as under
+    // `--no-npcs`, the stats are not of this frame.
+    let npcs = if any_npc.is_empty() {
+        NpcStats::default()
+    } else {
+        *npc_stats
+    };
+    columns.set("npc_ms", format_args!("{:.3}", npcs.ms));
     columns.set("npcs", npcs.npcs);
     columns.set("npcs_reacting", npcs.reacting);
 }
@@ -433,19 +439,25 @@ mod tests {
         let scratch = Scratch::new("npc-columns");
         let (mut app, path) = trace_app(&scratch, &[], |_| {});
         app.update();
-        app.world_mut().insert_resource(NpcStats {
+        let npc = app.world_mut().spawn(Npc::new(1.0, 2.0)).id();
+        let worked = NpcStats {
             npcs: 25,
             reacting: 3,
             ms: 0.125,
-        });
+        };
+        app.world_mut().insert_resource(worked);
         app.update();
-        // A run of `--no-npcs` steered nobody: its frame is charged no NPC
-        // time, though the set ran.
+        // The set ran and steered nobody, every NPC being unusable: its time
+        // is still reported.
         app.world_mut().insert_resource(NpcStats {
             npcs: 0,
             reacting: 0,
             ms: 0.031,
         });
+        app.update();
+        // With no NPC the set does not run, and what it left is not reported.
+        app.world_mut().despawn(npc);
+        app.world_mut().insert_resource(worked);
         app.update();
 
         let rows = rows(&path);
@@ -454,7 +466,8 @@ mod tests {
         }
         assert_eq!(npc_cells(&rows[0]), ["0.000", "0", "0"]);
         assert_eq!(npc_cells(&rows[1]), ["0.125", "25", "3"]);
-        assert_eq!(npc_cells(&rows[2]), ["0.000", "0", "0"]);
+        assert_eq!(npc_cells(&rows[2]), ["0.031", "0", "0"]);
+        assert_eq!(npc_cells(&rows[3]), ["0.000", "0", "0"]);
     }
 
     #[test]
