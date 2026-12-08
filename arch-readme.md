@@ -427,7 +427,7 @@ The doc comments there are the reference; this is the map.
   even when the field prefers a cheaper detour.
 - **Steering** heads straight for the slot once the unit sees it from within
   the spread (and a cell). Slots are spread in sight of the goal's centre, so
-  a unit that near which sees the centre but not its slot heads for the
+  such a unit that sees the centre but not its slot heads for the
   farthest point it sees on the line from the centre to the slot, not for the
   centre, where a crowd would keep it. `Field::target` gives the point a unit
   heads for, for a diagnosis.
