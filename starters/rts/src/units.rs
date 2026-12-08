@@ -302,13 +302,13 @@ fn note_arrivals(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, HashSet};
     use std::time::Duration;
 
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use gt_collision::{CollisionPlugin, Footprint, Shape, Solid};
-    use gt_path::{BLOCKED, MoveOrder, NavStats, PathPlugin};
+    use gt_path::{BLOCKED, MoveOrder, NavStats, PathPlugin, Steer};
     use gt_terrain::Layout;
 
     use super::*;
@@ -332,19 +332,19 @@ mod tests {
             size: 128.0,
             ..Layout::default()
         };
-        let (low, size) = (map.min_corner(), map.size);
-        app_over(Heightfield::build(map, &height), low, size)
+        let paths = PathPlugin::new(map.min_corner(), map.size);
+        app_over(Heightfield::build(map, &height), paths)
     }
 
-    /// [`app`] on `heights`, with a walk grid of `size` metres from `low`.
-    fn app_over(heights: Heightfield, low: [f32; 2], size: f32) -> App {
+    /// [`app`] on `heights`, with the walk grid and planning of `paths`.
+    fn app_over(heights: Heightfield, paths: PathPlugin) -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
             TransformPlugin,
             StatesPlugin,
             CollisionPlugin::new(),
-            PathPlugin::new(low, size),
+            paths,
         ))
         .insert_state(AppState::Playing)
         .insert_resource(TerrainHeights(heights))
@@ -372,16 +372,22 @@ mod tests {
             .expect("the system runs");
     }
 
-    /// One frame; returns whether time passed in it. While paths are being
-    /// planned none does, so that nothing here depends on how long that takes.
+    /// [`step_by`] a frame of 50 ms.
     fn step(app: &mut App) -> bool {
+        step_by(app, FRAME)
+    }
+
+    /// One frame of `frame`; returns whether time passed in it. While paths are
+    /// being planned none does, so that nothing here depends on how long that
+    /// takes.
+    fn step_by(app: &mut App, frame: Duration) -> bool {
         let stats = app.world().resource::<NavStats>();
         let planning = stats.queued + stats.running > 0;
         let frame = if planning {
             std::thread::yield_now();
             Duration::ZERO
         } else {
-            FRAME
+            frame
         };
         app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
         app.update();
@@ -580,36 +586,16 @@ mod tests {
         );
     }
 
-    /// Each unit still under way: where it is, its slot, how far that is, its
-    /// path, and its direction and push this frame.
-    fn under_way(app: &mut App) -> Vec<String> {
-        let world = app.world_mut();
-        world
-            .query::<(Entity, &Transform, &NavOrder, &NavDirection, &Separation)>()
-            .iter(world)
-            .map(|(unit, transform, order, direction, push)| {
-                let at = transform.translation.xz();
-                let slot = order.slot();
-                let off = slot.map(|slot| at.distance(slot));
-                let path = order.path().map(<[_]>::len);
-                format!(
-                    "{unit} at {at}, slot {slot:?} {off:?} m off, path of {path:?} cells, \
-                     direction {}, push {}",
-                    direction.0, push.0
-                )
-            })
-            .collect()
-    }
-
-    /// The town walk without the window: 60 large units ordered from the start
-    /// into the town's street. Its slots reach past both ends of the street, so
-    /// some units must pass the units that have settled in it. Every order ends.
-    #[test]
-    fn sixty_large_units_ordered_into_the_town_all_end_their_orders() {
-        /// 90 s of 50 ms frames; in the walk the last of 57 orders ended at 60 s.
-        const FRAMES: u32 = 1800;
+    /// The town walk without the window: 60 large units at the start, ordered
+    /// into the town's street, with `gt_path`'s `held_back_s` as given.
+    fn town_order(held_back_s: f32) -> App {
         let heights = Heightfield::build(Layout::default(), &land::height);
-        let mut app = app_over(heights, [176.0, -368.0], 256.0);
+        // The part of the game's walk grid round the town and the start. Its
+        // corner is a whole number of 32 m path tiles from the map's, so that
+        // plans here cover the same tiles as in the game.
+        let mut paths = PathPlugin::new([160.0, -384.0], 256.0);
+        paths.held_back_s = held_back_s;
+        let mut app = app_over(heights, paths);
         for site in town() {
             let transform = Transform::from_xyz(site.at[0], 0.0, site.at[1])
                 .with_rotation(Quat::from_rotation_y(site.yaw));
@@ -626,15 +612,106 @@ mod tests {
             units: walkers,
             to: Vec2::new(270.0, -257.0),
         });
+        app
+    }
 
+    /// Steps frames of `frame` until every order has ended, `limit` frames at
+    /// most. Returns how many passed, and the units whose orders ended held
+    /// back, each with where it stood.
+    fn until_arrived(app: &mut App, frame: Duration, limit: u32) -> (u32, Vec<(Entity, Vec2)>) {
+        let mut held_back = Vec::new();
         let mut frames = 0;
-        let mut updates = 0_u32;
-        while frames < FRAMES && app.world().resource::<Arrivals>().announced == 0 {
-            updates += 1;
-            assert!(updates <= MAX_UPDATES, "is a path plan stuck?");
-            frames += u32::from(step(&mut app));
+        // Updates since time last passed: a plan that never ends lets none pass.
+        let mut waiting = 0_u32;
+        while frames < limit && app.world().resource::<Arrivals>().announced == 0 {
+            if step_by(app, frame) {
+                frames += 1;
+                waiting = 0;
+            } else {
+                waiting += 1;
+                assert!(waiting <= MAX_UPDATES, "is a path plan stuck?");
+            }
+            let mut messages = app.world_mut().resource_mut::<Messages<Arrived>>();
+            let ended: Vec<Entity> = messages
+                .drain()
+                .filter_map(|message| message.held_back.then_some(message.unit))
+                .collect();
+            for unit in ended {
+                let transform = app.world().get::<Transform>(unit).expect("a unit");
+                held_back.push((unit, transform.translation.xz()));
+            }
         }
-        let open = under_way(&mut app);
+        (frames, held_back)
+    }
+
+    /// A line for each unit still under way, and how many of them are in each
+    /// state. "On field" is `gt_path` knowing a way: along its field, back onto
+    /// it, or straight to a slot in sight. "Lost" is knowing none.
+    fn under_way(app: &mut App) -> (Vec<String>, BTreeMap<&'static str, u32>) {
+        let world = app.world_mut();
+        let mut query = world.query::<(
+            Entity,
+            &UnitKind,
+            &Transform,
+            &NavOrder,
+            &NavDirection,
+            &Separation,
+        )>();
+        let grid = world.resource::<NavGrid>();
+        let mut lines = Vec::new();
+        let mut counts = BTreeMap::new();
+        for (unit, kind, transform, order, direction, push) in query.iter(world) {
+            let at = transform.translation.xz();
+            let (radius, slot) = (kind.radius(), order.slot());
+            let off = slot.map(|slot| at.distance(slot));
+            let in_blocked = grid.cost_at(at.to_array()) == BLOCKED;
+            let closed = !grid.passable(at.to_array(), radius);
+            let low = Vec2::from_array(grid.low());
+            let off_map = at.cmplt(low).any() || at.cmpge(low + grid.size()).any();
+            let steering = match (order.field(), slot) {
+                _ if off_map => "off map",
+                (Some(field), Some(slot)) => {
+                    match field.direction(grid, at.to_array(), slot.to_array(), radius) {
+                        Steer::Direction(_) => "on field",
+                        Steer::Lost => "lost",
+                    }
+                }
+                _ => "no plan",
+            };
+            for (state, holds) in [
+                ("in a BLOCKED cell", in_blocked),
+                ("in a cell closed to its class", closed),
+                ("steering on field", steering == "on field"),
+                ("steering lost", steering == "lost"),
+                ("steering off map", steering == "off map"),
+                ("steering with no plan", steering == "no plan"),
+                ("pushed", push.0 != Vec2::ZERO),
+            ] {
+                *counts.entry(state).or_insert(0) += u32::from(holds);
+            }
+            lines.push(format!(
+                "{unit} {kind:?} (radius {radius} m) at {at}, slot {slot:?}, {off:?} m off, \
+                 cell BLOCKED: {in_blocked}, closed to its class: {closed}, \
+                 steering: {steering}, direction {}, push {}",
+                direction.0, push.0
+            ));
+        }
+        (lines, counts)
+    }
+
+    /// Every order of the town walk ends, and few by being held back. The slots
+    /// reach past both ends of the street, so some units must pass the units
+    /// that have settled in it.
+    #[test]
+    fn sixty_large_units_ordered_into_the_town_all_end_their_orders() {
+        /// 90 s of 50 ms frames; in the walk the last of 57 orders ended at 60 s.
+        const FRAMES: u32 = 1800;
+        /// Twice the 3 of 60 that never arrived in the walk before the held-back
+        /// rule. More means that units give up which would have got there.
+        const MOST_HELD_BACK: usize = 6;
+        let mut app = town_order(3.0);
+        let (frames, held_back) = until_arrived(&mut app, FRAME, FRAMES);
+        let (open, _) = under_way(&mut app);
         let seconds = frames as f32 * FRAME.as_secs_f32();
         assert!(
             open.is_empty(),
@@ -647,6 +724,41 @@ mod tests {
             (arrivals.arrived, arrivals.failed, arrivals.announced),
             (60, 0, 1)
         );
+        println!("{} orders ended held back: {held_back:?}", held_back.len());
+        assert!(
+            held_back.len() <= MOST_HELD_BACK,
+            "{} orders ended held back: {held_back:?}",
+            held_back.len()
+        );
+    }
+
+    /// No check: the town walk with the held-back rule off, to show what the
+    /// units that do not arrive are doing. Run it with
+    /// `cargo test -p rts town_diagnostic -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "prints a diagnosis: run it by name with --nocapture"]
+    fn town_diagnostic() {
+        /// The walk's frame, so that the units meet as they do there.
+        const WALK_FRAME: Duration = Duration::from_millis(22);
+        /// 121 s of them; in the walk the last of 57 orders ended at 60 s.
+        const FRAMES: u32 = 5500;
+        let mut app = town_order(f32::INFINITY);
+        let (frames, _) = until_arrived(&mut app, WALK_FRAME, FRAMES);
+        let (open, counts) = under_way(&mut app);
+        let arrivals = app.world().resource::<Arrivals>();
+        println!(
+            "town_diagnostic: after {} s, {} arrived, {} failed, {} still under way",
+            frames as f32 * WALK_FRAME.as_secs_f32(),
+            arrivals.arrived,
+            arrivals.failed,
+            open.len()
+        );
+        for line in &open {
+            println!("{line}");
+        }
+        for (state, count) in counts {
+            println!("{count} of {} {state}", open.len());
+        }
     }
 
     #[test]
