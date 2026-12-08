@@ -91,8 +91,18 @@ fn start_load_fill(
     sites: Res<SitesBuilt>,
     collision: Res<CollisionStats>,
     grid: Res<NavGrid>,
+    mut waited: Local<u32>,
 ) {
     if (collision.solids as usize) < sites.0 {
+        // The index takes a new site by the next frame. One that is still
+        // missing then was left out, and loading would wait for it in silence.
+        *waited += 1;
+        if *waited == 2 {
+            warn!(
+                "Loading waits: only {} of the {} sites are in the solid index",
+                collision.solids, sites.0
+            );
+        }
         return;
     }
     commands.insert_resource(LoadFill {
@@ -172,7 +182,9 @@ mod tests {
     use gt_terrain::{Heightfield, Layout};
 
     use super::*;
-    use crate::add_loading;
+    use crate::buildings::{Building, add_buildings};
+    use crate::sites::TOWN_CENTRE;
+    use crate::{add_loading, land};
 
     /// A flat map of 128 m with one solid at its middle.
     fn app() -> (App, Entity) {
@@ -239,6 +251,39 @@ mod tests {
         assert!(app.world().contains_resource::<GridReady>());
         assert_eq!(cost(&app, [0.0, 0.0]), BLOCKED);
         assert_eq!(cost(&app, [10.0, 10.0]), OPEN);
+    }
+
+    /// From the heights to `Playing`: the sites are built on them, indexed and
+    /// filled into the grid, which here covers the town only.
+    #[test]
+    fn the_loading_chain_ends_in_playing_with_the_sites_built() {
+        let low = TOWN_CENTRE.map(|c| c - 64.0);
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            StatesPlugin,
+            CollisionPlugin::new(),
+            PathPlugin::new(low, 128.0),
+        ))
+        .init_resource::<Assets<Mesh>>()
+        .init_state::<AppState>();
+        add_buildings(&mut app);
+        add_nav(&mut app);
+        add_loading(&mut app);
+        app.update();
+        assert_eq!(state(&app), AppState::Loading);
+
+        let heights = Heightfield::build(Layout::default(), &land::height);
+        app.insert_resource(TerrainHeights(heights));
+        load(&mut app);
+
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Building>().iter(world).count(), 10);
+        // The street is free; a building lines it to the south.
+        let [x, z] = TOWN_CENTRE;
+        assert_eq!(cost(&app, [x, z]), OPEN);
+        assert_eq!(cost(&app, [x, z + 13.0]), BLOCKED);
     }
 
     #[test]
