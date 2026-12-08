@@ -36,6 +36,10 @@ code in the same change.
   the plugins.
 - **No game content in crates:** no names, paths or player-facing text of any
   particular game (neutral, overridable defaults are fine).
+- **No deprecated APIs.** Never use what Bevy or another dependency marks
+  deprecated, and never silence it with `allow(deprecated)` or
+  `expect(deprecated)`: take the replacement, with the feature it needs. Replacing
+  what an upgrade deprecates is part of the upgrade. With no replacement, ask.
 - **Web:** keep file I/O behind `#[cfg(not(target_arch = "wasm32"))]`; the
   wasm side returns `io::ErrorKind::Unsupported`. The web build is not tested.
 - Readable, low-complexity code; no speculative generality.
