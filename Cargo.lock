@@ -3005,6 +3005,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_cutscene"
+version = "0.1.0"
+
+[[package]]
 name = "gt_gpu"
 version = "0.1.0"
 dependencies = [
