@@ -130,13 +130,31 @@ pub(crate) fn spawn_panel(
         .id()
 }
 
+/// Keep the generated panel for as long as its parent has `Minimap`.
 pub(super) fn add_minimap_panels(
     mut commands: Commands,
-    added: Query<Entity, Added<Minimap>>,
+    added: Query<(Entity, Option<&Children>), Added<Minimap>>,
+    minimaps: Query<(), With<Minimap>>,
+    panels: Query<(Entity, &Panel, &ChildOf)>,
     images: Res<MapImages>,
     config: Res<Config>,
 ) {
-    for minimap in &added {
+    for (entity, panel, parent) in &panels {
+        if panel.0 == MapPanel::Minimap && !minimaps.contains(parent.parent()) {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (minimap, children) in &added {
+        // Removing and reinserting the marker in one frame keeps its panel.
+        if children.is_some_and(|children| {
+            children.iter().any(|child| {
+                panels
+                    .get(child)
+                    .is_ok_and(|(_, panel, _)| panel.0 == MapPanel::Minimap)
+            })
+        }) {
+            continue;
+        }
         commands.entity(minimap).with_children(|parent| {
             spawn_panel(parent, MapPanel::Minimap, &images, &config.0.style);
         });

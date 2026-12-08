@@ -157,7 +157,7 @@ pub enum MapSystems {
 /// What painting cost, for a game's trace.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct MapStats {
-    /// Dots drawn in the last minimap repaint.
+    /// Dots drawn in the last minimap repaint, or 0 with no minimap.
     pub dots: usize,
     /// This frame's painting time, 0 in a frame without one.
     pub paint_ms: f32,
@@ -379,6 +379,63 @@ mod tests {
             );
             assert_eq!(image.data.as_ref().unwrap().len(), 256 * 256 * 4);
         }
+    }
+
+    #[test]
+    fn removing_and_readding_minimap_replaces_only_its_panel() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        let panel = children(&app, minimap)[0];
+        let layers = children(&app, panel);
+        let other = app
+            .world_mut()
+            .spawn((Node::default(), ChildOf(minimap)))
+            .id();
+        app.world_mut().entity_mut(minimap).remove::<Minimap>();
+        app.update();
+        assert_eq!(children(&app, minimap), [other]);
+        assert!(app.world().get_entity(panel).is_err());
+        assert!(
+            layers
+                .iter()
+                .all(|&layer| app.world().get_entity(layer).is_err())
+        );
+
+        app.world_mut().entity_mut(minimap).insert(Minimap);
+        app.update();
+        let current_children = children(&app, minimap);
+        assert_eq!(current_children.len(), 2);
+        assert!(current_children.contains(&other));
+        let panels: Vec<_> = current_children
+            .iter()
+            .filter(|&&entity| app.world().get::<Panel>(entity) == Some(&Panel(MapPanel::Minimap)))
+            .collect();
+        assert_eq!(panels.len(), 1);
+
+        // A remove and reinsert before the next update must not duplicate it.
+        app.world_mut()
+            .entity_mut(minimap)
+            .remove::<Minimap>()
+            .insert(Minimap);
+        app.update();
+        assert_eq!(children(&app, minimap).len(), 2);
+    }
+
+    #[test]
+    fn an_explicit_default_background_loses_the_empty_tint() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        let handle = Handle::<Image>::default();
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(handle.id(), layers::layer_image(1, vec![255; 4]))
+            .unwrap();
+        assert_eq!(background(&app, minimap).image, handle);
+        assert_ne!(background(&app, minimap).color, Color::WHITE);
+        send(&mut app, MapBackground::Image(handle.clone()));
+        app.update();
+        assert_eq!(background(&app, minimap).image, handle);
+        assert_eq!(background(&app, minimap).color, Color::WHITE);
     }
 
     #[test]

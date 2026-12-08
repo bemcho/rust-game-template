@@ -17,17 +17,21 @@ pub(crate) const CLICK_SLOP: f32 = 0.005;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Gesture {
     start: [f32; 2],
+    world: [f32; 2],
     last: [f32; 2],
     dragging: bool,
+    left_panel: bool,
 }
 
 impl Gesture {
-    /// A press at the frame share `at`, not yet a drag.
-    pub fn press(at: [f32; 2]) -> Gesture {
+    /// A press at the frame share `at` and its world point, not yet a drag.
+    pub fn press(at: [f32; 2], world: [f32; 2]) -> Gesture {
         Gesture {
             start: at,
+            world,
             last: at,
             dragging: false,
+            left_panel: false,
         }
     }
 
@@ -43,9 +47,14 @@ impl Gesture {
         Some(delta)
     }
 
-    /// The press point if it never dragged: a click.
+    /// Leaving the panel disqualifies a click, even if the pointer returns.
+    pub fn leave_panel(&mut self) {
+        self.left_panel = true;
+    }
+
+    /// The pressed world point if it never dragged or left the panel: a click.
     pub fn release(self) -> Option<[f32; 2]> {
-        (!self.dragging).then_some(self.start)
+        (!self.dragging && !self.left_panel).then_some(self.world)
     }
 }
 
@@ -90,14 +99,14 @@ mod tests {
 
     #[test]
     fn a_press_and_release_in_place_is_a_click() {
-        let mut g = Gesture::press([0.5, 0.5]);
+        let mut g = Gesture::press([0.5, 0.5], [10.0, 20.0]);
         assert_eq!(g.moved([0.503, 0.5]), None);
-        assert_eq!(g.release(), Some([0.5, 0.5]));
+        assert_eq!(g.release(), Some([10.0, 20.0]));
     }
 
     #[test]
     fn past_the_slop_it_is_a_drag_with_exact_deltas() {
-        let mut g = Gesture::press([0.5, 0.5]);
+        let mut g = Gesture::press([0.5, 0.5], [10.0, 20.0]);
         assert_eq!(g.moved([0.502, 0.5]), None);
         let near = |d: [f32; 2], x: f32, y: f32| (d[0] - x).abs() < 1e-6 && (d[1] - y).abs() < 1e-6;
         let first = g.moved([0.51, 0.5]).unwrap();
@@ -109,7 +118,10 @@ mod tests {
 
     #[test]
     fn a_press_and_release_in_one_frame_is_a_click() {
-        assert_eq!(Gesture::press([0.2, 0.7]).release(), Some([0.2, 0.7]));
+        assert_eq!(
+            Gesture::press([0.2, 0.7], [10.0, 20.0]).release(),
+            Some([10.0, 20.0])
+        );
     }
 
     #[test]

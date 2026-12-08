@@ -111,9 +111,10 @@ pub(super) fn repaint_dots(
     time: Res<Time>,
     mut tick: Local<Option<Timer>>,
 ) {
+    let shows_minimap = canvas.shows(MapPanel::Minimap);
     let idle = MapStats {
         paint_ms: 0.0,
-        ..*canvas.stats
+        dots: if shows_minimap { canvas.stats.dots } else { 0 },
     };
     canvas.stats.set_if_neq(idle);
     let config = &canvas.config.0;
@@ -126,7 +127,7 @@ pub(super) fn repaint_dots(
             ([at.x, at.z], rgba(dot.colour))
         })
     };
-    if due && canvas.shows(MapPanel::Minimap) {
+    if due && shows_minimap {
         let mut drawn = 0;
         canvas.repaint(canvas.layers.mini_dots.id(), |data| {
             let view = View::default();
@@ -303,6 +304,32 @@ mod tests {
         assert_eq!(stats(&app), MapStats::default());
         assert!(is_clear(&app, &images(&app).mini_dots));
         assert!(is_clear(&app, &images(&app).full_dots));
+    }
+
+    #[test]
+    fn removing_the_last_minimap_clears_the_dot_count() {
+        #[derive(Resource, Default)]
+        struct Changes(usize);
+        let mut app = app();
+        app.init_resource::<Changes>().add_systems(
+            Last,
+            (|mut changes: ResMut<Changes>| changes.0 += 1).run_if(resource_changed::<MapStats>),
+        );
+        let minimap = app.world_mut().spawn((Minimap, Node::default())).id();
+        red_dot(&mut app);
+        // Manual time: ten frames include several dot ticks.
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(stats(&app).dots, 1);
+        app.world_mut().despawn(minimap);
+        app.update();
+        assert_eq!(stats(&app), MapStats::default());
+        let seen = app.world().resource::<Changes>().0;
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Changes>().0, seen);
     }
 
     #[test]

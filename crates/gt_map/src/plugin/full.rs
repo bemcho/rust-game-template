@@ -47,7 +47,7 @@ pub(super) fn open_and_close(
     mut commands: Commands,
     mut opens: MessageReader<OpenFullMap>,
     mut closes: MessageReader<CloseFullMap>,
-    roots: Query<(Entity, &FullMapRoot)>,
+    (roots, parents): (Query<(Entity, &FullMapRoot)>, Query<&ChildOf>),
     (images, config): (Res<MapImages>, Res<Config>),
     mut view: ResMut<FullView>,
     mut focus: ResMut<InputFocus>,
@@ -60,10 +60,15 @@ pub(super) fn open_and_close(
         Ok((root, map)) if close => {
             commands.entity(root).despawn();
             commands.remove_resource::<FullMapOpen>();
-            let alive = |&previous: &Entity| commands.get_entity(previous).is_ok();
-            match map.previous_focus.filter(alive) {
-                Some(previous) => focus.set(previous, FocusCause::Navigated),
-                None => focus.clear(),
+            // Do not take focus from a higher layer that opened over the map.
+            if focus.get().is_some_and(|entity| {
+                entity == root || parents.iter_ancestors(entity).any(|parent| parent == root)
+            }) {
+                let alive = |&previous: &Entity| commands.get_entity(previous).is_ok();
+                match map.previous_focus.filter(alive) {
+                    Some(previous) => focus.set(previous, FocusCause::Navigated),
+                    None => focus.clear(),
+                }
             }
         }
         Err(_) if open && !close => {
@@ -118,14 +123,14 @@ fn spawn_full_map(
         .id()
 }
 
-/// Escape closes the map while the keys are its own, and goes no further.
+/// Focused keys stay inside the map; only Escape acts on it.
 fn close_on_escape(
     mut event: On<FocusedInput<KeyboardInput>>,
     mut close: MessageWriter<CloseFullMap>,
 ) {
+    event.propagate(false);
     let key = &event.input;
     if key.key_code == KeyCode::Escape && key.state == ButtonState::Pressed && !key.repeat {
-        event.propagate(false);
         close.write(CloseFullMap);
     }
 }
@@ -149,8 +154,9 @@ pub(super) fn place_sheet(view: Res<FullView>, mut sheets: Query<&mut Node, With
 #[cfg(test)]
 mod tests {
     use bevy::input::ButtonState;
+    use bevy::input::InputPlugin;
     use bevy::input::keyboard::{Key, KeyboardInput};
-    use bevy::input_focus::tab_navigation::acquire_focus_tab_index;
+    use bevy::input_focus::tab_navigation::{TabGroup, TabNavigationPlugin};
     use bevy::input_focus::{AcquireFocus, InputFocusPlugin, dispatch_focused_input};
     use bevy::picking::Pickable;
     use bevy::window::PrimaryWindow;
@@ -166,9 +172,11 @@ mod tests {
         let mut app = headless(MapPlugin::new(MapArea::centred(256.0)));
         // Not `InputDispatchPlugin`: it also wants the gamepad's and the
         // wheel's messages, as the build's features have them.
-        app.add_plugins(InputFocusPlugin)
-            .add_message::<KeyboardInput>()
-            .add_systems(PreUpdate, dispatch_focused_input::<KeyboardInput>);
+        app.add_plugins((InputPlugin, InputFocusPlugin, TabNavigationPlugin))
+            .add_systems(
+                PreUpdate,
+                dispatch_focused_input::<KeyboardInput>.after(bevy::input::InputSystems),
+            );
         // A `Window`, or events that bubble to it would go round for ever.
         let window = app.world_mut().spawn((Window::default(), PrimaryWindow));
         let window = window.id();
@@ -218,7 +226,13 @@ mod tests {
     fn key(app: &mut App, window: Entity, key_code: KeyCode, state: ButtonState, repeat: bool) {
         app.world_mut().write_message(KeyboardInput {
             key_code,
-            logical_key: Key::Escape,
+            logical_key: match key_code {
+                KeyCode::Escape => Key::Escape,
+                KeyCode::KeyM => Key::Character("m".into()),
+                KeyCode::Tab => Key::Tab,
+                KeyCode::ShiftLeft => Key::Shift,
+                _ => panic!("unexpected test key: {key_code:?}"),
+            },
             state,
             text: None,
             repeat,
@@ -326,7 +340,7 @@ mod tests {
         );
         open(&mut app);
 
-        // Not Escape's first press: the map stays, the game hears them.
+        // M, a repeated Escape press and its release stay inside the map.
         key(&mut app, window, KeyCode::KeyM, ButtonState::Pressed, false);
         key(
             &mut app,
@@ -343,12 +357,102 @@ mod tests {
             false,
         );
         assert!(is_open(&app));
-        let heard = [KeyCode::KeyM, KeyCode::Escape, KeyCode::Escape];
-        assert_eq!(app.world().resource::<Reached>().0, heard);
+        assert!(app.world().resource::<Reached>().0.is_empty());
+        assert!(
+            app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .pressed(KeyCode::KeyM)
+        );
 
         escape(&mut app, window);
         assert!(!is_open(&app));
-        assert_eq!(app.world().resource::<Reached>().0, heard);
+        assert!(app.world().resource::<Reached>().0.is_empty());
+        assert!(
+            app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::Escape)
+        );
+    }
+
+    #[test]
+    fn tab_navigation_cannot_leave_the_full_map() {
+        let (mut app, window) = app();
+        let group = app.world_mut().spawn(TabGroup::default()).id();
+        let first = app.world_mut().spawn((TabIndex(0), ChildOf(group))).id();
+        let last = app.world_mut().spawn((TabIndex(1), ChildOf(group))).id();
+        // Establish that real tab navigation works before opening the map.
+        set_focus(&mut app, Some(first));
+        key(&mut app, window, KeyCode::Tab, ButtonState::Pressed, false);
+        assert_eq!(focus(&app), Some(last));
+        key(&mut app, window, KeyCode::Tab, ButtonState::Released, false);
+
+        open(&mut app);
+        let map = root(&mut app);
+        key(&mut app, window, KeyCode::Tab, ButtonState::Pressed, false);
+        assert_eq!(focus(&app), Some(map));
+        key(&mut app, window, KeyCode::Tab, ButtonState::Released, false);
+        key(
+            &mut app,
+            window,
+            KeyCode::ShiftLeft,
+            ButtonState::Pressed,
+            false,
+        );
+        key(&mut app, window, KeyCode::Tab, ButtonState::Pressed, false);
+        assert_eq!(focus(&app), Some(map));
+
+        escape(&mut app, window);
+        assert!(!is_open(&app));
+        assert_eq!(focus(&app), Some(last));
+    }
+
+    #[test]
+    fn closing_the_map_leaves_a_higher_dialog_the_focus() {
+        let (mut app, window) = app();
+        set_focus(&mut app, Some(window));
+        open(&mut app);
+        let above = app.world_mut().spawn_empty().id();
+        set_focus(&mut app, Some(above));
+        close(&mut app);
+        assert!(!is_open(&app));
+        assert_eq!(focus(&app), Some(above));
+    }
+
+    #[test]
+    fn closing_the_map_gives_back_focus_from_a_descendant() {
+        let (mut app, window) = app();
+        set_focus(&mut app, Some(window));
+        open(&mut app);
+        let map = root(&mut app);
+        let child = app.world_mut().spawn(ChildOf(map)).id();
+        let grandchild = app.world_mut().spawn(ChildOf(child)).id();
+        set_focus(&mut app, Some(grandchild));
+        close(&mut app);
+        assert!(!is_open(&app));
+        assert_eq!(focus(&app), Some(window));
+    }
+
+    #[test]
+    fn closing_the_map_leaves_cleared_focus_alone() {
+        let (mut app, window) = app();
+        set_focus(&mut app, Some(window));
+        open(&mut app);
+        set_focus(&mut app, None);
+        close(&mut app);
+        assert_eq!(focus(&app), None);
+    }
+
+    #[test]
+    fn close_wins_even_when_open_is_sent_last() {
+        let (mut app, _) = app();
+        open(&mut app);
+        app.world_mut().write_message(CloseFullMap);
+        app.world_mut().write_message(OpenFullMap);
+        app.update();
+        assert!(!is_open(&app));
+        assert!(roots(&mut app).is_empty());
+        app.update();
+        assert!(!is_open(&app));
     }
 
     #[test]
@@ -366,7 +470,6 @@ mod tests {
     #[test]
     fn a_press_on_the_map_leaves_it_the_focus() {
         let (mut app, window) = app();
-        app.add_observer(acquire_focus_tab_index);
         open(&mut app);
         let root = root(&mut app);
         let mut panels = app.world_mut().query_filtered::<Entity, With<Panel>>();

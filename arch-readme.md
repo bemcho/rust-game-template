@@ -444,25 +444,31 @@ The doc comments there are the reference; this is the map.
   frame, closing wins.
 - **Clicks.** The minimap answers on the press, and again with `drag: true` as
   the held pointer moves. The full map answers on the release; there a left
-  drag pans and the wheel zooms. The view is kept between openings.
+  drag pans and the wheel zooms. Both maps follow one button at a time, ignoring
+  additional presses during a gesture and preferring Left for simultaneous
+  presses. The view is kept between openings.
 - **Hold your input.** Put `map_closed()` on what the full map covers and
   `pointer_off_map()` on your mouse readers (selection, the camera's drag and
   wheel). A press keeps the pointer where it began until released, so a
-  selection box dragged over the minimap stays yours.
+  selection box dragged over the minimap stays yours. In a game with `gt_hud`,
+  gate world input on its world conditions; `pointer_off_map()` is for a game
+  using `gt_map` alone.
 - **The pointer is read through picking:** a layer of yours that covers the
   minimap takes the pointer from it, and a hidden minimap has none. Hold
   `MapSystems::Input` only to silence the map for another reason; held,
   `MapPointer` keeps its value and nothing is sent.
-- **Keys.** The open full map takes `InputFocus` and gives it back on closing.
-  Escape, while the map has the focus, closes it and goes no further as a
-  `FocusedInput`. `ButtonInput<KeyCode>` still reports it, so an Escape action
-  of your own needs `map_closed()`.
+- **Keys.** The open full map takes `InputFocus` and gives it back on closing
+  only if it still has focus (including its descendants). The caller must not
+  open a lower layer while a higher layer has focus. All focused keyboard events
+  stop at the map; only Escape closes it. `ButtonInput<KeyCode>` still reports
+  raw keys, so an Escape action of your own needs `map_closed()`.
 - **Painting.** Dots repaint every 100 ms (`repaint_every`), the camera's
   outline when it moves; `MapStats` is for your trace. The background arrives
   by message, as an image or as a colour function painted off-thread.
 - The full map sits at `GlobalZIndex(900)`, under `gt_settings`' screen.
 - **What it needs:** `DefaultPlugins` with Bevy's `ui_picking` feature (the
-  `3d` profile has it). To be seen, `bevy_ui_render` and a UI camera.
+  `3d` profile has it), and `multi_threaded` for off-thread colour background
+  painting. To be seen, `bevy_ui_render` and a UI camera.
 
 ## The shape of a game
 

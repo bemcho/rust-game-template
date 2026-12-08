@@ -72,7 +72,8 @@ pub(super) fn show_background(map: Res<MapImages>, mut layers: Query<(&Layer, &m
         return;
     };
     for (layer, mut node) in &mut layers {
-        if *layer == Layer::Background && node.image != *background {
+        if *layer == Layer::Background && (node.image != *background || node.color != Color::WHITE)
+        {
             node.image = background.clone();
             node.color = Color::WHITE;
         }

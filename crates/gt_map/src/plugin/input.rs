@@ -53,9 +53,12 @@ pub(super) struct UnderMouse<'w, 's> {
 
 impl UnderMouse<'_, '_> {
     /// Where the mouse is on a view's panel, as a frame share.
-    fn frame(&self, view: MapPanel) -> Option<[f32; 2]> {
+    fn frame(&self, panel: MapPanel) -> Option<[f32; 2]> {
         let hits = self.hover.get(&PointerId::Mouse)?;
-        let mut panels = self.panels.iter().filter(|(_, panel)| panel.0 == view);
+        let mut panels = self
+            .panels
+            .iter()
+            .filter(|(_, candidate)| candidate.0 == panel);
         panels.find_map(|(entity, _)| {
             // From the node's middle, -0.5 to 0.5 across it.
             let share = hits.get(&entity)?.position?.truncate() + 0.5;
@@ -66,6 +69,21 @@ impl UnderMouse<'_, '_> {
 
 fn world_at(area: &MapArea, view: View, frame: [f32; 2]) -> Vec2 {
     Vec2::from_array(area.to_world(view.to_map(frame)))
+}
+
+/// Choose one new gesture deterministically, preferring the left button.
+fn new_button(buttons: &ButtonInput<MouseButton>) -> Option<MouseButton> {
+    buttons
+        .get_just_pressed()
+        .copied()
+        .min_by_key(|button| match button {
+            MouseButton::Left => (0, 0),
+            MouseButton::Right => (1, 0),
+            MouseButton::Middle => (2, 0),
+            MouseButton::Back => (3, 0),
+            MouseButton::Forward => (4, 0),
+            MouseButton::Other(number) => (5, *number),
+        })
 }
 
 /// The wheel zooms the full map, a left drag pans it, and a press released
@@ -91,14 +109,19 @@ pub(super) fn drive_full_map(
         let zoomed = view.0.zoomed(lines, at, config.0.zoom_max);
         view.set_if_neq(FullView(zoomed));
     }
-    if let Some(at) = at
-        && let Some(&button) = buttons.get_just_pressed().next()
+    if followed.is_none()
+        && let Some(at) = at
+        && let Some(button) = new_button(&buttons)
     {
-        *followed = Some((button, Gesture::press(at)));
+        let world = world_at(&config.0.area, view.0, at).to_array();
+        *followed = Some((button, Gesture::press(at, world)));
     }
     let Some((button, mut gesture)) = followed.take() else {
         return;
     };
+    if at.is_none() {
+        gesture.leave_panel();
+    }
     if let Some(delta) = at.and_then(|at| gesture.moved(at))
         && button == MouseButton::Left
     {
@@ -112,7 +135,7 @@ pub(super) fn drive_full_map(
         && let Some(press) = gesture.release()
     {
         clicks.write(MapClicked {
-            at: world_at(&config.0.area, view.0, press),
+            at: Vec2::from_array(press),
             button,
             panel: MapPanel::Full,
             drag: false,
@@ -146,7 +169,7 @@ pub(super) fn track_pointer(
 
 /// The minimap answers on the press, and again as the held pointer moves.
 pub(super) fn click_minimap(
-    // The button last pressed on the minimap, and the point sent last.
+    // The active button on the minimap, and the point sent last.
     mut dragging: Local<Option<(MouseButton, Vec2)>>,
     open: Option<Res<FullMapOpen>>,
     pointer: Res<MapPointer>,
@@ -166,11 +189,12 @@ pub(super) fn click_minimap(
             drag,
         });
     };
-    if let Some(at) = pointer.at {
-        for &button in buttons.get_just_pressed() {
-            send(at, button, false);
-            *dragging = Some((button, at));
-        }
+    if dragging.is_none()
+        && let Some(at) = pointer.at
+        && let Some(button) = new_button(&buttons)
+    {
+        send(at, button, false);
+        *dragging = Some((button, at));
     }
     let Some((button, sent)) = *dragging else {
         return;
@@ -500,6 +524,115 @@ mod tests {
         // Frame 0.3 of a view at zoom 2 centred on (0.45, 0.5).
         assert!(sent[0].at.abs_diff_eq(Vec2::new(-614.4, -409.6), 1e-2));
         assert_sheet(&mut app, [-40.0, -50.0, 200.0]);
+    }
+
+    #[test]
+    fn a_full_map_click_reports_the_world_point_at_press() {
+        let mut app = app();
+        open(&mut app);
+        app.world_mut().resource_mut::<FullView>().0 = View {
+            zoom: 2.0,
+            centre: [0.5, 0.5],
+        };
+        point(&mut app, MapPanel::Full, Some([0.25, 0.5]));
+        press(&mut app, MouseButton::Right);
+        let original = at(&app);
+        // Zooming out hits the map edge, so the point under the mouse moves.
+        scroll(&mut app, -50.0);
+        assert_ne!(at(&app), original);
+        release(&mut app, MouseButton::Right);
+        assert_eq!(
+            clicks(&mut app),
+            [MapClicked {
+                at: original,
+                button: MouseButton::Right,
+                panel: MapPanel::Full,
+                drag: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_press_that_leaves_the_full_map_never_clicks() {
+        let mut app = app();
+        open(&mut app);
+        point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
+        press(&mut app, MouseButton::Left);
+        point(&mut app, MapPanel::Full, None);
+        frame(&mut app);
+        point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
+        frame(&mut app);
+        release(&mut app, MouseButton::Left);
+        assert!(clicks(&mut app).is_empty());
+    }
+
+    #[test]
+    fn another_button_cannot_interrupt_a_full_map_pan() {
+        let mut app = app();
+        open(&mut app);
+        app.world_mut().resource_mut::<FullView>().0 = View {
+            zoom: 2.0,
+            centre: [0.5, 0.5],
+        };
+        point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
+        press(&mut app, MouseButton::Left);
+        point(&mut app, MapPanel::Full, Some([0.6, 0.5]));
+        frame(&mut app);
+        assert_sheet(&mut app, [-40.0, -50.0, 200.0]);
+        press(&mut app, MouseButton::Right);
+        point(&mut app, MapPanel::Full, Some([0.7, 0.5]));
+        frame(&mut app);
+        assert_sheet(&mut app, [-30.0, -50.0, 200.0]);
+        release(&mut app, MouseButton::Left);
+        release(&mut app, MouseButton::Right);
+        assert!(clicks(&mut app).is_empty());
+    }
+
+    #[test]
+    fn another_button_cannot_interrupt_a_minimap_drag() {
+        let mut app = app();
+        point(&mut app, MapPanel::Minimap, Some([0.5, 0.5]));
+        press(&mut app, MouseButton::Left);
+        assert_eq!(
+            clicks(&mut app),
+            [click(0.0, 0.0, MouseButton::Left, MapPanel::Minimap)]
+        );
+        press(&mut app, MouseButton::Right);
+        assert!(clicks(&mut app).is_empty());
+        point(&mut app, MapPanel::Minimap, Some([0.75, 0.5]));
+        frame(&mut app);
+        assert_eq!(
+            clicks(&mut app),
+            [MapClicked {
+                drag: true,
+                ..click(1024.0, 0.0, MouseButton::Left, MapPanel::Minimap)
+            }]
+        );
+        release(&mut app, MouseButton::Left);
+        point(&mut app, MapPanel::Minimap, Some([0.5, 0.5]));
+        frame(&mut app);
+        release(&mut app, MouseButton::Right);
+        assert!(clicks(&mut app).is_empty());
+    }
+
+    #[test]
+    fn simultaneous_presses_choose_left_on_either_map() {
+        let mut app = app();
+        for panel in [MapPanel::Minimap, MapPanel::Full] {
+            if panel == MapPanel::Full {
+                open(&mut app);
+            }
+            point(&mut app, panel, Some([0.5, 0.5]));
+            buttons(&mut app).press(MouseButton::Right);
+            buttons(&mut app).press(MouseButton::Left);
+            frame(&mut app);
+            let mut sent = clicks(&mut app);
+            release(&mut app, MouseButton::Left);
+            sent.extend(clicks(&mut app));
+            release(&mut app, MouseButton::Right);
+            sent.extend(clicks(&mut app));
+            assert_eq!(sent, [click(0.0, 0.0, MouseButton::Left, panel)]);
+        }
     }
 
     #[test]
