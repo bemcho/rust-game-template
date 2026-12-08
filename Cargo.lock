@@ -3037,6 +3037,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_terrain"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "naga",
+ "wesl",
+]
+
+[[package]]
 name = "guillotiere"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4847,6 +4856,18 @@ dependencies = [
  "serde_derive",
  "typeid",
  "unicode-ident",
+]
+
+[[package]]
+name = "rts"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "gt_camera",
+ "gt_gpu",
+ "gt_playtest",
+ "gt_settings",
+ "gt_terrain",
 ]
 
 [[package]]
