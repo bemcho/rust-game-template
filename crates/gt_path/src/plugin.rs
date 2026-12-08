@@ -9,8 +9,8 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 mod replan;
 
 use crate::grid::CellRect;
-use crate::plan::{millis_since, now};
-use crate::{Agent, Field, Grid, Limits, OrderPlan, Steer, UnitPlan, plan_order};
+use crate::plan::{Held, millis_since, now, replan_order};
+use crate::{Agent, Field, Grid, Limits, OrderPlan, Steer, UnitPlan};
 
 /// World-space walk grid and the bounds of background planning.
 pub struct PathPlugin {
@@ -46,7 +46,7 @@ impl Plugin for PathPlugin {
         )))
         .init_resource::<NavStats>()
         .insert_resource(Orders {
-            cap: task_cap(self.max_tasks, AsyncComputeTaskPool::get().thread_num()),
+            max_tasks: self.max_tasks,
             max_radius: self.max_radius,
             limits: self.limits,
             next_id: 0,
@@ -97,11 +97,17 @@ pub struct NavStats {
     pub steer_ms: f32,
 }
 
+/// A radius as it is planned and steered: none below 0, none above the plugin's `max_radius`.
+fn bounded(radius: f32, max_radius: f32) -> f32 {
+    radius.max(0.0).min(max_radius)
+}
+
 /// A unit that takes path orders. Position is read from its GlobalTransform.
 #[derive(Component)]
 #[require(NavDirection)]
 pub struct NavAgent {
-    /// Steering floors this to 0.001 m to keep the brake distance positive.
+    /// In metres; above `max_radius` counts as that. A change of size class mid-order is not
+    /// replanned. Steering floors this to 0.001 m to keep the brake distance positive.
     pub radius: f32,
 }
 
@@ -167,7 +173,8 @@ struct PollTasks;
 
 #[derive(Resource)]
 struct Orders {
-    cap: usize,
+    /// The setting: the pool it defaults from may not exist yet when the plugin is built.
+    max_tasks: Option<usize>,
     max_radius: f32,
     limits: Limits,
     next_id: u64,
@@ -183,6 +190,7 @@ struct QueuedOrder {
 
 struct RunningOrder {
     id: u64,
+    target: Vec2,
     units: Vec<Entity>,
     task: Task<(OrderPlan, f32)>,
     changes: Vec<CellRect>,
@@ -210,6 +218,7 @@ fn poll_tasks(
 
         let mut touched = replan::TouchedFields::new(&running.changes);
         let mut rerun = false;
+        let mut routed = Vec::new();
         for (unit, plan) in running.units.into_iter().zip(plan.units) {
             let Ok((_, mut order)) = units.get_mut(unit) else {
                 continue;
@@ -228,6 +237,7 @@ fn poll_tasks(
                         order.since_best = 0.0;
                     }
                     order.plan = Some((slot, field));
+                    routed.push(unit);
                 }
                 UnitPlan::Failed => {
                     order.plan = None;
@@ -237,7 +247,12 @@ fn poll_tasks(
             }
         }
         if rerun {
-            replan::queue_groups(&mut orders, units.iter(), &HashSet::from([running.id]));
+            let again = QueuedOrder {
+                id: running.id,
+                target: running.target,
+                units: routed,
+            };
+            replan::queue_again(&mut orders, again);
         }
     }
 }
@@ -291,10 +306,12 @@ fn start_tasks(
     mut commands: Commands,
     grid: Res<NavGrid>,
     mut orders: ResMut<Orders>,
-    agents: Query<(&NavAgent, &NavOrder, Option<&GlobalTransform>)>,
+    agents: Query<(Entity, &NavAgent, &NavOrder, Option<&GlobalTransform>)>,
     mut failed: MessageWriter<PathFailed>,
 ) {
-    while orders.running.len() < orders.cap {
+    let pool = AsyncComputeTaskPool::get();
+    let cap = task_cap(orders.max_tasks, pool.thread_num());
+    while orders.running.len() < cap {
         // Serialize replans of one order, so a group refresh cannot race a
         // one-unit refresh with the same id. Other orders can still use free slots.
         let Some(index) = orders
@@ -307,8 +324,9 @@ fn start_tasks(
         let queued = orders.queued.remove(index).unwrap();
         let mut units = Vec::new();
         let mut starts = Vec::new();
+        let mut held = Held::default();
         for unit in queued.units {
-            let Ok((agent, order, transform)) = agents.get(unit) else {
+            let Ok((_, agent, order, transform)) = agents.get(unit) else {
                 continue;
             };
             if order.id != queued.id {
@@ -322,23 +340,35 @@ fn start_tasks(
             units.push(unit);
             starts.push(Agent {
                 at: transform.translation().xz().to_array(),
-                radius: agent.radius.max(0.0).min(orders.max_radius),
+                radius: bounded(agent.radius, orders.max_radius),
             });
+            held.own.push(order.slot().map(|slot| slot.to_array()));
         }
         // Every unit may have moved on to a newer order while this one waited.
         if units.is_empty() {
             continue;
         }
+        // A replan of some units keeps clear of the slots of the rest of their order.
+        let planned: HashSet<Entity> = units.iter().copied().collect();
+        held.others = agents
+            .iter()
+            .filter(|(unit, _, order, _)| order.id == queued.id && !planned.contains(unit))
+            .filter_map(|(_, agent, order, _)| {
+                let radius = bounded(agent.radius, orders.max_radius);
+                Some((order.slot()?.to_array(), radius))
+            })
+            .collect();
         let snapshot = grid.0.clone();
         let limits = orders.limits;
         let to = queued.target.to_array();
-        let task = AsyncComputeTaskPool::get().spawn(async move {
+        let task = pool.spawn(async move {
             let started = now();
-            let plan = plan_order(&snapshot, &starts, to, &limits);
+            let plan = replan_order(&snapshot, &starts, to, &limits, &held);
             (plan, millis_since(started))
         });
         orders.running.push(RunningOrder {
             id: queued.id,
+            target: queued.target,
             units,
             task,
             changes: Vec::new(),
@@ -350,6 +380,7 @@ type MovingUnit<'a> = Option<(&'a NavAgent, &'a GlobalTransform, &'a mut NavOrde
 
 fn steer(
     grid: Res<NavGrid>,
+    orders: Res<Orders>,
     time: Res<Time>,
     mut stats: ResMut<NavStats>,
     mut units: Query<(Entity, &mut NavDirection, MovingUnit)>,
@@ -357,6 +388,7 @@ fn steer(
 ) {
     let started = now();
     let dt = time.delta_secs();
+    let max_radius = orders.max_radius;
     units
         .par_iter_mut()
         .for_each(|(unit, mut direction, moving)| {
@@ -371,7 +403,7 @@ fn steer(
             };
 
             // A positive brake distance, even for a malformed zero-radius unit.
-            let radius = agent.radius.max(0.001);
+            let radius = bounded(agent.radius, max_radius).max(0.001);
             let slot = *slot;
             let to_slot = slot - at;
             let distance = to_slot.length();
@@ -383,12 +415,11 @@ fn steer(
                 Steer::Lost => to_slot.normalize_or_zero() * (distance / (2.0 * radius)).min(1.0),
             };
             let elapsed = time.elapsed_secs_f64();
+            // Off the map the field leads back onto it: nothing to replan until then.
             let needs_replan = elapsed >= order.next_lost_replan
-                && (matches!(steering, Steer::Lost)
-                    || grid
-                        .cell_of(at.to_array())
-                        .and_then(|cell| field.distance(cell))
-                        .is_none());
+                && grid.cell_of(at.to_array()).is_some_and(|cell| {
+                    matches!(steering, Steer::Lost) || field.distance(cell).is_none()
+                });
             if distance < order.best {
                 order.best = distance;
                 order.since_best = 0.0;
@@ -399,7 +430,7 @@ fn steer(
                 distance <= 0.5 * radius || (distance <= 4.0 * radius && order.since_best >= 1.0);
             // A live plan or a newly polled snapshot may have an invalid slot
             // while the grid-change refresh is still pending.
-            if close_or_settled && grid.passable(slot.to_array(), agent.radius) {
+            if close_or_settled && grid.passable(slot.to_array(), radius) {
                 direction.0 = Vec2::ZERO;
                 commands.command_scope(|mut commands| {
                     commands.entity(unit).remove::<NavOrder>();
@@ -484,10 +515,9 @@ mod tests {
 
         /// Walls a 5 m square round a unit at (0.5, 0.5) and gives it a plan to `slot`. The
         /// field sees no way out of the square, so the unit is lost and its motor, which
-        /// refuses a step into a blocked cell, cannot move it.
+        /// refuses a step into a blocked cell, cannot move it. A replan would start in the
+        /// second frame, which the fixture's user does not run.
         fn lost_unit(&mut self, slot: Vec2) -> Entity {
-            // This fixture tests the lost steering fallback, not replanning.
-            self.app.world_mut().resource_mut::<Orders>().cap = 0;
             let unit = self.spawn(0.5, 0.5);
             self.grid().fill([-2.0, -2.0], [3.0, 3.0], |_| BLOCKED);
             let grid = self.app.world().resource::<NavGrid>().0.clone();
@@ -553,6 +583,19 @@ mod tests {
             self.step();
         }
 
+        /// Leaves finished plans unpolled until [`Walk::take_plans`]. Bevy without
+        /// multi_threaded executes a task immediately, so this stands for a pending one.
+        pub(super) fn hold_plans(&mut self) {
+            self.app.insert_resource(PollEnabled(false)).configure_sets(
+                Update,
+                PollTasks.run_if(|enabled: Res<PollEnabled>| enabled.0),
+            );
+        }
+
+        pub(super) fn take_plans(&mut self) {
+            self.app.world_mut().resource_mut::<PollEnabled>().0 = true;
+        }
+
         fn until(&mut self, condition: impl Fn(&Self) -> bool) {
             for _ in 0..2000 {
                 if condition(self) {
@@ -595,6 +638,9 @@ mod tests {
             }
         }
     }
+
+    #[derive(Resource)]
+    struct PollEnabled(bool);
 
     fn wait_for_tasks(deadline: Instant, mut pending: impl FnMut() -> bool) {
         while pending() {
@@ -685,6 +731,36 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_unit_brakes_and_arrives_as_one_of_max_radius() {
+        let mut walk = Walk::new();
+        let unit = walk.spawn(0.5, 0.5);
+        walk.app
+            .world_mut()
+            .get_mut::<NavAgent>(unit)
+            .unwrap()
+            .radius = 10.0;
+        walk.step();
+        walk.order(&[unit], Vec2::new(8.5, 0.5));
+        walk.step_after_tasks();
+        walk.step_after_tasks();
+        // 3 m brakes over the last 6 m; 10 m would brake over 20 m.
+        let length = walk.direction(unit).length();
+        assert!(length > 0.99, "braking {length} m/m, 8 m out");
+        walk.until(|walk| !walk.arrived.is_empty());
+        // Within half of 3 m, not half of 10 m.
+        let off = walk.position(unit).distance(walk.slots[&unit]);
+        assert!(off <= 1.5, "arrived {off} m from its slot");
+    }
+
+    #[test]
+    fn the_plugin_may_be_added_before_the_task_pool() {
+        // Only bites when no other test has made the pool yet: run it alone to see it.
+        App::new()
+            .add_plugins((PathPlugin::new([-64.0; 2], 128.0), MinimalPlugins))
+            .update();
+    }
+
+    #[test]
     fn a_newer_order_replaces_the_older() {
         let mut walk = Walk::new();
         let unit = walk.spawn(0.5, 0.5);
@@ -703,14 +779,8 @@ mod tests {
         let mut plugin = PathPlugin::new([-64.0, -64.0], 128.0);
         plugin.max_tasks = Some(1);
         let mut walk = Walk::with_plugin(plugin);
-        // Simulate a plan that is still pending across the burst of clicks. Bevy without
-        // multi_threaded executes a task immediately, so hold off polling its result.
-        #[derive(Resource)]
-        struct PollEnabled(bool);
-        walk.app.insert_resource(PollEnabled(false)).configure_sets(
-            Update,
-            PollTasks.run_if(|enabled: Res<PollEnabled>| enabled.0),
-        );
+        // Simulate a plan that is still pending across the burst of clicks.
+        walk.hold_plans();
         let units = [walk.spawn(-30.5, 0.5), walk.spawn(-30.5, 3.5)];
         walk.step();
         for i in 0..10 {
@@ -718,7 +788,7 @@ mod tests {
             walk.step();
         }
         assert_eq!(walk.stats().running, 1);
-        walk.app.world_mut().resource_mut::<PollEnabled>().0 = true;
+        walk.take_plans();
         walk.until(|walk| walk.stats().planned == 1);
         // The first order's plan has been polled now, and must not have been applied to units
         // on a newer order, whose own plan has not come in.

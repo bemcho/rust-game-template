@@ -13,18 +13,25 @@ use crate::tiles::TileMap;
 /// Spots are cells a walk out from `centre` comes to, no farther from it in a straight line than
 /// `max_dist`: each fits its unit, is in sight of the centre and is `gap` clear of the others.
 /// Larger units are placed first, and a spot goes to the nearest unit of its size that has none.
-/// Units left over share the outermost spots of their size, and a size with no spot at all
-/// shares `centre`, which every unit must fit on.
+/// `held` are the spots, each with its unit's radius, that units not placed here keep: no new
+/// spot is nearer to them than to another.
+/// Units left over share the outermost new spots of their size, and a size with no new spot at
+/// all shares `centre`, which every unit must fit on.
 pub(crate) fn spread(
     grid: &Grid,
     centre: [i32; 2],
     radii: &[f32],
     units: &[[f32; 2]],
+    held: &[([f32; 2], f32)],
     gap: f32,
     max_dist: f32,
 ) -> Vec<[f32; 2]> {
-    let largest = radii.iter().copied().fold(0.0, f32::max);
+    let all_radii = radii.iter().copied().chain(held.iter().map(|&(_, r)| r));
+    let largest = all_radii.fold(0.0, f32::max);
     let mut taken = Taken::new((2.0 * largest + gap).max(grid.cell_size()), gap);
+    for &(spot, radius) in held {
+        taken.add(spot, radius);
+    }
     let mut slots = vec![grid.center(centre); radii.len()];
 
     let mut by_size: Vec<usize> = (0..radii.len()).collect();
@@ -173,7 +180,7 @@ mod tests {
     fn slots_are_apart_passable_and_in_sight() {
         let grid = two_blocks();
         let radii = [0.5; 50];
-        let slots = spread(&grid, CENTRE, &radii, &scattered(50), GAP, 64.0);
+        let slots = spread(&grid, CENTRE, &radii, &scattered(50), &[], GAP, 64.0);
         assert_good(&grid, &radii, &slots);
     }
 
@@ -183,7 +190,7 @@ mod tests {
         let radii: Vec<f32> = (0..25)
             .map(|i| if i % 5 == 0 { 2.0 } else { 0.5 })
             .collect();
-        let slots = spread(&grid, CENTRE, &radii, &scattered(25), GAP, 64.0);
+        let slots = spread(&grid, CENTRE, &radii, &scattered(25), &[], GAP, 64.0);
         assert_good(&grid, &radii, &slots);
         for (&slot, _) in slots.iter().zip(&radii).filter(|(_, r)| **r == 2.0) {
             assert!(grid.passable_cell(grid.cell_of(slot).unwrap(), 3));
@@ -195,7 +202,7 @@ mod tests {
         let grid = two_blocks();
         let centre = grid.center(CENTRE);
         let units = [[centre[0], centre[1] + 50.0], [centre[0] - 5.0, centre[1]]];
-        let slots = spread(&grid, CENTRE, &[0.5; 2], &units, GAP, 64.0);
+        let slots = spread(&grid, CENTRE, &[0.5; 2], &units, &[], GAP, 64.0);
         assert_eq!(slots[1], centre);
         assert!(apart(slots[0], centre) >= 1.2);
     }
@@ -205,7 +212,7 @@ mod tests {
         let mut grid = Grid::new([0.0, 0.0], 128.0, 1.0, 3.0);
         grid.fill([0.0, 0.0], [128.0, 128.0], |_| BLOCKED);
         grid.fill([64.0, 63.0], [100.0, 66.0], |_| OPEN);
-        let slots = spread(&grid, CENTRE, &[0.5; 30], &scattered(30), GAP, 10.0);
+        let slots = spread(&grid, CENTRE, &[0.5; 30], &scattered(30), &[], GAP, 10.0);
         assert_eq!(slots.len(), 30);
         for &slot in &slots {
             assert!(
@@ -234,14 +241,14 @@ mod tests {
         grid.fill([0.0, 0.0], [128.0, 128.0], |_| BLOCKED);
         grid.fill([64.0, 64.0], [65.0, 65.0], |_| OPEN);
         let radii = [0.4, 0.5, 0.4];
-        let slots = spread(&grid, CENTRE, &radii, &scattered(3), GAP, 64.0);
+        let slots = spread(&grid, CENTRE, &radii, &scattered(3), &[], GAP, 64.0);
         assert_eq!(slots, [grid.center(CENTRE); 3]);
     }
 
     #[test]
     fn no_slot_is_farther_than_the_range_in_a_straight_line() {
         let grid = two_blocks();
-        let slots = spread(&grid, CENTRE, &[0.5; 200], &scattered(200), GAP, 12.0);
+        let slots = spread(&grid, CENTRE, &[0.5; 200], &scattered(200), &[], GAP, 12.0);
         for slot in slots {
             assert!(apart(slot, grid.center(CENTRE)) <= 12.0, "{slot:?}");
         }

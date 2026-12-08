@@ -237,7 +237,16 @@ The doc comments there are the reference; this is the map.
   Units keep their old fields and slots until a replacement lands. A plan
   made from an older snapshot is applied, then refreshed if it touches a
   change since it started. A lost unit, or one whose cell has no field
-  distance, requests a one-unit replan at most once per second.
+  distance, requests a one-unit replan at most once per second; one off the
+  map waits until it is back on.
+- **Slots survive replans:** a unit keeps its slot while it still fits there
+  and the goal's centre sees it within `snap_radius`. The others get new
+  spots, clear of every slot a unit of the order still holds, as far as there
+  is room. An arrived unit holds none, so a new slot may be where it stands.
+  The order keeps the group's `target()`.
+- **Radius** above `max_radius` counts as `max_radius` for planning, braking
+  and arrival. Changing a unit's size class mid-order is not replanned: send
+  a new order.
 - **Goals** inside a solid snap to the nearest passable cell within
   `snap_radius`; if none exists, affected units report `PathFailed`.
   An unreachable goal (or a search that hits its expansion cap) sends units

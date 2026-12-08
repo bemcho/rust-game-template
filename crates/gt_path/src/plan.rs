@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::field::{Field, corridor};
+use crate::field::{Field, apart, corridor};
 use crate::grid::{Grid, TILE};
 use crate::search::{Path, astar, snap};
 use crate::spread::spread;
@@ -57,6 +57,15 @@ pub enum UnitPlan {
     Failed,
 }
 
+/// The slots an order that is planned again already holds.
+#[derive(Default)]
+pub(crate) struct Held {
+    /// The slot of each agent, in their order, if it has one. May be shorter than the agents.
+    pub(crate) own: Vec<Option<[f32; 2]>>,
+    /// The slot and radius of each unit of the order that is not planned this time.
+    pub(crate) others: Vec<([f32; 2], f32)>,
+}
+
 /// What an order cost to plan. The times are 0 on the web.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlanTiming {
@@ -86,10 +95,24 @@ pub struct OrderPlan {
 /// the goal, as far as there is room. When the goal cannot be reached, the slots are round the
 /// cell nearest it that can.
 pub fn plan_order(grid: &Grid, agents: &[Agent], to: [f32; 2], limits: &Limits) -> OrderPlan {
+    replan_order(grid, agents, to, limits, &Held::default())
+}
+
+/// [`plan_order`] for units of an order planned before. A unit keeps the slot it holds while it
+/// still fits on it and the cell the slots are spread round sees it, no farther off than they
+/// are spread. The others get new slots, as far as there is room clear of every held one.
+pub(crate) fn replan_order(
+    grid: &Grid,
+    agents: &[Agent],
+    to: [f32; 2],
+    limits: &Limits,
+    held: &Held,
+) -> OrderPlan {
     let mut planner = Planner {
         grid,
         agents,
         limits,
+        held,
         order: OrderPlan {
             units: agents.iter().map(|_| UnitPlan::Failed).collect(),
             capped: false,
@@ -136,6 +159,7 @@ struct Planner<'a> {
     grid: &'a Grid,
     agents: &'a [Agent],
     limits: &'a Limits,
+    held: &'a Held,
     order: OrderPlan,
 }
 
@@ -183,16 +207,43 @@ impl Planner<'_> {
         path
     }
 
-    /// Writes a slot round `centre` for each of `units`, at the unit's place in `slots`.
+    /// Writes a slot for each of `units`, at the unit's place in `slots`: the one it holds,
+    /// while that is still good round `centre`, else a new one round `centre`.
     fn place(&self, units: &[Member], centre: [i32; 2], slots: &mut [[f32; 2]]) {
-        let agents = units.iter().map(|member| self.agents[member.unit]);
+        let own = |unit: usize| self.held.own.get(unit).copied().flatten();
+        let mut moving = vec![false; self.agents.len()];
+        let mut unplaced = Vec::new();
+        for member in units {
+            match own(member.unit).filter(|&slot| self.still_good(slot, centre, member.class)) {
+                Some(slot) => slots[member.unit] = slot,
+                None => {
+                    moving[member.unit] = true;
+                    unplaced.push(member.unit);
+                }
+            }
+        }
+        // Every other slot held in the order stays taken, also those of other clusters.
+        let mut taken = self.held.others.clone();
+        taken.extend((0..self.agents.len()).filter_map(|unit| {
+            let slot = own(unit).filter(|_| !moving[unit])?;
+            Some((slot, self.agents[unit].radius))
+        }));
+
+        let agents = unplaced.iter().map(|&unit| self.agents[unit]);
         let (radii, at): (Vec<f32>, Vec<[f32; 2]>) =
             agents.map(|agent| (agent.radius, agent.at)).unzip();
         let (gap, range) = (self.limits.gap, self.limits.snap_radius);
-        let spots = spread(self.grid, centre, &radii, &at, gap, range);
-        for (member, spot) in units.iter().zip(spots) {
-            slots[member.unit] = spot;
+        let spots = spread(self.grid, centre, &radii, &at, &taken, gap, range);
+        for (unit, spot) in unplaced.into_iter().zip(spots) {
+            slots[unit] = spot;
         }
+    }
+
+    /// Whether a spread round `centre` could still give `slot` to a unit of `class`.
+    fn still_good(&self, slot: [f32; 2], centre: [i32; 2], class: u8) -> bool {
+        let sees = |cell| self.grid.line_clear(centre, cell, class);
+        apart(slot, self.grid.center(centre)) <= self.limits.snap_radius
+            && self.grid.cell_of(slot).is_some_and(sees)
     }
 
     /// Gives every unit of a cluster its field and slot. `path` is the cluster's search for
@@ -677,6 +728,89 @@ mod tests {
             }
         }
         assert!(planned > 600, "{planned}");
+    }
+
+    /// The slots of a replan of `agents` that hold `own`, beside `others`.
+    fn replanned(
+        grid: &Grid,
+        agents: &[Agent],
+        to: [f32; 2],
+        own: &[Option<[f32; 2]>],
+        others: &[[f32; 2]],
+    ) -> Vec<[f32; 2]> {
+        let held = Held {
+            own: own.to_vec(),
+            others: others.iter().map(|&slot| (slot, 0.5)).collect(),
+        };
+        let order = replan_order(grid, agents, to, &Limits::default(), &held);
+        let routes = routes(grid, agents, &order);
+        routes.into_iter().map(|(slot, _)| slot).collect()
+    }
+
+    /// Whether two units of 0.5 m radius have their room between these spots.
+    fn clear_of(a: [f32; 2], b: [f32; 2]) -> bool {
+        (a[0] - b[0]).hypot(a[1] - b[1]) >= 1.2
+    }
+
+    #[test]
+    fn a_replan_keeps_good_slots_and_spreads_the_rest_clear_of_all_held() {
+        let grid = map(512.0);
+        let agents = blob([50.0, 50.0], 3, 0.5);
+        let kept = [[303.5, 100.5], [300.5, 100.5]];
+        let others = [[298.5, 100.5], [300.5, 102.5]];
+        let own = [Some(kept[0]), Some(kept[1])];
+        let slots = replanned(&grid, &agents, [300.5, 100.5], &own, &others);
+        assert_eq!(slots[..2], kept);
+        for held in kept.into_iter().chain(others) {
+            assert!(clear_of(slots[2], held), "{:?} by {held:?}", slots[2]);
+        }
+    }
+
+    #[test]
+    fn a_replan_moves_a_slot_that_is_covered_unseen_or_too_far() {
+        let mut grid = map(512.0);
+        paint(&mut grid, [310.0, 80.0], [312.0, 120.0], BLOCKED);
+        paint(&mut grid, [296.0, 100.0], [297.0, 101.0], BLOCKED);
+        let agents = blob([50.0, 50.0], 3, 0.5);
+        // Under a block, behind a wall, and more than the snap radius from the click.
+        let bad = [[296.5, 100.5], [320.5, 100.5], [200.5, 100.5]];
+        let slots = replanned(&grid, &agents, [300.5, 100.5], &bad.map(Some), &[]);
+        for (i, slot) in slots.iter().enumerate() {
+            assert!(!bad.contains(slot), "unit {i}: {slot:?}");
+            assert!(clear_of(*slot, [300.5, 100.5]) || *slot == [300.5, 100.5]);
+            assert!(slots[..i].iter().all(|&other| clear_of(*slot, other)));
+        }
+    }
+
+    #[test]
+    fn a_replan_to_an_unreachable_goal_keeps_the_slots_outside_it() {
+        let mut grid = map(512.0);
+        wall_round(&mut grid, [280.0, 280.0], [320.0, 320.0]);
+        let agents = blob([50.0, 50.0], 10, 0.5);
+        let to = [300.0, 300.0];
+        let order = plan(&grid, &agents, to);
+        let first: Vec<[f32; 2]> = routes(&grid, &agents, &order)
+            .into_iter()
+            .map(|(slot, _)| slot)
+            .collect();
+        let own: Vec<Option<[f32; 2]>> = first.iter().copied().map(Some).collect();
+        // The units have moved on, so a new spread would hand the spots out differently.
+        let moved: Vec<Agent> = agents.iter().rev().copied().collect();
+        assert_eq!(replanned(&grid, &moved, to, &own, &[]), first);
+    }
+
+    #[test]
+    fn a_cluster_does_not_take_a_slot_another_cluster_keeps() {
+        let mut grid = map(512.0);
+        wall_round(&mut grid, [280.0, 280.0], [320.0, 320.0]);
+        // Two clusters, both ending west of the walls, each placed on its own.
+        let agents = [unit([50.5, 300.5]), unit([230.5, 300.5])];
+        let to = [300.0, 300.0];
+        let alone = plan(&grid, &agents[1..], to);
+        let kept = routes(&grid, &agents[1..], &alone)[0].0;
+        let slots = replanned(&grid, &agents, to, &[None, Some(kept)], &[]);
+        assert_eq!(slots[1], kept);
+        assert!(clear_of(slots[0], kept), "{:?} by {kept:?}", slots[0]);
     }
 
     #[test]

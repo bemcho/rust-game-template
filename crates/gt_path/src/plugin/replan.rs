@@ -60,6 +60,9 @@ pub(super) fn drain_changes(
 
 /// A group refresh supersedes any waiting individual refreshes of that order.
 /// Keep the id and target; only still-current units with a route participate.
+///
+/// It takes the turn of the first refresh of the order still waiting: that one has not
+/// started, so it sees the latest grid anyway, and newer changes must not push it back.
 pub(super) fn queue_groups<'a>(
     orders: &mut Orders,
     units: impl Iterator<Item = (Entity, &'a NavOrder)>,
@@ -84,8 +87,26 @@ pub(super) fn queue_groups<'a>(
     }
     for (_, mut group) in groups {
         group.units.sort_unstable();
+        let turn = orders
+            .queued
+            .iter()
+            .position(|queued| queued.id == group.id);
         orders.queued.retain(|queued| queued.id != group.id);
-        orders.queued.push_back(group);
+        orders
+            .queued
+            .insert(turn.unwrap_or(orders.queued.len()), group);
+    }
+}
+
+/// Queues the units of a plan that was out of date when it landed, but for those a waiting
+/// refresh has already. The rest of their order had its own fields checked.
+pub(super) fn queue_again(orders: &mut Orders, mut again: QueuedOrder) {
+    again.units.retain(|unit| {
+        let mut waiting = orders.queued.iter();
+        !waiting.any(|queued| queued.id == again.id && queued.units.contains(unit))
+    });
+    if !again.units.is_empty() {
+        orders.queued.push_back(again);
     }
 }
 
@@ -567,5 +588,168 @@ mod tests {
         fresh_fields(&mut walk, &[units[0]], &[old], 0);
         assert!(Arc::ptr_eq(&field(&walk, units[1]), &other));
         assert_eq!(walk.stats().planned, 2);
+    }
+
+    fn slot(walk: &Walk, unit: Entity) -> Vec2 {
+        let order = walk.app.world().get::<NavOrder>(unit).unwrap();
+        order.slot().unwrap()
+    }
+
+    fn four(walk: &mut Walk) -> [Entity; 4] {
+        let units = [-48.5, -46.5, -44.5, -42.5].map(|z| walk.spawn(-60.5, z));
+        walk.step();
+        walk.order(&units, TARGET);
+        walk.step_after_tasks();
+        walk.step_after_tasks();
+        assert_eq!(walk.stats().planned, 1);
+        units
+    }
+
+    /// A block the group's route does not cross, to teleport a unit into: it is lost there.
+    fn pit(walk: &mut Walk) -> Vec2 {
+        walk.grid().fill([-25.0, 40.0], [-5.0, 60.0], |_| BLOCKED);
+        Vec2::new(-15.5, 50.5)
+    }
+
+    #[test]
+    fn a_lost_unit_keeps_a_slot_of_its_own() {
+        let mut walk = walk();
+        let at = pit(&mut walk);
+        let units = route(&mut walk);
+        // The other unit, which is nearer, holds the spot at the click.
+        assert_eq!(slot(&walk, units[0]), TARGET);
+        let held = slot(&walk, units[1]);
+        let old = field(&walk, units[1]);
+        teleport(&mut walk, units[1], at);
+        fresh_fields(&mut walk, &[units[1]], &[old], 0);
+        assert_eq!(slot(&walk, units[1]), held);
+        assert_ne!(slot(&walk, units[1]), slot(&walk, units[0]));
+        // The order still aims where the group does.
+        let order = walk.app.world().get::<NavOrder>(units[1]).unwrap();
+        assert_eq!(order.target(), TARGET);
+        assert_eq!(order.goal(), Some(TARGET));
+    }
+
+    #[test]
+    fn a_lost_unit_whose_slot_is_no_good_takes_one_nobody_holds() {
+        let mut walk = walk();
+        let at = pit(&mut walk);
+        let units = route(&mut walk);
+        let old = field(&walk, units[1]);
+        // As if its slot had gone bad with no change to refresh the group: it is in the pit.
+        let mut order = walk.app.world_mut().get_mut::<NavOrder>(units[1]).unwrap();
+        order.plan.as_mut().unwrap().0 = at + Vec2::new(3.0, 0.0);
+        teleport(&mut walk, units[1], at);
+        fresh_fields(&mut walk, &[units[1]], &[old], 0);
+        let new = slot(&walk, units[1]);
+        assert!(new.distance(slot(&walk, units[0])) >= 1.2, "{new}");
+        assert!(new.distance(TARGET) < 3.0, "{new}");
+    }
+
+    #[test]
+    fn a_group_refresh_does_not_move_the_slots_still_good() {
+        let mut walk = walk();
+        let units = four(&mut walk);
+        let held = units.map(|unit| slot(&walk, unit));
+        // The unit with the spot at the click arrives, and two others change places.
+        let first = held.iter().position(|&s| s == TARGET).unwrap();
+        teleport(&mut walk, units[first], TARGET);
+        walk.step_after_tasks();
+        assert_eq!(walk.arrived, vec![units[first]]);
+        let rest: Vec<usize> = (0..4).filter(|&i| i != first).collect();
+        let [a, b] = [units[rest[0]], units[rest[2]]];
+        let [at_a, at_b] = [walk.position(a), walk.position(b)];
+        teleport(&mut walk, a, at_b);
+        teleport(&mut walk, b, at_a);
+        let moving: Vec<Entity> = rest.iter().map(|&i| units[i]).collect();
+        let old: Vec<Arc<Field>> = moving.iter().map(|&unit| field(&walk, unit)).collect();
+        walk.grid()
+            .fill([-20.0, -30.0], [-19.0, -29.0], |_| BLOCKED);
+        fresh_fields(&mut walk, &moving, &old, 0);
+        for i in rest {
+            assert_eq!(slot(&walk, units[i]), held[i], "unit {i}");
+        }
+    }
+
+    #[test]
+    fn a_covered_slot_moves_to_one_nobody_holds() {
+        let mut walk = walk();
+        let units = four(&mut walk);
+        let held = units.map(|unit| slot(&walk, unit));
+        let old = units.map(|unit| field(&walk, unit));
+        let off = |i: usize| held[i].distance(TARGET);
+        let covered = (0..4).max_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap();
+        // Its one cell, which none of the others is on or behind.
+        let at = held[covered].to_array();
+        walk.grid().fill(at, at, |_| BLOCKED);
+        fresh_fields(&mut walk, &units, &old, 0);
+        let new = slot(&walk, units[covered]);
+        assert_ne!(new, held[covered]);
+        for i in (0..4).filter(|&i| i != covered) {
+            assert_eq!(slot(&walk, units[i]), held[i], "unit {i}");
+            assert!(new.distance(held[i]) >= 1.2, "{new} beside unit {i}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_refresh_keeps_its_turn() {
+        let mut plugin = PathPlugin::new([-128.0; 2], 256.0);
+        plugin.max_tasks = Some(1);
+        let mut walk = Walk::with_plugin(plugin);
+        let first = walk.spawn(-60.5, -48.5);
+        let second = walk.spawn(-60.5, -40.5);
+        walk.step();
+        walk.order(&[first], TARGET);
+        walk.order(&[second], TARGET + Vec2::new(0.0, 8.0));
+        for _ in 0..4 {
+            walk.step_after_tasks();
+        }
+        assert_eq!(walk.stats().planned, 2);
+        walk.hold_plans();
+        let waiting = |walk: &Walk| -> Vec<u64> {
+            let orders = walk.app.world().resource::<Orders>();
+            orders.queued.iter().map(|queued| queued.id).collect()
+        };
+        walk.grid()
+            .fill([-20.0, -30.0], [-19.0, -29.0], |_| BLOCKED);
+        walk.step();
+        // The first refresh runs, the second order's waits.
+        assert_eq!(waiting(&walk), [1]);
+        walk.grid()
+            .fill([-18.0, -30.0], [-17.0, -29.0], |_| BLOCKED);
+        walk.step();
+        assert_eq!(waiting(&walk), [1, 0]);
+    }
+
+    #[test]
+    fn a_change_during_a_one_unit_refresh_reruns_only_that_unit() {
+        let mut walk = walk();
+        let at = pit(&mut walk);
+        let units = route(&mut walk);
+        let other = field(&walk, units[0]);
+        teleport(&mut walk, units[1], at);
+        walk.hold_plans();
+        walk.step();
+        walk.step();
+        assert_eq!(walk.stats().running, 1);
+        // In the lost unit's new field, far from the one the other follows.
+        walk.grid().fill([-20.0, 70.0], [-19.0, 71.0], |_| BLOCKED);
+        walk.take_plans();
+        walk.step_after_tasks();
+        walk.step_after_tasks();
+        walk.step_after_tasks();
+        assert_eq!(walk.stats().planned, 3);
+        assert!(Arc::ptr_eq(&field(&walk, units[0]), &other));
+    }
+
+    #[test]
+    fn a_unit_off_the_map_asks_for_no_replan() {
+        let mut walk = walk();
+        let units = route(&mut walk);
+        teleport(&mut walk, units[0], Vec2::new(-140.5, -48.5));
+        for _ in 0..25 {
+            walk.step_after_tasks();
+        }
+        assert_eq!(walk.stats().planned, 1);
     }
 }
