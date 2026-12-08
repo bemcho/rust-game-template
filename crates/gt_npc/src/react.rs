@@ -179,6 +179,9 @@ pub(crate) struct Active {
     pub elapsed: f32,
 }
 
+/// Metres past `contact` that still count as caught: a step may round short.
+const CONTACT_SLACK: f32 = 0.01;
+
 /// Why the reaction `active` of an NPC at `at` ends now, if it does; of several
 /// causes, the first of the order below. `thing`: its position, radius and tags,
 /// `None` when it is gone.
@@ -199,7 +202,7 @@ pub(crate) fn end(
     }
     let edge = edge_distance(at, radius, thing_at, thing_radius);
     if let React::Chase { contact, .. } = rule.react
-        && edge <= contact
+        && edge <= contact + CONTACT_SLACK
     {
         return Some(ReactionEnd::Caught);
     }
@@ -219,7 +222,7 @@ pub(crate) fn end(
 
 /// What an NPC at `at` reacting to `thing` (position and radius) wants this
 /// frame: its velocity (m/s) and the point it heads for. No step carries a
-/// chaser past contact or a gatherer past its stand.
+/// chaser into the thing or a gatherer past its stand.
 pub(crate) fn wanted(
     rule: &Reaction,
     at: [f32; 2],
@@ -235,9 +238,8 @@ pub(crate) fn wanted(
     let up_to = |pace: f32, keep: f32| pace.min((edge - keep).max(0.0) / dt);
     let (heading, speed, toward) = match rule.react {
         React::Flee => (direction(thing_at, at), run, None),
-        React::Chase { contact, .. } => {
-            (direction(at, thing_at), up_to(run, contact), Some(thing_at))
-        }
+        // To touching, not to contact: stopping there would trail a retreat.
+        React::Chase { .. } => (direction(at, thing_at), up_to(run, 0.0), Some(thing_at)),
         React::Gather { stand } => (direction(at, thing_at), up_to(walk, stand), Some(thing_at)),
     };
     // No time passes in a paused frame, so nothing is wanted of it.
@@ -462,12 +464,13 @@ mod tests {
         let chase = Reaction::chase(WATCHED);
         let gather = Reaction::gather(WATCHED);
 
-        // 0.6 m edge to edge: 0.1 m short of contact, in 0.05 s.
-        let (velocity, toward) = want(&chase, [1.6, 0.0], 0.05);
+        // 0.1 m edge to edge: the step in 0.05 s that makes the two touch.
+        let (velocity, toward) = want(&chase, [1.1, 0.0], 0.05);
         assert_near(velocity, [2.0, 0.0]);
-        assert_eq!(toward, Some([1.6, 0.0]));
-        assert_eq!(want(&chase, [11.0, 0.0], 0.05).0, [7.0, 0.0]);
-        assert_eq!(want(&chase, [1.2, 0.0], 0.05).0, [0.0, 0.0]);
+        assert_eq!(toward, Some([1.1, 0.0]));
+        // Contact does not slow the run, and touching stops it.
+        assert_eq!(want(&chase, [1.6, 0.0], 0.05).0, [7.0, 0.0]);
+        assert_eq!(want(&chase, [1.0, 0.0], 0.05).0, [0.0, 0.0]);
 
         // 4.2 m edge to edge, then nearer than that, then 10 m out.
         assert_eq!(want(&gather, [5.2, 0.0], 0.05).0, [0.0, 0.0]);
@@ -479,6 +482,39 @@ mod tests {
             want(&gather, [0.0, 11.0], 0.05),
             ([0.0, 1.5], Some([0.0, 11.0]))
         );
+    }
+
+    /// How a chase from x = 100 m ends, played at 60 frames a second: both are
+    /// 0.4 m in radius, and the thing starts 10 m ahead, moving on at `away` m/s.
+    fn chase_to_its_end(away: f32) -> ReactionEnd {
+        let rule = Reaction::chase(WATCHED);
+        let dt = 1.0 / 60.0;
+        let mut active = Active {
+            what: 2,
+            home: [100.0, 0.0],
+            elapsed: 0.0,
+        };
+        let mut at = active.home;
+        let mut thing = [110.0, 0.0];
+        loop {
+            if let Some(ended) = end(&rule, &active, at, 0.4, Some((thing, 0.4, WATCHED))) {
+                return ended;
+            }
+            let (velocity, _) = wanted(&rule, at, 0.4, (thing, 0.4), 1.5, 7.0, dt);
+            at[0] += velocity[0] * dt;
+            thing[0] += away * dt;
+            active.elapsed += dt;
+        }
+    }
+
+    #[test]
+    fn a_chase_catches_a_standing_thing() {
+        assert_eq!(chase_to_its_end(0.0), ReactionEnd::Caught);
+    }
+
+    #[test]
+    fn a_chase_catches_a_slower_thing_that_retreats() {
+        assert_eq!(chase_to_its_end(1.5), ReactionEnd::Caught);
     }
 
     #[test]

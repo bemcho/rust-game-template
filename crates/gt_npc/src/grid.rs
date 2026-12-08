@@ -222,7 +222,7 @@ mod tests {
         let mut grid = BodyGrid::new(16.0);
 
         let rebuild = micros(|| grid.rebuild(black_box(&bodies).iter().copied()));
-        let queries = |count: usize, reach| {
+        let queries = |grid: &BodyGrid, count: usize, reach| {
             micros(|| {
                 for &at in &spots[..count] {
                     black_box(grid.near(black_box(at), reach).count());
@@ -231,7 +231,15 @@ mod tests {
         };
 
         println!("rebuild, 5,000 bodies: {rebuild:.1} us");
-        println!("1,000 queries of 3 m: {:.1} us", queries(1_000, 3.0));
-        println!("67 queries of 23 m: {:.1} us", queries(67, 23.0));
+        println!("1,000 queries of 3 m: {:.1} us", queries(&grid, 1_000, 3.0));
+        println!("67 queries of 23 m: {:.1} us", queries(&grid, 67, 23.0));
+
+        // One large body widens every query by its radius.
+        let large = entry(5_000, [0.0, 0.0], 100.0);
+        grid.rebuild(bodies.iter().copied().chain([large]));
+        let short = queries(&grid, 1_000, 3.0);
+        println!("1,000 queries of 3 m, one body of 100 m: {short:.1} us");
+        let long = queries(&grid, 67, 23.0);
+        println!("67 queries of 23 m, one body of 100 m: {long:.1} us");
     }
 }
