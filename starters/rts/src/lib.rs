@@ -2,6 +2,7 @@
 //! starter. Make it your own here; `main.rs` only starts the app.
 
 mod buildings;
+mod hud;
 mod input;
 mod land;
 mod minimap;
@@ -28,6 +29,7 @@ use gt_camera::{
 };
 use gt_collision::CollisionPlugin;
 use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
+use gt_hud::{keys_on_world, pointer_on_world};
 use gt_map::{MapCamera, MapStats, map_closed};
 use gt_path::PathPlugin;
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
@@ -38,6 +40,7 @@ use gt_settings::{
 use gt_terrain::{Layout, TerrainFocus, TerrainHeights, TerrainPlugin};
 
 use crate::buildings::add_buildings;
+use crate::hud::add_hud;
 use crate::input::add_input;
 use crate::minimap::ClickedFocus;
 use crate::nav::{GridReady, add_nav};
@@ -89,6 +92,8 @@ pub enum Action {
     Build,
     /// Removes the building under the pointer.
     Raze,
+    /// Stops the selected units.
+    Stop,
 }
 
 /// The starter's own work that runs before `gt_path` plans a frame: the walk
@@ -160,16 +165,19 @@ impl Plugin for RtsPlugin {
         add_units(app);
         add_play(app, events);
         add_input(app);
+        add_hud(app);
         minimap::add_minimap(app, args);
         add_show(app, args);
-        // The settings screen takes the mouse and keys, so the camera takes none.
+        // A layer covering the window takes the mouse and keys, so the camera
+        // takes none; over a HUD panel or the minimap the mouse is theirs.
         app.configure_sets(
             PostUpdate,
             (
                 OrbitCameraSystems
                     .run_if(settings_closed())
-                    .run_if(map_closed()),
-                OrbitCameraMouse.run_if(minimap::world_pointer()),
+                    .run_if(map_closed())
+                    .run_if(keys_on_world()),
+                OrbitCameraMouse.run_if(pointer_on_world()),
             ),
         );
     }
@@ -187,6 +195,8 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .action("settings", Action::Settings, Binding::Key(KeyCode::Escape))
         .action("build", Action::Build, Binding::Key(KeyCode::KeyB))
         .action("raze", Action::Raze, Binding::Key(KeyCode::KeyX))
+        .action("stop", Action::Stop, Binding::Key(KeyCode::KeyH))
+        .label("stop", "Stop the selection")
         .label("build", "Place a building")
         .label("raze", "Remove a building")
         .label("jump", "Jump 1.5 km")
@@ -215,6 +225,7 @@ fn add_view_systems(app: &mut App) {
         Update,
         (jump.run_if(map_closed()), open_settings)
             .run_if(settings_closed())
+            .run_if(keys_on_world())
             .run_if(in_state(AppState::Playing)),
     )
     .add_systems(
@@ -517,7 +528,9 @@ mod tests {
 
     use bevy::input::keyboard::{Key, KeyboardInput};
     use bevy::input::{ButtonState, InputPlugin};
+    use bevy::input_focus::InputFocus;
     use bevy::state::app::StatesPlugin;
+    use gt_hud::HudPlugin;
     use gt_settings::{Bindings, SettingsOpen};
     use gt_terrain::{Heightfield, Layout};
 
@@ -675,6 +688,7 @@ mod tests {
             InputPlugin,
             TransformPlugin,
             OrbitCameraPlugin::default(),
+            HudPlugin,
         ))
         .add_plugins(settings_plugin(args.map(String::from).to_vec()))
         .insert_resource(plane_heights())
@@ -735,6 +749,7 @@ mod tests {
             (Action::Settings, KeyCode::Escape),
             (Action::Build, KeyCode::KeyB),
             (Action::Raze, KeyCode::KeyX),
+            (Action::Stop, KeyCode::KeyH),
         ] {
             assert_eq!(bindings.binding(action), Binding::Key(key_code));
         }
@@ -768,6 +783,21 @@ mod tests {
         assert_eq!(radius(&app), fine_radius(view.distance * view.pitch.sin()));
         key(&mut app, KeyCode::Home, ButtonState::Released);
         app.update();
+    }
+
+    #[test]
+    fn keys_held_by_a_focused_layer_do_not_reach_the_actions() {
+        let scratch = Scratch::new("keys-held");
+        let (mut app, _) = view_app(&scratch);
+        let layer = app.world_mut().spawn_empty().id();
+        app.insert_resource(InputFocus::from_entity(layer));
+        tap(&mut app, KeyCode::KeyJ);
+        assert_eq!(orbit(&mut app).focus[0], 0.0);
+
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        tap(&mut app, KeyCode::KeyJ);
+        // Back past the edge of this small map, where the focus stays.
+        assert_eq!(orbit(&mut app).focus[0], -256.0);
     }
 
     #[test]

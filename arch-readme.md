@@ -675,7 +675,7 @@ The doc comments there are the reference; this is the map.
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings and the load test, built on `gt_terrain`,
-`gt_collision`, `gt_path`, `gt_camera` and `gt_map`. The map is a 4 km square of rolling
+`gt_collision`, `gt_path`, `gt_camera`, `gt_map` and `gt_hud`. The map is a 4 km square of rolling
 hills, a mesa with a 60 m cliff, a 230 m ridge with a walkable pass through it at
 z = -400 (so the land west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
@@ -733,18 +733,27 @@ the whole map centred and nearly top-down and again restores the view before it
 toggles the full map, and Esc closes the full map first or opens settings.
 Left-click picks a unit, left-drag boxes any on screen, Shift adds to the
 selection, right-click orders the selected units to the ground under the pointer,
-B places a 20 m x 12 m building at it and X removes the building under it. A
+H stops the selected units, B places a 20 m x 12 m building at the pointer and X
+removes the building under it. A
 building is never moved: it is razed and built, or the solid index would report
 the move as one rectangle over both places.
+
+**HUD** ([hud.rs](starters/rts/src/hud.rs)): `Units <n>   Selected <m>` at the
+top left; a panel at the bottom centre with the selection by kind and the
+buttons Stop, Deselect and Settings (`bevy_ui_widgets`, no `TabIndex`); above
+it a `Notice` saying what was just done (a `HudNote` message from the player's
+actions; the script's events send none). World input is gated on `gt_hud`'s
+conditions. The selection drag is the exception: `select` asks `WorldInput` at
+the press only, so a box begun on the world ends over a panel or the minimap too.
 
 **Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
 12 px from the bottom-right edges, coloured from the ground height and slope,
 with blue small units, orange large units, grey buildings and the camera
 outline at the orbit focus height. The minimap jumps on left press or drag;
 the full map jumps and closes on left click, pans on drag and zooms on wheel.
-Right click on either orders the selection. Map pointer ownership holds world
-selection, orders, building and camera mouse input. The full map and settings
-hold the entire orbit rig; settings also hold map input.
+Right click on either orders the selection. Over the minimap, as over a HUD
+panel, selection, orders, building and camera mouse input are held. The full map
+and settings hold the entire orbit rig; settings also hold map input.
 
 **The `--trace-frames` columns** ([show.rs](starters/rts/src/show.rs), in this
 order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
@@ -866,11 +875,11 @@ other:
 
 | Layer | Pointer | Keys | Today |
 |---|---|---|---|
-| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | RTS holds world input with map and settings conditions; neither starter uses `gt_hud` |
-| Game HUD | Its nodes block; buttons are `bevy_ui_widgets` | Pass down | No starter has one |
+| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | Wired in RTS; its map key is read without `keys_on_world()` |
+| Game HUD | Its nodes block; buttons are `bevy_ui_widgets` | Pass down | The RTS starter has one |
 | `gt_map` minimap | Its panel blocks | Pass down | Wired in RTS |
 | `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
-| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS keeps `settings_closed()` on world and map input |
+| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS also keeps `settings_closed()` on world and map input |
 
 ## How to add a stock crate
 

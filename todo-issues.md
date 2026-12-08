@@ -55,3 +55,24 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Found:** 2026-12-08, the RTS starter's frame-trace runs.
 - **Suggested fix:** zero the three counts when the first order of a new batch starts (`under_way` going from false
   to true), keeping `announced`.
+
+## gt_hud: the pointer follows the hover in the frame a button is released
+
+- **What:** the spec says a held press owns the pointer through its release frame. Bevy's `pointer_events` empties
+  `PointerState` in that frame before `gt_hud` reads it (`HudSystems::Input` is after `PickingSystems::Hover`), so
+  `WorldInput::pointer` is decided by what is hovered then.
+- **Shows:** a system gated on `pointer_on_world()` that acts on `just_released` misses a press begun on the world and
+  let go over a panel. The RTS `select` asks at the press only because of this. The crate's tests empty `PointerState`
+  by hand and expect the hover to decide, so they do not show it.
+- **Where:** `crates/gt_hud/src/plugin.rs` (`read_pointer`).
+- **Found:** 2026-12-08, the RTS starter's HUD (read in the Bevy 0.20.1 source, not seen in a run).
+- **Suggested fix:** keep the held presses of the frame before, and let them decide the frame they all end; or change
+  the spec and the doc comment to "until the release frame".
+
+## starters/rts: stopping every unit logs "Every unit has arrived"
+
+- **What:** `note_arrivals` announces whenever no unit has an order left, also when the player's Stop removed them.
+- **Shows:** the `rts-orders` walk's log has "Every unit has arrived: 0 arrived, 0 held back, 0 failed" after Stop.
+- **Where:** `starters/rts/src/units.rs` (`note_arrivals`), `starters/rts/src/hud.rs` (`stop`).
+- **Found:** 2026-12-08, the RTS starter's HUD (by reading).
+- **Suggested fix:** announce only when an `Arrived` or `PathFailed` was read since the last announcement.
