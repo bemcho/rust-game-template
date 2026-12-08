@@ -393,7 +393,7 @@ The doc comments there are the reference; this is the map.
 
 | | |
 |---|---|
-| Plugin | `PathPlugin::new(low, size)`: grid origin (x, z) and side in metres; fields `cell` (1 m), `max_radius` (3 m), `max_tasks` (automatic), `limits` (`Limits`: `snap_radius` 64 m, `max_expansions` 2,000,000, `heuristic_weight` 1.5, `gap` 0.2 m), `held_back_s` (3 s; `f32::INFINITY` is off) |
+| Plugin | `PathPlugin::new(low, size)`: grid origin (x, z) and side in metres; fields `cell` (1 m), `max_radius` (3 m), `max_tasks` (automatic), `limits` (`Limits`: `snap_radius` 64 m, `max_expansions` 2,000,000, `heuristic_weight` 1.5, `gap` 0.2 m), `held_back_s` (10 s; `f32::INFINITY` is off) |
 | Resources | `NavGrid` (derefs to `Grid`, initially `OPEN`); `NavStats` (`queued`, `running`, `planned`, `fields`, `field_bytes`, `last_plan_ms`, `steer_ms`) |
 | Components | Game adds `NavAgent { radius }` and a transform (position read from `GlobalTransform`); plugin owns `NavOrder` (`target()`, `goal()`, `slot()`, `path()`, `field()`; remove it to stop the unit) and `NavDirection` |
 | Send | `MoveOrder { units: Vec<Entity>, to: Vec2 }` |
@@ -425,11 +425,12 @@ The doc comments there are the reference; this is the map.
   by default; use 1.0 for the cheapest path) defines the corridor for a
   shared flow field. Straight-line steering shortcuts can cross slow cells
   even when the field prefers a cheaper detour.
-- **Steering** heads straight for the slot once the unit sees it. Slots are
-  spread in sight of the goal's centre, so a unit that sees the centre but
-  not its slot heads for the farthest point it sees on the line from the
-  centre to the slot, not for the centre, where a crowd would keep it.
-  `Field::target` gives the point a unit heads for, for a diagnosis.
+- **Steering** heads straight for the slot once the unit sees it from within
+  the spread (and a cell). Slots are spread in sight of the goal's centre, so
+  a unit that near which sees the centre but not its slot heads for the
+  farthest point it sees on the line from the centre to the slot, not for the
+  centre, where a crowd would keep it. `Field::target` gives the point a unit
+  heads for, for a diagnosis.
 - **Changed ground** refreshes live orders whose fields touch the changed
   rectangles, including when a building is removed or covers a slot.
   Units keep their old fields and slots until a replacement lands. A plan

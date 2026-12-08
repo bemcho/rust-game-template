@@ -19,8 +19,8 @@ const REJOIN: i32 = 2;
 /// Where a [`Field`] sends a unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Steer {
-    /// The way to go on the (x, z) plane, of length 1, or less as the unit brakes for its slot
-    /// or for the goal. A motor's step is to be as much shorter.
+    /// The way to go on the (x, z) plane, of length 1, or less as the unit brakes for its slot,
+    /// for the goal or for a point past the goal. A motor's step is to be as much shorter.
     Direction([f32; 2]),
     /// The field knows no way from here: the unit needs a new plan.
     Lost,

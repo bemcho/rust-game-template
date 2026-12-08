@@ -36,7 +36,7 @@ impl PathPlugin {
             max_radius: 3.0,
             max_tasks: None,
             limits: Limits::default(),
-            held_back_s: 3.0,
+            held_back_s: 10.0,
         }
     }
 }
@@ -857,11 +857,14 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_may_be_held_back_ten_seconds_by_default() {
+        assert_eq!(PathPlugin::new([-64.0; 2], 128.0).held_back_s, 10.0);
+    }
+
+    #[test]
     fn a_unit_held_back_far_from_its_slot_stops_where_it_is() {
-        let default = PathPlugin::new([-64.0; 2], 128.0).held_back_s;
-        assert_eq!(default, 3.0);
         // Frames of 100 ms: the plan lands in the second, then three seconds pass.
-        let (frame, held_back) = arrival_when_held(default, standing).expect("never ended");
+        let (frame, held_back) = arrival_when_held(3.0, standing).expect("never ended");
         assert!(held_back);
         assert!((30..=35).contains(&frame), "arrived in frame {frame}");
     }
