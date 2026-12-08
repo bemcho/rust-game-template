@@ -3,6 +3,8 @@
 //! It covers the window, so it takes the input focus while it is open.
 
 use bevy::ecs::entity::Entities;
+use bevy::ecs::entity_disabling::Disabled;
+use bevy::ecs::query::Allow;
 use bevy::ecs::system::SystemParam;
 use bevy::input::keyboard::KeyboardInput;
 use bevy::input_focus::tab_navigation::TabIndex;
@@ -504,13 +506,44 @@ fn carry_out<A: Copy + Send + Sync + 'static>(
     go_on
 }
 
+/// What closing the screen reads about an entity: whether it is still in the
+/// world, whether it is the window, and whether it is under the screen's root.
+/// All of it past the default filters: a game disables an entity instead of
+/// despawning it, and a disabled entity is still in the world, holding what it
+/// holds.
+#[derive(SystemParam)]
+struct Presence<'w, 's> {
+    windows: Query<'w, 's, (), (With<Window>, Allow<Disabled>)>,
+    parents: Query<'w, 's, &'static ChildOf, Allow<Disabled>>,
+    entities: &'w Entities,
+}
+
+impl Presence<'_, '_> {
+    /// Whether the entity is still in the world.
+    fn lives(&self, entity: Entity) -> bool {
+        self.entities.contains_spawned(entity)
+    }
+
+    fn is_window(&self, entity: Entity) -> bool {
+        self.windows.contains(entity)
+    }
+
+    /// Whether `entity` is `root` or a node under it.
+    fn is_under(&self, root: Entity, entity: Entity) -> bool {
+        entity == root
+            || self
+                .parents
+                .iter_ancestors::<ChildOf>(entity)
+                .any(|it| it == root)
+    }
+}
+
 /// Closes the screen when its root goes, whoever despawns it, and gives the
 /// focus back to who had it, if that is still there.
 fn close_screen<A: Send + Sync + 'static>(
     gone: On<Remove<SettingsScreen>>,
     screens: Query<&SettingsScreen>,
-    // Every entity still in the world, and whether it is the window.
-    (present, parents): (Query<Option<&Window>>, Query<&ChildOf>),
+    presence: Presence,
     focus: Option<ResMut<InputFocus>>,
     mut closed: MessageWriter<SettingsClosed>,
     mut commands: Commands,
@@ -524,11 +557,11 @@ fn close_screen<A: Send + Sync + 'static>(
     // A dialog opened above the screen, or anything else live that took the
     // focus meanwhile, keeps it: the screen gives back only its own.
     if let Some(holder) = focus.get()
-        && !takes_focus_with_it(gone.entity, holder, &present, &parents)
+        && !takes_focus_with_it(gone.entity, holder, &presence)
     {
         return;
     }
-    match screen.previous_focus.filter(|&it| present.get(it).is_ok()) {
+    match screen.previous_focus.filter(|&it| presence.lives(it)) {
         Some(previous) => focus.set(previous, FocusCause::Navigated),
         None => focus.clear(),
     }
@@ -537,26 +570,18 @@ fn close_screen<A: Send + Sync + 'static>(
 /// Whether the focus goes with the screen as it closes: it is on the screen or a
 /// node under it, or on nobody (the window, an entity that is gone). Another
 /// live entity holds a layer's focus, which the screen leaving must not take.
-fn takes_focus_with_it(
-    root: Entity,
-    holder: Entity,
-    present: &Query<Option<&Window>>,
-    parents: &Query<&ChildOf>,
-) -> bool {
-    let Ok(window) = present.get(holder) else {
+fn takes_focus_with_it(root: Entity, holder: Entity, presence: &Presence) -> bool {
+    if !presence.lives(holder) {
         // Gone: nobody holds the focus anymore.
         return true;
-    };
-    if window.is_some() {
+    }
+    if presence.is_window(holder) {
         // The window: the focus nobody took.
         return true;
     }
     // The screen itself, or a node inside it. Any other live entity is above
     // the screen, and keeps what it took.
-    holder == root
-        || parents
-            .iter_ancestors::<ChildOf>(holder)
-            .any(|it| it == root)
+    presence.is_under(root, holder)
 }
 
 /// Updates the line under the rows each frame, and draws the tabs and rows
@@ -780,6 +805,7 @@ mod tests {
     use bevy::camera::{
         CameraPlugin, ComputedCameraValues, NormalizedRenderTarget, RenderTargetInfo,
     };
+    use bevy::ecs::entity_disabling::Disabled;
     use bevy::image::{ImagePlugin, TextureAtlasPlugin};
     use bevy::input::keyboard::KeyboardInput;
     use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
@@ -1596,6 +1622,65 @@ mod tests {
         assert!(!is_open(&mut app));
         assert_eq!(closed(&app), 1);
         assert_eq!(focused(&app), Some(dialog), "the dialog keeps the keys");
+    }
+
+    /// Disabled is not gone: a layer over the screen that the game disabled is
+    /// still in the world, so the screen going away leaves the focus with it.
+    #[test]
+    fn a_disabled_higher_layer_keeps_the_focus_when_the_screen_is_despawned() {
+        let scratch = Scratch::new("a_disabled_higher_layer_keeps_the_focus");
+        let mut app = focus_app(&scratch);
+        let earlier = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, earlier);
+        open(&mut app);
+        let dialog = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, dialog);
+        app.world_mut().entity_mut(dialog).insert(Disabled);
+        let screen = root(&mut app);
+        app.world_mut().despawn(screen);
+        app.update();
+        assert!(!is_open(&mut app));
+        assert_eq!(closed(&app), 1);
+        assert_eq!(
+            focused(&app),
+            Some(dialog),
+            "the disabled dialog keeps the keys"
+        );
+    }
+
+    /// The earlier focus holder the game disabled is still in the world, so
+    /// closing gives the focus back to it.
+    #[test]
+    fn a_disabled_earlier_focus_is_restored() {
+        let scratch = Scratch::new("a_disabled_earlier_focus_is_restored");
+        let mut app = focus_app(&scratch);
+        let earlier = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, earlier);
+        open(&mut app);
+        app.world_mut().entity_mut(earlier).insert(Disabled);
+        tap(&mut app, KeyCode::Escape);
+        assert!(!is_open(&mut app));
+        assert_eq!(focused(&app), Some(earlier));
+    }
+
+    /// A node inside the screen that holds the focus goes with the screen when
+    /// the game despawns it, and the earlier focus comes back.
+    #[test]
+    fn a_focused_node_under_the_screen_goes_with_it() {
+        let scratch = Scratch::new("a_focused_node_under_the_screen_goes_with_it");
+        let mut app = focus_app(&scratch);
+        let earlier = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, earlier);
+        open(&mut app);
+        // A node under the root, focused as a click on it would.
+        let node = app.world().resource::<Screen<TestAction>>().body;
+        focus_on(&mut app, node);
+        let screen = root(&mut app);
+        app.world_mut().despawn(screen);
+        app.update();
+        assert!(!is_open(&mut app));
+        assert_eq!(closed(&app), 1);
+        assert_eq!(focused(&app), Some(earlier));
     }
 
     #[test]
