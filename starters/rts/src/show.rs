@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use gt_collision::{CollisionStats, CollisionSystems};
 use gt_gpu::{GpuFrameTime, GpuQuality};
 use gt_map::{MapStats, MapSystems};
+use gt_npc::NpcStats;
 use gt_path::{NavOrder, NavStats, PathSystems};
 use gt_playtest::{FrameTraceSystems, TraceColumns};
 use gt_sound::SoundStats;
@@ -18,7 +19,7 @@ use crate::{AppState, BeforePathPlanning};
 
 /// The `--trace-frames` columns, in the order they are written: the frame and
 /// the GPU first, then what the world held, then what the CPU spent, then what
-/// the movement did, then the map and the sound.
+/// the movement did, then the map, the sound and the NPCs.
 pub(crate) const COLUMNS: &[&str] = &[
     "frame_ms",
     "gpu_ms",
@@ -46,6 +47,9 @@ pub(crate) const COLUMNS: &[&str] = &[
     "sound_ms",
     "sound_requested",
     "voices",
+    "npc_ms",
+    "npcs",
+    "npcs_reacting",
 ];
 
 /// The flag that draws the paths the units are following.
@@ -191,6 +195,7 @@ fn fill_trace_columns(
     refill: Res<RefillStats>,
     map: Option<Res<MapStats>>,
     sound: Option<Res<SoundStats>>,
+    npcs: Res<NpcStats>,
     ordered: Query<(), With<NavOrder>>,
     spans: Res<Spans>,
     mut columns: ResMut<TraceColumns>,
@@ -239,6 +244,12 @@ fn fill_trace_columns(
         columns.set("sound_requested", sound.requested);
         columns.set("voices", sound.voices);
     }
+    // None of the set's work is charged to a frame that steered no NPC: that is
+    // the `--no-npcs` baseline.
+    let npc_ms = if npcs.npcs == 0 { 0.0 } else { npcs.ms };
+    columns.set("npc_ms", format_args!("{npc_ms:.3}"));
+    columns.set("npcs", npcs.npcs);
+    columns.set("npcs_reacting", npcs.reacting);
 }
 
 /// Draws each planned path once, 0.6 m over the ground: units of one order
@@ -305,6 +316,7 @@ mod tests {
             .insert_resource(CollisionStats::default())
             .insert_resource(NavStats::default())
             .init_resource::<MoveStats>()
+            .init_resource::<NpcStats>()
             .insert_resource(RefillStats::default());
         extra(&mut app);
         let flags: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
@@ -365,8 +377,40 @@ mod tests {
                 "sound_ms",
                 "sound_requested",
                 "voices",
+                "npc_ms",
+                "npcs",
+                "npcs_reacting",
             ]
         );
+    }
+
+    #[test]
+    fn npc_columns_report_the_work_and_the_no_npcs_baseline() {
+        let scratch = Scratch::new("npc-columns");
+        let (mut app, path) = trace_app(&scratch, &[], |_| {});
+        app.update();
+        app.world_mut().insert_resource(NpcStats {
+            npcs: 25,
+            reacting: 3,
+            ms: 0.125,
+        });
+        app.update();
+        // A run of `--no-npcs` steered nobody: its frame is charged no NPC
+        // time, though the set ran.
+        app.world_mut().insert_resource(NpcStats {
+            npcs: 0,
+            reacting: 0,
+            ms: 0.031,
+        });
+        app.update();
+
+        let rows = rows(&path);
+        fn npc_cells(row: &[String]) -> [&str; 3] {
+            ["npc_ms", "npcs", "npcs_reacting"].map(|name| cell(row, name))
+        }
+        assert_eq!(npc_cells(&rows[0]), ["0.000", "0", "0"]);
+        assert_eq!(npc_cells(&rows[1]), ["0.125", "25", "3"]);
+        assert_eq!(npc_cells(&rows[2]), ["0.000", "0", "0"]);
     }
 
     #[test]
