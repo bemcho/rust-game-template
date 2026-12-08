@@ -471,6 +471,149 @@ The doc comments there are the reference; this is the map.
   exhaustive coverage for planning time and memory; measure before adding
   complexity.
 
+### `gt_npc`: routes, trails and reactions
+
+| | |
+|---|---|
+| Plugin | `NpcPlugin { cell, sense_every }`: `new()` (16 m cells, a look around every 0.25 s), `validate()`; `build` panics naming the field the config is refused for |
+| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `leader`, `trail`), `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
+| Send | `Notice { npc, what }` |
+| Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
+| Resources | `BodyIndex` (`near(at, reach)`: entity, position, radius, tags), `NpcStats { npcs, reacting, ms }` |
+| Set | `NpcSystems` in `Update` |
+| Flags | none |
+
+- **What the game adds, and what the crate writes.** The game adds an `Npc`,
+  a `Body` and a transform, plus whichever of `WalkRoute`, `Follow` and `Reacts`
+  the character does. The crate steers it, one behaviour a frame: a reaction
+  under way, else the route, else the follow, else nothing (`Idle`, zero
+  velocity). An NPC with both a route and a follow walks the route, with one
+  warning. It writes each frame's `NpcMove { velocity, toward }` and `NpcState`,
+  and keeps the `WalkRoute` and `Follow` it holds (removing them when they end);
+  the game's motor moves the entity, so no `Transform` is written and no height
+  is read.
+- **`NpcMove` is metres a second**, not a fraction of the unit's speed as
+  `gt_path`'s `NavDirection` is. `toward` is the point it is working towards (a
+  route point, also while it waits; a trail point; the chased or gathered
+  body), `None` when it has none: idle, caught up, resting or fleeing. Order the
+  motor `.after(NpcSystems)`; the systems read each `GlobalTransform` as the
+  last frame left it, so one spawned without it is read at the origin.
+- **Hold `NpcSystems` with the motor:**
+  `app.configure_sets(Update, NpcSystems.run_if(...))`. All timers are virtual
+  time, so a paused `Time<Virtual>` freezes them; a motor stopped while time runs
+  and the set let run on, though, ends routes the NPC never walked. Hold the two
+  together: nothing is written while the set is held.
+- **Collision is `gt_collision`'s.** Give each NPC a `Unit::new(r)` with the
+  same radius as its `Body`, and move the two together; `gt_npc` waits for what
+  stands in the way and passes on the right, and separation does the rest.
+- **`Body` is what NPCs see and wait for**: every NPC, and whatever the game
+  wants noticed or kept clear of. `radius` is in metres, above 0 and at most
+  100; `tags` is the game's own bit set, 0 meaning noticed by nobody and still
+  in the way. A building is a disc there: give it the half-diagonal as its
+  radius, and only to buildings off the routes, or walkers in its corridor wait
+  for it.
+- **Each end removes what it is about.** `RouteEnded` removes the `WalkRoute`,
+  `FollowEnded` the `Follow`; `ReactionEnded` keeps the `Reacts` for the next
+  notice and the routine (route or follow) carries on. `PointReached` and
+  `Noticed` remove nothing.
+- **An `Npc` removed stops the NPC.** The crate zeroes its `NpcMove`, stands it
+  (`Idle`) and ends a reaction it had under way (`Gone`); its `WalkRoute` and
+  `Follow` stay, and a new `Npc` walks them again. `NpcMove` and `NpcState` are
+  the crate's to write: removing either of them alone is unsupported.
+
+**Walking a route**
+
+- The cursor heads for one point at a time, arriving within `max(radius, 0.5
+  m)`, and at most one point is reached a frame; a frame that passes no time
+  reaches none, and wants no velocity. `Loop` wraps to the first
+  point, `BackAndForth` turns and rests `rest_s` at each end, `Stop` ends
+  `Finished` at the last point. Pace is `walk`, never a step past the point.
+- It waits (`Waiting`) while another body stands in the corridor ahead: within
+  both radii plus `stop_gap` ahead and both radii beside. Of two NPCs meeting
+  head-on, the lower `Entity` passes 45 degrees to its right and the other
+  waits. `stop_gap` 0 means it never waits (`Stuck` still applies), which is
+  what a bridged `gt_path` leg sets.
+- Each leg has its own clocks: `Blocked` after `wait_s` of waiting without a
+  break, checked first; `Stuck` after `stuck_s` without getting nearer its point
+  than ever by `max(0.1 radius, 0.05 m)`. Both remove the `WalkRoute`; a `Loop`
+  or `BackAndForth` ends only by giving up or by the game's removal.
+- `Resting` covers a `pause` and a `BackAndForth` end's rest, and no clock runs.
+  The frame that outlasts a rest stands out the rest, charged nothing for the
+  time rested, and walks from the next. A pause sent in answer to `PointReached`
+  starts one step late: the frame that reaches the point has walked on past it
+  already.
+
+**Following a leader**
+
+- The leader's position is recorded every 0.5 m of its path. The follower heads
+  for the first point left and stands (`CaughtUp`) while at most its `gap` plus
+  `max(radius, 0.5 m)` of trail is ahead. Its pace is `1.2 x` the lag, clamped
+  to `walk..=run` and to no more than the lag in one step.
+- It does not wait for bodies: the trail is where the leader's body went, so it
+  needs no pathfinding. Following ends `LeaderGone` when the leader or its
+  `GlobalTransform` is gone (at once), `FellBehind` past `max_trail` (500 m by
+  default, also while a route or a reaction keeps the follower from walking the
+  trail), and `Stuck` after `stuck_s` without reaching a point. Removing
+  `Follow` is how the game says "wait here"; a new one starts a fresh trail, and
+  a chain is N followers.
+
+**Noticing and reacting**
+
+- A `Reacts` NPC looks every `sense_every` seconds, its first look staggered by
+  its entity, and notices the nearest body whose `tags` share a bit with the
+  rule's `notices`, edge to edge within `notice`; ties go to the lower entity.
+  It keeps that one until the reaction ends; its routine waits meanwhile, its
+  clocks stopped. `sense_every` 0 looks every frame.
+- `Flee` runs straight away from it, along +x when they coincide; `Chase` runs
+  straight at it, only as far as touching (not as far as `contact`), and is
+  caught within `contact` plus 1 cm; `Gather` walks at `walk` to `stand` metres
+  and stands within 1 cm of it, moving on if the thing moves. The defaults are
+  Roadside's: flee notices 23 m, forgets at 31 m, lasts 4 s; chase 22, 30, 8 s,
+  contact 0.5 m, leash 37 m; gather 18, 22, 7.5 s, stand 4.2 m; each calms for
+  6 s.
+- It ends on the first that holds: `Gone` (despawned, or without a `Body` or a
+  `GlobalTransform`; and for a flee or chase only, every watched tag cleared,
+  while a gather runs on to `max_s`), `Caught`, `Safe` or `Lost` past the
+  reaction's reach, `Leashed` past `leash` from where it noticed, `Expired` at
+  `max_s`. The reach is fixed at the start as `max(forget, edge at start +
+  forget - notice)`, so a `Notice` from far off is not over at once. Then
+  `ReactionEnded`, `calm_s` of not noticing, and the routine carries on.
+- `Notice` starts a reaction at any distance, whatever the calm-down: a shot
+  heard, a hit taken.
+
+**Straight steering only, and the `gt_path` bridge**
+
+- The crate pathfinds nothing: a route is a polyline walked straight, a trail is
+  where the leader's body went, and a reaction heads straight at or away from
+  its thing. A route leg a straight line cannot walk is the game's to bridge:
+  mark the NPC with `NavAgent`; while its state is `Walking`, when
+  `NpcMove::toward` differs from the last target sent, send a one-unit
+  `MoveOrder`, remember the target and set `stop_gap` to 0 for that leg (keep
+  the old value). In any other state remove its `NavOrder`, forget the target
+  and restore `stop_gap`. The motor then uses `NavDirection *
+  velocity.length()` while a `NavOrder` exists, else `velocity`. Followers,
+  reactions and short legs stay straight. `PathFailed` and `Arrived {
+  held_back: true }` need no wiring: the route ends `Stuck` within `stuck_s`.
+  Order: `NpcSystems`, the bridge, `PathSystems`, the motor.
+
+**Bad data and the cost**
+
+- Bad data is skipped, with one warning naming the entity and the field, and
+  only the behaviour it belongs to is left out: an `Npc` with a speed, `wait_s`
+  or `stuck_s` not finite or not above 0 (`run` below `walk` included), a
+  `stop_gap` not finite or below 0, no `Body` or `GlobalTransform`, a `Body`
+  radius outside (0, 100] or a position that is not finite stands the NPC, and
+  ends a reaction it had under way (`Gone`); a `Follow` with a bad `gap` or
+  `max_trail` stands a follower that has nothing else, and leaves its route
+  walking; a `Reacts` whose rule fails `validate` leaves its route and its
+  follow. `Route::new` and `resting` return the problem instead.
+- The body index is rebuilt each frame into reused, cell-sorted buffers; looks
+  around scan the cells of a `notice` disc; steering is `par_iter_mut`. Targets,
+  measured and reported rather than gated: mean `NpcStats::ms` at most 0.5 ms a
+  frame with 1,000 NPCs among 5,000 bodies, and 2 ms at 5,000. `cargo test -p
+  gt_npc --release -- --ignored timing --nocapture` prints the index's rebuild
+  and query timings.
+
 ### `gt_hud`: the input stack and a notice line
 
 | | |
