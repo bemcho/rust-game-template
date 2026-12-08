@@ -46,9 +46,11 @@ pub(crate) fn in_corridor(
     ahead > 0.0 && ahead <= radii + gap && beside < radii
 }
 
-/// What `me`, heading the unit way `heading`, does about `others`. A body in its
-/// corridor makes it wait, unless that is an NPC with `me` in its own corridor
-/// (they meet head-on) and `me` has the lower id: then `me` passes it.
+/// What `me`, heading the unit way `heading`, does about `others`. `me.heading`
+/// is not read. A body in its corridor makes it wait, unless that is an NPC it
+/// meets head-on and `me` has the lower id: then `me` passes it. Head-on means
+/// the NPC has `me` in its own corridor, or heads against `heading`; the latter
+/// holds on while `me`, stepping aside, has already left that corridor.
 pub(crate) fn way(me: &Mover, heading: [f32; 2], others: impl IntoIterator<Item = Mover>) -> Way {
     // A gap of 0 means it never waits, even for a body it overlaps.
     if me.gap == 0.0 {
@@ -62,7 +64,8 @@ pub(crate) fn way(me: &Mover, heading: [f32; 2], others: impl IntoIterator<Item 
             continue;
         }
         let head_on = other.heading.is_some_and(|theirs| {
-            in_corridor(other.at, theirs, other.radius, other.gap, me.at, me.radius)
+            let against = heading[0] * theirs[0] + heading[1] * theirs[1] < 0.0;
+            against || in_corridor(other.at, theirs, other.radius, other.gap, me.at, me.radius)
         });
         if !(head_on && me.id < other.id) {
             return Way::Wait;
@@ -120,6 +123,16 @@ mod tests {
     }
 
     #[test]
+    fn the_corridor_turns_with_the_heading() {
+        const DIAGONAL: [f32; 2] = [FRAC_1_SQRT_2, FRAC_1_SQRT_2];
+        let holds = |other| in_corridor([0.0, 0.0], DIAGONAL, 0.5, 1.2, other, 0.5);
+
+        assert!(holds([1.0, 1.0]));
+        assert!(holds([0.0, 1.2]), "ahead by its z alone");
+        assert!(!holds([-1.0, -1.0]), "behind");
+    }
+
+    #[test]
     fn a_body_ahead_makes_it_wait() {
         let me = npc(1, 0.0, AHEAD);
 
@@ -144,6 +157,32 @@ mod tests {
         let parked = body(3, 1.0);
         assert_eq!(way(&low, AHEAD, [high, parked]), Way::Wait);
         assert_eq!(way(&low, AHEAD, [parked, high]), Way::Wait);
+    }
+
+    #[test]
+    fn a_passer_passes_on_after_leaving_the_others_corridor() {
+        // Stepped aside, and heading back to its point at (10, 0).
+        let [x, z] = [9.0_f32, -1.05];
+        let heading = [x / x.hypot(z), z / x.hypot(z)];
+        let me = Mover {
+            at: [1.0, 1.05],
+            ..npc(1, 0.0, heading)
+        };
+        let other = npc(2, 2.2, BACK);
+        assert!(!in_corridor(other.at, BACK, 0.5, 1.2, me.at, 0.5));
+
+        assert_eq!(way(&me, heading, [other]), Way::PassRight);
+    }
+
+    #[test]
+    fn head_on_does_not_depend_on_the_others_gap() {
+        // It never waits, so its corridor ends where the two would touch.
+        let other = Mover {
+            gap: 0.0,
+            ..npc(2, 1.5, BACK)
+        };
+
+        assert_eq!(way(&npc(1, 0.0, AHEAD), AHEAD, [other]), Way::PassRight);
     }
 
     #[test]
