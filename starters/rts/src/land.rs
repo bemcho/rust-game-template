@@ -28,8 +28,9 @@ const PASS_Z: f32 = -400.0;
 const PASS_HALF: f32 = 40.0;
 const PASS_BLEND: f32 = 100.0;
 
-/// Within this radius of the origin the ground is level, for the camera to
-/// start on; it blends into the land over the next `PAD_BLEND` metres.
+/// Within this radius of the origin the ground is level: the load test's open
+/// ground, and where `--units` puts its units. (The start view is at the mesa's
+/// rim instead.) It blends into the land over the next `PAD_BLEND` metres.
 const PAD_RADIUS: f32 = 120.0;
 const PAD_BLEND: f32 = 60.0;
 

@@ -340,9 +340,10 @@ The doc comments there are the reference; this is the map.
   game's, while loading: walk the map in tiles, one `in_rect` list per tile.
   Ask for the tile grown by a cell, as a solid just outside it can still block
   an edge cell.
-- **Keeps the grid current.** On `SolidsChanged`, merge the frame's rectangles,
-  grow each by one grid cell and re-fill there. Read the message in every frame
-  the set runs: Bevy drops it after two.
+- **Keeps the grid current.** On `SolidsChanged`, merge the rectangles that
+  meet, never one box over far-apart ones, grow each by one grid cell and
+  re-fill there. Read the message in every frame the set runs: Bevy drops it
+  after two.
 
 **Behaviour**
 
@@ -422,6 +423,91 @@ The doc comments there are the reference; this is the map.
   component labels, and other extensions. The corridor approach trades
   exhaustive coverage for planning time and memory; measure before adding
   complexity.
+
+## `starters/rts`: the starter game
+
+Selection, orders, buildings and the load test, built on `gt_terrain`,
+`gt_collision`, `gt_path` and `gt_camera`. The map is a 4 km square of rolling
+hills, a mesa with a 60 m cliff, a 230 m ridge with a walkable pass through it at
+z = -400 (so the land west of the ridge can be crossed to), and a level pad at
+the origin for the load test and `--units`. The start view is the mesa's rim,
+with the default units beside it and the town to the side.
+
+**How it wires the three crates**
+
+- **One fill closure everywhere** ([walk.rs](starters/rts/src/walk.rs)): the
+  slope from `gt_terrain` and the footprints `gt_collision` reports in a
+  rectangle. `BLOCKED` when a footprint's `distance(cell centre)` is under
+  `cell * SQRT_2 / 2`, or the slope is 0.7 rad or steeper; cost 3 from 0.45 rad;
+  else `OPEN`.
+- **The first fill** ([nav.rs](starters/rts/src/nav.rs)) starts once the demo
+  sites are in the solid index: the map in 128 m tiles, 10 ms a frame, each tile
+  asked for grown by one cell. It logs `Walk grid: N tiles filled in M ms` and
+  inserts `GridReady`, which ends `Loading`.
+- **Later fills** read `SolidsChanged`, grow each rectangle by one cell and
+  merge only the rectangles that meet, so a raze and a build far apart fill two
+  small rectangles rather than one box over the gap between them.
+- **Movement** ([units.rs](starters/rts/src/units.rs),
+  [motion.rs](starters/rts/src/motion.rs)): after `PathSystems`,
+  `direction * speed * dt + separation`, the direction never normalised (a
+  shorter one is how a unit brakes), cut into pieces of at most `radius / 2`. A
+  piece that would enter a `BLOCKED` cell from a passable one slides along the
+  one axis that stays out, or is not taken, and every piece is then pushed out
+  of the solids. A unit that is in blocked ground anyway, as under a new
+  building, ignores its order and walks to the nearest open cell within 16
+  cells. At the end it is clamped to the map and set on the terrain's height.
+- **One radius per kind** feeds both `Unit::new(radius)` and
+  `NavAgent { radius }`: 0.5 m and 6 m/s for a small unit, 2 m and 8 m/s for a
+  large one, every fifth of a spawn or a `--units` group.
+
+**Flags**
+
+- `--units N`: N units at the level pad, every fifth of them large; 0 for none.
+  Without the flag, 200 stand by the start view.
+- `--script <EVENTS>`: what to do and when, so a walk or a load test repeats
+  exactly. Events are separated by `;`, each `<seconds> <verb> <arguments>`, in
+  seconds of real time since the game began to play. Seven verbs:
+  `spawn N X Z [EVERY=5]` (a lattice of 5 m spots), `stack N X Z [EVERY=5]` (all
+  on one point), `order X Z [all|small|large]`, `wander` (all units, in groups
+  of 100, to seeded points of the area around the pad), `build X Z W D [YAW]`,
+  `raze X Z`, and `look X Z DIST` (the camera's focus and distance).
+- `--show-paths`: draws each order's plan on the ground as a line 0.6 m above it,
+  once per shared field. In `Update`, after the path span's end stamp, so the
+  drawing is not charged to `path_ms`.
+- `--show-collision`: `gt_collision`'s overlay of solids and unit discs.
+
+**Keys.** W, A, S, D or the window's edge pan, the middle button turns, the
+wheel zooms, J jumps 1.5 km along x (back when that is off the map), M frames the
+whole map centred and nearly top-down and again restores the view before it, Esc
+opens the settings. Left-click picks a unit, left-drag boxes any on screen, Shift
+adds to the selection, right-click orders the selected units to the ground under
+the pointer, B places a 20 m x 12 m building at it and X removes the building
+under it. A building is never moved: it is razed and built, or the solid index
+would report the move as one rectangle over both places.
+
+**The `--trace-frames` columns** ([show.rs](starters/rts/src/show.rs), in this
+order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
+`pair_tests`, `max_overlap`, `plans_queued`, `plan_ms`, `field_mb`, `steer_ms`,
+`main_ms`, `sim_ms`, `collision_ms`, `path_ms`, `move_ms`, `refill_ms`, `moving`,
+`in_blocked`, `stuck`.
+
+- `main_ms` is the whole main-world update, `First` to `Last`, wall time: the
+  render world and its wait for presentation are **not** in it, while any wait
+  between its own systems is, so it is not a sum of CPU use.
+- `sim_ms` runs from the start of `CollisionSystems` to the end of `move_units`,
+  so it nests inside `main_ms` and holds the units' systems: separation, planning
+  and steering, and the movement itself. The walk grid's refill of a changed
+  solid runs in that window too (it must happen before planning), so on a frame
+  that refills, `sim_ms` is not the units alone.
+- `path_ms` runs from the end of the starter's own pre-path work (the grid
+  refill, the script and the input, one system set) to the end of `PathSystems`.
+  Whatever else the executor schedules in between is charged to it as well, so
+  it is an elapsed scheduling interval, not the isolated CPU time of planning:
+  read a change in it, not an absolute share of a core.
+- `plan_ms` appears only on a frame with a new plan (the same measurement is not
+  repeated), `field_mb` is the planning fields' memory, and `in_blocked` and
+  `stuck` are units that found themselves in blocked ground and those that found
+  no way out of it.
 
 ## The shape of a game
 
