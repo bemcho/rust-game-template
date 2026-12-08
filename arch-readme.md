@@ -635,13 +635,14 @@ with the default units beside it and the town to the side.
 - `--no-map`: omits the map plugin, panels and marker tagging for comparison.
 
 **Keys.** W, A, S, D or the window's edge pan, the middle button turns, the
-wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames the
-whole map centred and nearly top-down and again restores the view before it, M
-toggles the full map, and Esc closes the full map first or opens settings. Left-click picks a unit, left-drag boxes any on screen, Shift
-adds to the selection, right-click orders the selected units to the ground under
-the pointer, B places a 20 m x 12 m building at it and X removes the building
-under it. A building is never moved: it is razed and built, or the solid index
-would report the move as one rectangle over both places.
+wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames
+the whole map centred and nearly top-down and again restores the view before it
+(a focus moved in the overview is kept), M toggles the full map, and Esc closes
+the full map first or opens settings. Left-click picks a unit, left-drag boxes
+any on screen, Shift adds to the selection, right-click orders the selected units
+to the ground under the pointer, B places a 20 m x 12 m building at it and X
+removes the building under it. A building is never moved: it is razed and built,
+or the solid index would report the move as one rectangle over both places.
 
 **Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
 12 px from the bottom-right edges, coloured from the ground height and slope,
@@ -650,9 +651,7 @@ outline at the orbit focus height. The minimap jumps on left press or drag;
 the full map jumps and closes on left click, pans on drag and zooms on wheel.
 Right click on either orders the selection. Map pointer ownership holds world
 selection, orders, building and camera mouse input. The full map and settings
-hold the entire orbit rig; settings also hold map input. The starter remembers
-whether the map was open before input so Escape cannot open settings on the
-same press.
+hold the entire orbit rig; settings also hold map input.
 
 **The `--trace-frames` columns** ([show.rs](starters/rts/src/show.rs), in this
 order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,

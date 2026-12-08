@@ -18,6 +18,7 @@
         "grep -q 'Walk grid: 1024 tiles filled in' \"$PWQ_TREE/target/playtest/walk-rts/game.log\"",
         "grep -q 'Minimap wheel: camera distance unchanged' \"$PWQ_TREE/target/playtest/walk-rts/game.log\"",
         "grep -Eq 'Map click at -?[0-9]+, -?[0-9]+ [(]Full[)]' \"$PWQ_TREE/target/playtest/walk-rts/game.log\"",
+        "! grep -q 'Loading waits' \"$PWQ_TREE/target/playtest/walk-rts/game.log\"",
         "rm -f \"$PWQ_TREE/target/playtest/walk-rts-orders/data/rust-game-template-rts/settings.txt\"",
         "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-orders -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:2 at:500:260 drag:1:280:200:0.4 sleep:0.5 shot:selected at:1050:180 click:3 sleep:1.5 shot:ordered at:880:250 key:b:0.1 sleep:4 shot:building sleep:8 shot:around at:880:250 key:x:0.1 sleep:2 shot:removed sleep:40 shot:arrived' \"$@\" -- --show-paths --show-collision",
         "grep -Eq 'Selected ([2-9][0-9]|[0-9]{3,}) units' \"$PWQ_TREE/target/playtest/walk-rts-orders/game.log\"",

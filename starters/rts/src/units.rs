@@ -41,6 +41,14 @@ impl UnitKind {
         }
     }
 
+    /// Its colour, on the ground and on the maps.
+    pub const fn colour(self) -> Color {
+        match self {
+            Self::Small => Color::srgb(0.25, 0.55, 0.95),
+            Self::Large => Color::srgb(0.95, 0.45, 0.2),
+        }
+    }
+
     /// The kind of the unit with this `index`, where every `every`th is large.
     pub fn of(index: usize, every: usize) -> Self {
         if is_large(index, every) {
@@ -206,19 +214,19 @@ fn make_look(
 ) {
     let selected = materials.add(Color::srgb(1.0, 0.9, 0.3));
     // Both meshes are 2 m tall around their middle, so they go up by 1 m.
-    let mut look = |mesh: Mesh, colour: Color| KindLook {
+    let mut look = |kind: UnitKind, mesh: Mesh| KindLook {
         mesh: meshes.add(mesh.translated_by(Vec3::Y)),
-        material: materials.add(colour),
+        material: materials.add(kind.colour()),
         selected: selected.clone(),
     };
     commands.insert_resource(UnitLook {
         small: look(
+            UnitKind::Small,
             Capsule3d::new(UnitKind::Small.radius(), 1.0).into(),
-            Color::srgb(0.25, 0.55, 0.95),
         ),
         large: look(
+            UnitKind::Large,
             Cylinder::new(UnitKind::Large.radius(), 2.0).into(),
-            Color::srgb(0.95, 0.45, 0.2),
         ),
     });
 }

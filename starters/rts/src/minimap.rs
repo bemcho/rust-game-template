@@ -1,6 +1,6 @@
 //! The RTS's map colours, markers and interactions.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use bevy::color::{ColorToPacked, Mix};
 use bevy::input::mouse::AccumulatedMouseScroll;
@@ -19,29 +19,25 @@ use crate::input::{Selected, send_order};
 use crate::units::UnitKind;
 use crate::{Action, AppState, BeforePathPlanning};
 
+/// The default ground and its low, high and steep colours, built once: the map
+/// asks for a colour at every pixel.
+static GROUND: LazyLock<(Ground, [LinearRgba; 3])> = LazyLock::new(|| {
+    let ground = Ground::default();
+    let colours = [ground.low, ground.high, ground.steep].map(|colour| colour.to_linear());
+    (ground, colours)
+});
+
 /// The ground material's height and slope colours, without its spatial noise.
 pub fn map_colour(height: f32, slope: f32) -> [u8; 4] {
-    let ground = Ground::default();
+    let (ground, [low, high, steep]) = &*GROUND;
     let smooth = |from: f32, to: f32, value: f32| {
         let t = ((value - from) / (to - from)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    let low = ground.low.to_linear();
-    let high = ground.high.to_linear();
-    let steep = ground.steep.to_linear();
     let colour = low
-        .mix(&high, smooth(ground.low_height, ground.high_height, height))
-        .mix(&steep, smooth(ground.steep_from, ground.steep_full, slope));
+        .mix(high, smooth(ground.low_height, ground.high_height, height))
+        .mix(steep, smooth(ground.steep_from, ground.steep_full, slope));
     Color::from(colour).to_srgba().to_u8_array()
-}
-
-/// Remember the modal state before input arrives. Focus dispatch may close a
-/// map before raw rebindable actions run; that press must not open settings.
-#[derive(Resource, Default)]
-pub(crate) struct MapWasOpen(pub bool);
-
-fn remember_map(open: Option<Res<FullMapOpen>>, mut was: ResMut<MapWasOpen>) {
-    was.0 = open.is_some();
 }
 
 /// The no-map comparison and headless input tests have no map pointer.
@@ -55,8 +51,6 @@ pub(crate) fn add_minimap(app: &mut App, args: &[String]) {
         return;
     }
     app.add_plugins(MapPlugin::new(MapArea::centred(Layout::default().size)))
-        .init_resource::<MapWasOpen>()
-        .add_systems(First, remember_map)
         .configure_sets(PreUpdate, MapSystems::Input.run_if(settings_closed()))
         .add_systems(OnEnter(AppState::Playing), make_minimap)
         .add_systems(
@@ -109,11 +103,9 @@ fn mark_dots(
     buildings: Query<Entity, Added<Building>>,
 ) {
     for (entity, kind) in &units {
-        let colour = match kind {
-            UnitKind::Small => Color::srgb(0.25, 0.55, 0.95),
-            UnitKind::Large => Color::srgb(0.95, 0.45, 0.2),
-        };
-        commands.entity(entity).insert(MapDot { colour });
+        commands.entity(entity).insert(MapDot {
+            colour: kind.colour(),
+        });
     }
     for entity in &buildings {
         commands.entity(entity).insert(MapDot {
@@ -125,14 +117,13 @@ fn mark_dots(
 fn toggle_map(
     actions: Res<Actions<Action>>,
     open: Option<Res<FullMapOpen>>,
-    was: Res<MapWasOpen>,
     mut opens: MessageWriter<OpenFullMap>,
     mut closes: MessageWriter<CloseFullMap>,
 ) {
     if actions.just_pressed(Action::Map) {
-        if open.is_some() || was.0 {
+        if open.is_some() {
             closes.write(CloseFullMap);
-        } else if !actions.just_pressed(Action::Settings) {
+        } else {
             opens.write(OpenFullMap);
         }
     }
@@ -152,7 +143,10 @@ fn map_clicks(
                 for mut camera in &mut cameras {
                     (camera.0.focus[0], camera.0.focus[2]) = (x, z);
                 }
-                info!("Map click at {x:.0}, {z:.0} ({:?})", click.panel);
+                // A drag sends one message a frame: only a click is logged.
+                if !click.drag {
+                    info!("Map click at {x:.0}, {z:.0} ({:?})", click.panel);
+                }
                 if click.panel == MapPanel::Full {
                     close.write(CloseFullMap);
                 }
@@ -324,47 +318,32 @@ mod tests {
             .world()
             .resource::<bevy::input_focus::InputFocus>()
             .get();
-        for early_close in [false, true] {
-            if early_close {
-                // A close applied in PreUpdate must not let the raw Escape
-                // action open settings later in the same frame.
-                app.add_systems(
-                    PreUpdate,
-                    (|keys: Res<ButtonInput<KeyCode>>, mut commands: Commands| {
-                        if keys.just_pressed(KeyCode::Escape) {
-                            commands.remove_resource::<FullMapOpen>();
-                        }
-                    })
-                    .after(bevy::input::InputSystems),
-                );
-            }
-            app.world_mut().write_message(OpenFullMap);
-            app.update();
-            assert!(app.world().contains_resource::<FullMapOpen>());
-            assert!(
-                app.world()
-                    .resource::<bevy::input_focus::InputFocus>()
-                    .get()
-                    .is_some()
-            );
-            crate::tests::key(&mut app, KeyCode::Escape, bevy::input::ButtonState::Pressed);
-            app.update();
-            assert!(!app.world().contains_resource::<FullMapOpen>());
-            assert!(!app.world().contains_resource::<SettingsOpen>());
-            assert_eq!(
-                app.world()
-                    .resource::<bevy::input_focus::InputFocus>()
-                    .get(),
-                previous_focus
-            );
-            crate::tests::key(
-                &mut app,
-                KeyCode::Escape,
-                bevy::input::ButtonState::Released,
-            );
-            app.update();
-            assert!(!app.world().contains_resource::<SettingsOpen>());
-        }
+        app.world_mut().write_message(OpenFullMap);
+        app.update();
+        assert!(app.world().contains_resource::<FullMapOpen>());
+        assert!(
+            app.world()
+                .resource::<bevy::input_focus::InputFocus>()
+                .get()
+                .is_some()
+        );
+        crate::tests::key(&mut app, KeyCode::Escape, bevy::input::ButtonState::Pressed);
+        app.update();
+        assert!(!app.world().contains_resource::<FullMapOpen>());
+        assert!(!app.world().contains_resource::<SettingsOpen>());
+        assert_eq!(
+            app.world()
+                .resource::<bevy::input_focus::InputFocus>()
+                .get(),
+            previous_focus
+        );
+        crate::tests::key(
+            &mut app,
+            KeyCode::Escape,
+            bevy::input::ButtonState::Released,
+        );
+        app.update();
+        assert!(!app.world().contains_resource::<SettingsOpen>());
         crate::tests::key(&mut app, KeyCode::Escape, bevy::input::ButtonState::Pressed);
         app.update();
         app.update();

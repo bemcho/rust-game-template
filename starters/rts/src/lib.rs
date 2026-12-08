@@ -330,6 +330,7 @@ fn spawn_scene(
         OrbitCamera(start_orbit()),
         controls.0,
     ));
+    // `MapStats` is there only with `gt_map` installed, not under `--no-map`.
     if map.is_some() {
         camera.insert(MapCamera {
             ground: start_orbit().focus[1],
@@ -394,12 +395,14 @@ fn jump(
     }
 }
 
-/// Toggles a centred overview and the complete view before it.
+/// Toggles a centred overview and the view before it. A focus moved while in
+/// the overview, as by a click on a map, is kept.
 fn whole_map(
     actions: Res<Actions<Action>>,
     heights: Res<TerrainHeights>,
     mut cameras: Query<(&mut OrbitCamera, &mut Projection)>,
-    mut before: Local<Option<(Orbit, f32)>>,
+    // The view and far plane before the overview, and where the overview looked.
+    mut before: Local<Option<(Orbit, f32, Vec2)>>,
 ) {
     if !actions.just_pressed(Action::WholeMap) {
         return;
@@ -411,15 +414,17 @@ fn whole_map(
         return;
     };
     let orbit = &mut camera.0;
-    if let Some((previous, far)) = before.take() {
-        *orbit = previous;
+    if let Some((previous, far, centre)) = before.take() {
+        let moved = Vec2::new(orbit.focus[0], orbit.focus[2]) != centre;
+        let focus = if moved { orbit.focus } else { previous.focus };
+        *orbit = Orbit { focus, ..previous };
         p.far = far;
         return;
     }
-    *before = Some((*orbit, p.far));
-
     let (min, max) = heights.bounds();
     let centre = (Vec2::from_array(min) + Vec2::from_array(max)) / 2.0;
+    *before = Some((*orbit, p.far, centre));
+
     orbit.focus = [centre.x, heights.height_at(centre.to_array()), centre.y];
     // Put the map's axes along the screen, as nearly top-down as the rig allows.
     orbit.yaw = 0.0;
@@ -456,11 +461,9 @@ fn whole_map(
 fn open_settings(
     actions: Res<Actions<Action>>,
     map: Option<Res<gt_map::FullMapOpen>>,
-    was_open: Option<Res<minimap::MapWasOpen>>,
     mut open: MessageWriter<OpenSettings>,
 ) {
-    if actions.just_pressed(Action::Settings) && map.is_none() && !was_open.is_some_and(|was| was.0)
-    {
+    if actions.just_pressed(Action::Settings) && map.is_none() {
         open.write(OpenSettings);
     }
 }
@@ -900,6 +903,34 @@ mod tests {
             };
             assert_eq!(p.far, FAR_PLANE);
         }
+    }
+
+    #[test]
+    fn leaving_the_overview_keeps_a_focus_moved_in_it() {
+        let scratch = Scratch::new("moved-in-overview");
+        let mut app = keys_app(&scratch);
+        let far = |app: &mut App| {
+            let world = app.world_mut();
+            let mut query = world.query::<&Projection>();
+            let Projection::Perspective(p) = query.single(world).unwrap() else {
+                panic!("perspective")
+            };
+            p.far
+        };
+        let (before, far_before) = (orbit(&mut app), far(&mut app));
+        tap(&mut app, KeyCode::Home);
+        // As a minimap or full-map click does.
+        let world = app.world_mut();
+        let mut cameras = world.query::<&mut OrbitCamera>();
+        let focus = &mut cameras.single_mut(world).unwrap().0.focus;
+        (focus[0], focus[2]) = (20.0, -30.0);
+        tap(&mut app, KeyCode::Home);
+
+        let after = orbit(&mut app);
+        assert_eq!([after.focus[0], after.focus[2]], [20.0, -30.0]);
+        let focus = before.focus;
+        assert_eq!(Orbit { focus, ..after }, before);
+        assert_eq!(far(&mut app), far_before);
     }
 
     #[test]
