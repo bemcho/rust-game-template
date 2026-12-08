@@ -6,8 +6,10 @@ use std::collections::HashSet;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 
+mod follow;
 mod route;
 
+pub use follow::{Follow, FollowEnded};
 pub use route::WalkRoute;
 
 use crate::RouteEnd;
@@ -71,6 +73,7 @@ impl Plugin for NpcPlugin {
             .init_resource::<NpcStats>()
             .add_message::<PointReached>()
             .add_message::<RouteEnded>()
+            .add_message::<FollowEnded>()
             .add_systems(
                 Update,
                 (
@@ -78,6 +81,8 @@ impl Plugin for NpcPlugin {
                     check_npcs,
                     index_bodies,
                     route::steer_routes,
+                    follow::record_trails,
+                    follow::steer_followers,
                     report_time,
                 )
                     .chain()
@@ -103,7 +108,9 @@ pub struct Npc {
     /// [`RouteEnd::Blocked`], seconds: finite and above 0.
     pub wait_s: f32,
     /// The longest time without getting nearer the next point before its route
-    /// ends [`RouteEnd::Stuck`], seconds: finite and above 0.
+    /// ends [`RouteEnd::Stuck`], or without reaching another point of a trail
+    /// before following ends [`FollowEnd::Stuck`](crate::FollowEnd::Stuck),
+    /// seconds: finite and above 0.
     pub stuck_s: f32,
 }
 
@@ -296,12 +303,13 @@ type CheckedNpc<'a> = (
     Option<&'a Body>,
     Option<&'a GlobalTransform>,
     Has<WalkRoute>,
+    Option<&'a Follow>,
     &'a mut NpcMove,
     &'a mut NpcState,
 );
 
-/// Warns once about each NPC and body that is left out, stands the NPCs that
-/// are unusable or have no behaviour, and counts the usable ones.
+/// Warns once about each NPC, follow and body that is left out, stands the NPCs
+/// that are unusable or have no behaviour, and counts the usable ones.
 fn check_npcs(
     mut npcs: Query<CheckedNpc>,
     bodies: Query<(Entity, &Body, &GlobalTransform), Without<Npc>>,
@@ -309,13 +317,18 @@ fn check_npcs(
     mut stats: ResMut<NpcStats>,
 ) {
     stats.npcs = 0;
-    for (entity, npc, body, transform, walks, mut wanted, mut state) in &mut npcs {
+    for (entity, npc, body, transform, walks, follow, mut wanted, mut state) in &mut npcs {
         let checked = usable(npc, body, transform);
         match checked {
             Ok(_) => stats.npcs += 1,
             Err(field) => warn_once(&mut warned, entity, field),
         }
-        if checked.is_err() || !walks {
+        let bad_follow = follow.and_then(Follow::bad_field);
+        if let Some(field) = bad_follow {
+            warn_once(&mut warned, entity, field);
+        }
+        let follows = follow.is_some() && bad_follow.is_none();
+        if checked.is_err() || !(walks || follows) {
             *wanted = NpcMove::default();
             state.set_if_neq(NpcState::Idle);
         }
@@ -362,7 +375,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
 
     use super::*;
-    use crate::{Ends, Route, RouteEnd};
+    use crate::{Ends, FollowEnd, Route, RouteEnd};
 
     const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
 
@@ -405,15 +418,17 @@ mod tests {
         }
     }
 
-    /// An app stepped in frames of 50 ms, and every route message it wrote.
-    struct Run {
-        app: App,
+    /// An app stepped in frames of 50 ms, and every route and follow message it
+    /// wrote.
+    pub(super) struct Run {
+        pub app: App,
         reached: Vec<(Entity, usize)>,
         ended: Vec<(Entity, RouteEnd)>,
+        pub followed: Vec<(Entity, FollowEnd)>,
     }
 
     impl Run {
-        fn new() -> Run {
+        pub fn new() -> Run {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, TransformPlugin, NpcPlugin::new()))
                 .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -428,10 +443,11 @@ mod tests {
                 app,
                 reached: Vec::new(),
                 ended: Vec::new(),
+                followed: Vec::new(),
             }
         }
 
-        fn frame(&mut self) {
+        pub fn frame(&mut self) {
             self.app.update();
             let world = self.app.world_mut();
             let mut reached = world.resource_mut::<Messages<PointReached>>();
@@ -439,30 +455,41 @@ mod tests {
                 .extend(reached.drain().map(|m| (m.npc, m.index)));
             let mut ended = world.resource_mut::<Messages<RouteEnded>>();
             self.ended.extend(ended.drain().map(|m| (m.npc, m.end)));
+            let mut followed = world.resource_mut::<Messages<FollowEnded>>();
+            self.followed
+                .extend(followed.drain().map(|m| (m.npc, m.end)));
         }
 
-        fn frames(&mut self, count: u32) {
+        /// A wall around everything: the test motor refuses every step.
+        pub fn wall_in(&mut self) {
+            self.app.world_mut().spawn(Wall {
+                low: Vec2::splat(-1000.0),
+                high: Vec2::splat(1000.0),
+            });
+        }
+
+        pub fn frames(&mut self, count: u32) {
             for _ in 0..count {
                 self.frame();
             }
         }
 
         /// An NPC of radius 0.5 m at `at`, walking `route`.
-        fn walker(&mut self, npc: Npc, at: Vec2, route: Route) -> Entity {
+        pub fn walker(&mut self, npc: Npc, at: Vec2, route: Route) -> Entity {
             let walk = (npc, body(0.5), place(at), WalkRoute::new(route));
             self.app.world_mut().spawn(walk).id()
         }
 
         /// A body that is not an NPC.
-        fn parked(&mut self, at: Vec2, radius: f32) -> Entity {
+        pub fn parked(&mut self, at: Vec2, radius: f32) -> Entity {
             self.app.world_mut().spawn((body(radius), place(at))).id()
         }
 
-        fn get<T: Component>(&self, entity: Entity) -> &T {
+        pub fn get<T: Component>(&self, entity: Entity) -> &T {
             self.app.world().get::<T>(entity).unwrap()
         }
 
-        fn change<T: Component<Mutability = bevy::ecs::component::Mutable>>(
+        pub fn change<T: Component<Mutability = bevy::ecs::component::Mutable>>(
             &mut self,
             entity: Entity,
             change: impl FnOnce(&mut T),
@@ -470,15 +497,15 @@ mod tests {
             change(&mut self.app.world_mut().get_mut::<T>(entity).unwrap());
         }
 
-        fn state(&self, entity: Entity) -> NpcState {
+        pub fn state(&self, entity: Entity) -> NpcState {
             *self.get::<NpcState>(entity)
         }
 
-        fn velocity(&self, entity: Entity) -> Vec2 {
+        pub fn velocity(&self, entity: Entity) -> Vec2 {
             self.get::<NpcMove>(entity).velocity
         }
 
-        fn at(&self, entity: Entity) -> Vec2 {
+        pub fn at(&self, entity: Entity) -> Vec2 {
             self.get::<Transform>(entity).translation.xz()
         }
 
@@ -517,12 +544,12 @@ mod tests {
         }
     }
 
-    fn body(radius: f32) -> Body {
+    pub(super) fn body(radius: f32) -> Body {
         Body { radius, tags: 0 }
     }
 
     /// Both transforms, so the first frame already sees the entity where it is.
-    fn place(at: Vec2) -> (Transform, GlobalTransform) {
+    pub(super) fn place(at: Vec2) -> (Transform, GlobalTransform) {
         let transform = Transform::from_xyz(at.x, 0.0, at.y);
         (transform, GlobalTransform::from(transform))
     }
@@ -532,12 +559,12 @@ mod tests {
     }
 
     /// A walk to the spot `x` metres along x.
-    fn to_x(x: f32) -> Route {
+    pub(super) fn to_x(x: f32) -> Route {
         route(&[[x, 0.0]], Ends::Stop)
     }
 
     /// Walks at 2 m/s, so 0.1 m a frame.
-    fn walker() -> Npc {
+    pub(super) fn walker() -> Npc {
         Npc::new(2.0, 4.0)
     }
 
