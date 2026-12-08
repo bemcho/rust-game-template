@@ -772,9 +772,9 @@ The doc comments there are the reference; this is the map.
 
 - **One conversion.** The map shows a square of the world, +X to the right and
   -Z up; `MapArea::turned` turns it half round. `MapClicked::at` and
-  `MapPointer::at` are (world x, world z). A background image of your own is
-  painted as the map shows it.
-- **The full map's view.** `FullMap { span, home, drag_pan }`: `span` is the
+  `MapPointer::at` are (world x, world z). An image background of your own is
+  shown as it is, so draw it the way round the map is.
+- **The full map's view.** In `FullMap`, `span` is the
   share of the map the frame shows at zoom 1 (a painted map wider than tall),
   and the frame's shape and the least zoom (the whole map) follow from it;
   `home` is the world point it opens on; `drag_pan` is the button that pans, or
@@ -787,9 +787,9 @@ The doc comments there are the reference; this is the map.
   frame, closing wins.
 - **Clicks.** The minimap answers on the press, and again with `drag: true` as
   the held pointer moves. The full map answers on the release; there a drag
-  pans (the left one by default) and the wheel zooms. Both maps follow one button at a time, ignoring
-  additional presses during a gesture and preferring Left for simultaneous
-  presses. The view is kept between openings.
+  pans (the left one by default) and the wheel zooms. Both maps follow one
+  button at a time, ignoring additional presses during a gesture and preferring
+  Left for simultaneous presses. The view is kept between openings.
 - **Hold your input.** Put `map_closed()` on what the full map covers and
   `pointer_off_map()` on your mouse readers (selection, the camera's drag and
   wheel). A press keeps the pointer where it began until released, so a
@@ -801,9 +801,8 @@ The doc comments there are the reference; this is the map.
   With `MapHit::Bounds` it is read from the rectangle of the full map's frame or
   of your `Minimap` node (`RelativeCursorPosition`, border included), so nothing
   over them takes it; the full map counts only while open, a minimap only while
-  visible. Hold
-  `MapSystems::Input` only to silence the map for another reason; held,
-  `MapPointer` keeps its value and nothing is sent.
+  visible. Hold `MapSystems::Input` only to silence the map for another reason;
+  held, `MapPointer` keeps its value and nothing is sent.
 - **The full map waits hidden** from start-up and opens in place, so its nodes
   and yours keep their layout between openings. Around its `FullMapFrame`
   (`height` tall, `span`'s shape, clipped) are two empty slots,
@@ -827,14 +826,15 @@ The doc comments there are the reference; this is the map.
   as open for your own systems, set `Update` and order them around your toggle.
   Hold `Slide` while the keys are for something else, but never `Open`: a close
   must go through.
-- **Keys.** By default (`FullMapKeys::Hold`) the open full map takes `InputFocus` and gives it back on closing
-  only if it still has focus (including its descendants). The caller must not
-  open a lower layer while a higher layer has focus. All focused keyboard events
-  stop at the map; only Escape closes it. `ButtonInput<KeyCode>` still reports
-  raw keys, so an Escape action of your own needs `map_closed()` and must
-  not run on the same press that closed the map. With `FullMapKeys::Pass`, for
-  a map your game's keys go on under, it takes no focus, never writes
-  `InputFocus`, and closes only on `CloseFullMap`.
+- **Keys.** By default (`FullMapKeys::Hold`) the open full map takes
+  `InputFocus` and gives it back on closing only if it still has focus
+  (including its descendants). The caller must not open a lower layer while a
+  higher layer has focus. All focused keyboard events stop at the map; only
+  Escape closes it. `ButtonInput<KeyCode>` still reports raw keys, so an Escape
+  action of your own needs `map_closed()` and must not run on the same press
+  that closed the map. With `FullMapKeys::Pass`, for a map your game's keys go
+  on under, it takes no focus, never writes `InputFocus`, and closes only on
+  `CloseFullMap`.
 - **Painting.** Dots repaint every 100 ms (`repaint_every`), the camera's
   outline when it moves; `MapStats` is for your trace. The background arrives
   by message, as an image or as a colour function painted off-thread.
