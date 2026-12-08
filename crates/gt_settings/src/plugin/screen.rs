@@ -611,7 +611,8 @@ fn spawn_panel(
     };
     // Both block, so a click between the rows does not reach what is behind:
     // `Pickable` for picking (also when it requires markers), `FocusPolicy` for
-    // a game's UI that does not use picking.
+    // a game's UI still on Bevy's deprecated `Interaction`, the only thing that
+    // reads it.
     let blocks = (Pickable::default(), FocusPolicy::Block);
     // A press inside asks for the focus: the `TabIndex` takes it, or Bevy would
     // clear it. Negative, so Tab navigation passes the screen by.
@@ -620,6 +621,17 @@ fn spawn_panel(
         // Its keys stop here: they do not bubble on to the window, where a
         // game's and Bevy's Tab observers wait.
         .observe(|mut key: On<FocusedInput<KeyboardInput>>| key.propagate(false))
+        // Its pointer events stop here too, after whatever is under the pointer
+        // has had them: a game watching the window for clicks, drags or scrolls
+        // must not act on one made inside the screen. Hovering stays: a game may
+        // still read where the pointer is.
+        .observe(|mut press: On<PointerPress>| press.propagate(false))
+        .observe(|mut release: On<PointerRelease>| release.propagate(false))
+        .observe(|mut click: On<PointerClick>| click.propagate(false))
+        .observe(|mut start: On<PointerDragStart>| start.propagate(false))
+        .observe(|mut drag: On<PointerDrag>| drag.propagate(false))
+        .observe(|mut end: On<PointerDragEnd>| end.propagate(false))
+        .observe(|mut scroll: On<PointerScroll>| scroll.propagate(false))
         .with_children(|root| {
             root.spawn((panel, blocks, BackgroundColor(style.panel)))
                 .with_children(|panel| {
@@ -740,7 +752,8 @@ mod tests {
     };
     use bevy::image::{ImagePlugin, TextureAtlasPlugin};
     use bevy::input::keyboard::KeyboardInput;
-    use bevy::input::mouse::MouseButtonInput;
+    use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
+    use bevy::input::touch::TouchPhase;
     use bevy::input::{ButtonState, InputPlugin};
     use bevy::input_focus::pointer_focus::PointerFocusPlugin;
     use bevy::input_focus::{
@@ -910,6 +923,20 @@ mod tests {
         move_to(app, position);
         mouse(app, MouseButton::Left, ButtonState::Pressed);
         mouse(app, MouseButton::Left, ButtonState::Released);
+    }
+
+    /// A wheel turn over the cursor's position, for a frame.
+    fn scroll(app: &mut App, lines: f32) {
+        let window = primary_window(app);
+        app.world_mut()
+            .write_message(WindowEvent::MouseWheel(MouseWheel {
+                unit: MouseScrollUnit::Line,
+                x: 0.0,
+                y: lines,
+                window,
+                phase: TouchPhase::Moved,
+            }));
+        app.update();
     }
 
     /// Where the button with this target is laid out.
@@ -1264,6 +1291,79 @@ mod tests {
             assert!(shows(&mut app, "Master"), "{markers}");
             assert_eq!(app.world().resource::<Behind>().0, 1, "{markers}");
         }
+    }
+
+    /// What a game watching the window for pointer events would hear.
+    #[derive(Resource, Default)]
+    struct OnWindow(Vec<&'static str>);
+
+    fn watch_window(app: &mut App) {
+        let window = primary_window(app);
+        app.init_resource::<OnWindow>();
+        app.world_mut()
+            .entity_mut(window)
+            .observe(|_: On<PointerPress>, mut heard: ResMut<OnWindow>| heard.0.push("press"))
+            .observe(|_: On<PointerClick>, mut heard: ResMut<OnWindow>| heard.0.push("click"))
+            .observe(|_: On<PointerRelease>, mut heard: ResMut<OnWindow>| heard.0.push("release"))
+            .observe(|_: On<PointerDragStart>, mut heard: ResMut<OnWindow>| {
+                heard.0.push("drag start");
+            })
+            .observe(|_: On<PointerDrag>, mut heard: ResMut<OnWindow>| heard.0.push("drag"))
+            .observe(|_: On<PointerDragEnd>, mut heard: ResMut<OnWindow>| heard.0.push("drag end"))
+            .observe(|_: On<PointerScroll>, mut heard: ResMut<OnWindow>| heard.0.push("scroll"));
+    }
+
+    fn heard_on_window(app: &App) -> Vec<&'static str> {
+        app.world().resource::<OnWindow>().0.clone()
+    }
+
+    #[test]
+    fn pointer_events_inside_the_screen_do_not_reach_the_window() {
+        let scratch = Scratch::new("pointer_events_inside_the_screen_do_not_reach_the_window");
+        let mut app = pointer_app(&scratch);
+        watch_window(&mut app);
+        // A layer of the game's under the screen, so that before it opens the
+        // pointer has something to hit whose events do bubble to the window.
+        app.world_mut().spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                ..default()
+            },
+            Pickable::default(),
+        ));
+        app.update();
+        press_and_release(&mut app, vec2(10.0, 10.0));
+        let mut heard = heard_on_window(&app);
+        heard.sort_unstable();
+        assert_eq!(heard, ["click", "press", "release"]);
+
+        open(&mut app);
+        app.world_mut().resource_mut::<OnWindow>().0.clear();
+        // On the screen's own background, beside the panel.
+        press_and_release(&mut app, vec2(10.0, 10.0));
+        assert!(heard_on_window(&app).is_empty(), "a click beside the panel");
+        // On the panel's padding.
+        let panel_width = ScreenStyle::default().panel_width;
+        press_and_release(&mut app, vec2((1280.0 - panel_width) / 2.0 + 5.0, 360.0));
+        assert!(heard_on_window(&app).is_empty(), "a click on the panel");
+        // On a button, which acts as ever.
+        let audio = centre(&mut app, Target::Tab(Tab::Audio));
+        press_and_release(&mut app, audio);
+        assert!(shows(&mut app, "Master"));
+        assert!(heard_on_window(&app).is_empty(), "a click on a button");
+        // A drag begun on the screen's background, and a wheel turn over it.
+        move_to(&mut app, vec2(10.0, 10.0));
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        move_to(&mut app, vec2(40.0, 10.0));
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        assert!(heard_on_window(&app).is_empty(), "a drag on the screen");
+        scroll(&mut app, 1.0);
+        assert!(
+            heard_on_window(&app).is_empty(),
+            "a wheel turn over the screen"
+        );
     }
 
     #[test]

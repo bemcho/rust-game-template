@@ -279,10 +279,15 @@ The doc comments there are the reference; this is the map.
   despawned entity) is taken back.
 - A layer of yours over the screen takes the keys by taking `InputFocus`; the
   screen ignores them until the focus is given back or that entity is gone.
+  Whatever takes the focus while the screen is open owns the keys, a node under
+  the screen's root as much as a layer over it.
 - Keys stop at the screen: `FocusedInput<KeyboardInput>` observers on the window
   (Bevy's Tab navigation among them) hear none while it is open. An observer
   added to the whole app (`add_observer`) still hears them: have it check
   `SettingsOpen`.
+- Pointer presses, releases, clicks, drags and wheel turns stop at the root as
+  they bubble up, so a game watching the window for them never acts on one made
+  inside the screen.
 - **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
   `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
   by writing `BaseVolume`, not the sink.
