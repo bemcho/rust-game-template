@@ -146,7 +146,7 @@ pub(super) fn warn_stretched_minimaps(
     for (minimap, node) in &minimaps {
         let size = node.size();
         // Physical pixels: rounding may leave a square node one apart.
-        if size != Vec2::ZERO && (size.x - size.y).abs() > 1.0 && warned.insert(minimap) {
+        if size.min_element() > 0.0 && (size.x - size.y).abs() > 1.0 && warned.insert(minimap) {
             warn!(
                 "Map: the Minimap node is {} x {}, not square: the map is stretched",
                 size.x, size.y
