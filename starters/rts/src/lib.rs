@@ -5,6 +5,8 @@ mod buildings;
 mod land;
 mod motion;
 mod nav;
+mod play;
+mod script;
 pub mod sites;
 mod spawn;
 mod units;
@@ -36,6 +38,7 @@ use gt_terrain::{
 
 use crate::buildings::add_buildings;
 use crate::nav::{GridReady, add_nav};
+use crate::play::add_play;
 use crate::units::add_units;
 
 /// Names the data folder: `<data>/<GAME_ID>/`, with `settings.txt`.
@@ -111,6 +114,9 @@ impl RtsPlugin {
 impl Plugin for RtsPlugin {
     fn build(&self, app: &mut App) {
         let args = &self.args;
+        // First, so that a mistake in a walk's script shows at once.
+        let events =
+            script::from_args(args).unwrap_or_else(|error| panic!("bad --script: {error}"));
         let playing = AppState::Playing;
         // The terrain's map, which the walk grid covers.
         let map = Layout::default();
@@ -148,6 +154,7 @@ impl Plugin for RtsPlugin {
         add_buildings(app);
         add_nav(app);
         add_units(app);
+        add_play(app, events);
         // The settings screen takes the mouse and keys, so the camera takes none.
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
     }

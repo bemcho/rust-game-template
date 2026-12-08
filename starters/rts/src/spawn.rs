@@ -47,7 +47,6 @@ impl Lcg {
 
 /// Where `groups` of wandering units go: a point for each in the area between
 /// `low` and `high`, the same for the same `seed`.
-#[cfg_attr(not(test), expect(dead_code, reason = "the script will use it"))]
 pub fn wander_targets(groups: usize, seed: u32, low: [f32; 2], high: [f32; 2]) -> Vec<[f32; 2]> {
     let mut random = Lcg::new(seed);
     (0..groups)

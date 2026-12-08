@@ -67,7 +67,6 @@ pub(crate) fn spawn_building(
 }
 
 /// The building whose footprint holds `point`, on (x, z).
-#[cfg_attr(not(test), expect(dead_code, reason = "razing will use it"))]
 pub(crate) fn building_at(
     point: Vec2,
     solids: &SolidIndex,

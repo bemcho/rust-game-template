@@ -96,7 +96,6 @@ pub(crate) fn unit_bundle(kind: UnitKind, at: Vec3) -> impl Bundle {
 /// Puts up to `count` units on the ground around `centre`, every `every`th of
 /// them large, and returns how many found room. They stand on a lattice of
 /// spots where their kind fits, or, when `stacked`, all on `centre`.
-#[cfg_attr(not(test), expect(dead_code, reason = "the script will use it"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "what to place, where and on what"
