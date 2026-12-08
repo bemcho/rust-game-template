@@ -5,8 +5,11 @@
 //! - Keys: a layer that covers the window holds them, by taking `InputFocus`.
 //!
 //! The stack itself is Bevy's: UI picking and input focus.
+//!
+//! Also [`Notice`], a line of text that shows when written and fades away.
 
+mod notice;
 mod plugin;
 mod stack;
 
-pub use plugin::{HudPlugin, HudSystems, WorldInput, keys_on_world, pointer_on_world};
+pub use plugin::{HudPlugin, HudSystems, Notice, WorldInput, keys_on_world, pointer_on_world};

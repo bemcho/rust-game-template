@@ -1,4 +1,7 @@
-//! The Bevy side: `WorldInput`, filled in `PreUpdate` from picking and input focus.
+//! The Bevy side: `WorldInput`, filled in `PreUpdate` from picking and input
+//! focus, and the notices.
+
+mod notice;
 
 use bevy::ecs::entity::Entities;
 use bevy::input::InputSystems;
@@ -12,26 +15,30 @@ use bevy::window::PrimaryWindow;
 
 use crate::stack::pointer_is_worlds;
 
-/// Keeps [`WorldInput`] up to date. It needs Bevy's picking, with window
-/// picking, for the pointer and input focus for the keys; without them the world
-/// has both. With picking's hover switched off at runtime (`PickingSettings`)
-/// the pointer answer freezes.
+pub use notice::Notice;
+
+/// Keeps [`WorldInput`] up to date and times the [`Notice`]s. It needs Bevy's
+/// picking, with window picking, for the pointer and input focus for the keys;
+/// without them the world has both. With picking's hover switched off at runtime
+/// (`PickingSettings`) the pointer answer freezes.
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WorldInput>().add_systems(
-            PreUpdate,
-            (
-                read_pointer.after(PickingSystems::Hover),
-                // Before dispatch, so a layer that closes on this frame's key
-                // does not hand the same key to the world.
-                read_keys
-                    .after(InputSystems)
-                    .before(InputFocusSystems::Dispatch),
-            )
-                .in_set(HudSystems::Input),
-        );
+        app.init_resource::<WorldInput>()
+            .add_plugins(notice::plugin)
+            .add_systems(
+                PreUpdate,
+                (
+                    read_pointer.after(PickingSystems::Hover),
+                    // Before dispatch, so a layer that closes on this frame's key
+                    // does not hand the same key to the world.
+                    read_keys
+                        .after(InputSystems)
+                        .before(InputFocusSystems::Dispatch),
+                )
+                    .in_set(HudSystems::Input),
+            );
     }
 }
 
@@ -70,7 +77,8 @@ pub fn keys_on_world() -> impl SystemCondition<()> {
 pub enum HudSystems {
     /// Fills [`WorldInput`], in `PreUpdate`.
     Input,
-    /// Times the notices.
+    /// Times the notices, in `PostUpdate`: a [`Notice`]'s text written before it
+    /// shows the same frame.
     Notices,
 }
 
