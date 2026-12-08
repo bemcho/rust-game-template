@@ -116,7 +116,7 @@ The doc comments there are the reference; this is the map.
 |---|---|
 | Plugin | `OrbitCameraPlugin { turn_keys }` |
 | Component | `OrbitCamera(Orbit)`, on a camera the game spawns; `OrbitControls` on the same entity (added by default) |
-| Hooks | `Orbit`'s focus, angles, distance and their limits; `OrbitControls`; the `OrbitCameraSystems` and `OrbitCameraAdjust` sets |
+| Hooks | `Orbit`'s focus, angles, distance and their limits; `OrbitControls`; the `OrbitCameraSystems`, `OrbitCameraMouse` and `OrbitCameraAdjust` sets |
 | Flags | none |
 
 - By default left-drag rotates, middle or Shift+left drag pans, the wheel
@@ -139,7 +139,8 @@ The doc comments there are the reference; this is the map.
   wants the input:
   `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`. A held rig
   neither drags, zooms, nor pans with keys or the edge, and leaves the camera
-  transform alone.
+  transform alone. Hold just `OrbitCameraMouse` (inside the rig set) to
+  stop drag and wheel without stopping key/edge pan or placement.
 - Put game-specific orbit constraints in `OrbitCameraAdjust` in `PostUpdate`:
   it runs after all camera input and before camera placement, inside the same
   held-rig condition. Systems that read the placed camera's local transform
@@ -369,9 +370,10 @@ The doc comments there are the reference; this is the map.
   game's, while loading: walk the map in tiles, one `in_rect` list per tile.
   Ask for the tile grown by a cell, as a solid just outside it can still block
   an edge cell.
-- **Keeps the grid current.** On `SolidsChanged`, merge the frame's rectangles,
-  grow each by one grid cell and re-fill there. Read the message in every frame
-  the set runs: Bevy drops it after two.
+- **Keeps the grid current.** On `SolidsChanged`, grow each rectangle by one
+  grid cell first, then merge the ones that meet, never one box over far-apart
+  ones, and re-fill there. Read the message in every frame the set runs: Bevy
+  drops it after two.
 
 **Behaviour**
 
@@ -391,11 +393,11 @@ The doc comments there are the reference; this is the map.
 
 | | |
 |---|---|
-| Plugin | `PathPlugin::new(low, size)`: grid origin (x, z) and side in metres; fields `cell` (1 m), `max_radius` (3 m), `max_tasks` (automatic), `limits` (`Limits`: `snap_radius` 64 m, `max_expansions` 2,000,000, `heuristic_weight` 1.5, `gap` 0.2 m) |
+| Plugin | `PathPlugin::new(low, size)`: grid origin (x, z) and side in metres; fields `cell` (1 m), `max_radius` (3 m), `max_tasks` (automatic), `limits` (`Limits`: `snap_radius` 64 m, `max_expansions` 2,000,000, `heuristic_weight` 1.5, `gap` 0.2 m), `held_back_s` (10 s; `f32::INFINITY` is off) |
 | Resources | `NavGrid` (derefs to `Grid`, initially `OPEN`); `NavStats` (`queued`, `running`, `planned`, `fields`, `field_bytes`, `last_plan_ms`, `steer_ms`) |
-| Components | Game adds `NavAgent { radius }` and a transform (position read from `GlobalTransform`); plugin owns `NavOrder` (`target()`, `goal()`, `slot()`, `path()`; remove it to stop the unit) and `NavDirection` |
+| Components | Game adds `NavAgent { radius }` and a transform (position read from `GlobalTransform`); plugin owns `NavOrder` (`target()`, `goal()`, `slot()`, `path()`, `field()`; remove it to stop the unit) and `NavDirection` |
 | Send | `MoveOrder { units: Vec<Entity>, to: Vec2 }` |
-| Receive | `Arrived { unit }`, `PathFailed { unit }` |
+| Receive | `Arrived { unit, held_back }`, `PathFailed { unit }` |
 | Set | `PathSystems` in `Update` |
 | Flags | none |
 
@@ -423,6 +425,12 @@ The doc comments there are the reference; this is the map.
   by default; use 1.0 for the cheapest path) defines the corridor for a
   shared flow field. Straight-line steering shortcuts can cross slow cells
   even when the field prefers a cheaper detour.
+- **Steering** heads straight for the slot once the unit sees it from within
+  the spread (and a cell). Slots are spread in sight of the goal's centre, so
+  such a unit that sees the centre but not its slot heads for the
+  farthest point it sees on the line from the centre to the slot, not for the
+  centre, where a crowd would keep it. `Field::target` gives the point a unit
+  heads for, for a diagnosis.
 - **Changed ground** refreshes live orders whose fields touch the changed
   rectangles, including when a building is removed or covers a slot.
   Units keep their old fields and slots until a replacement lands. A plan
@@ -441,11 +449,22 @@ The doc comments there are the reference; this is the map.
 - **Goals** inside a solid snap to the nearest passable cell within
   `snap_radius`; if none exists, affected units report `PathFailed`.
   An unreachable goal (or a search that hits its expansion cap) sends units
-  as close as the search got, spreading slots there. Units arrive within
-  half their radius of the slot, or within four radii after one second
-  without getting closer, only if the slot still fits the unit on the current
-  grid. A refresh of the same slot preserves settling progress. On arrival
-  the plugin removes the order and zeros direction.
+  as close as the search got, spreading slots there.
+- **Arrival:** units arrive within half their radius of the slot, or within
+  four radii after one second without getting a tenth of their radius
+  closer. One that does neither but stays within its radius of one place
+  for `held_back_s` gives up there,
+  and its `Arrived` has `held_back` set: **check it before acting as if the
+  unit were at its destination**. That covers a crowd, a lost unit walled in,
+  a unit slower than its radius in `held_back_s`, and a motor the game stops
+  while `PathSystems` keeps running and time passes (gate it with the motor, or
+  pause `Time<Virtual>`). All three rules wait while the slot does not fit the unit
+  on the current grid. A refresh of the same slot keeps their progress. On
+  arrival the plugin removes the order and zeros direction.
+- **An order does not always end:** not while its unit keeps moving farther
+  than its radius within every `held_back_s` without getting there (drifting,
+  circling, shoved to and fro), nor, with the rule off, while its unit cannot
+  get near its slot.
 - **Where C can fail:** see the section of that name in the
   `2026-12-07-gt-path-design.md` spec for the measured triggers for HPA*,
   component labels, and other extensions. The corridor approach trades
@@ -568,7 +587,8 @@ The doc comments there are the reference; this is the map.
   only if it still has focus (including its descendants). The caller must not
   open a lower layer while a higher layer has focus. All focused keyboard events
   stop at the map; only Escape closes it. `ButtonInput<KeyCode>` still reports
-  raw keys, so an Escape action of your own needs `map_closed()`.
+  raw keys, so an Escape action of your own needs `map_closed()` and must
+  not run on the same press that closed the map.
 - **Painting.** Dots repaint every 100 ms (`repaint_every`), the camera's
   outline when it moves; `MapStats` is for your trace. The background arrives
   by message, as an image or as a colour function painted off-thread.
@@ -651,6 +671,108 @@ The doc comments there are the reference; this is the map.
 
   app.add_systems(PostUpdate, see_through_the_overlay.after(CutsceneSystems::Roll));
   ```
+
+## `starters/rts`: the starter game
+
+Selection, orders, buildings and the load test, built on `gt_terrain`,
+`gt_collision`, `gt_path`, `gt_camera` and `gt_map`. The map is a 4 km square of rolling
+hills, a mesa with a 60 m cliff, a 230 m ridge with a walkable pass through it at
+z = -400 (so the land west of the ridge can be crossed to), and a level pad at
+the origin for the load test and `--units`. The start view is the mesa's rim,
+with the default units beside it and the town to the side.
+
+**How it wires the crates**
+
+- **One fill closure everywhere** ([walk.rs](starters/rts/src/walk.rs)): the
+  slope from `gt_terrain` and the footprints `gt_collision` reports in a
+  rectangle. `BLOCKED` when a footprint's `distance(cell centre)` is under
+  `cell * SQRT_2 / 2`, or the slope is 0.7 rad or steeper; cost 3 from 0.45 rad;
+  else `OPEN`.
+- **The first fill** ([nav.rs](starters/rts/src/nav.rs)) starts once the demo
+  sites are in the solid index: the map in 128 m tiles, 10 ms a frame, each tile
+  asked for grown by one cell. It logs `Walk grid: N tiles filled in M ms` and
+  inserts `GridReady`, which ends `Loading`.
+- **Later fills** read `SolidsChanged`, grow each rectangle by one cell and
+  merge only the rectangles that meet, so a raze and a build far apart fill two
+  small rectangles rather than one box over the gap between them.
+- **Movement** ([units.rs](starters/rts/src/units.rs),
+  [motion.rs](starters/rts/src/motion.rs)): after `PathSystems`,
+  `direction * speed * dt + separation`, the direction never normalised (a
+  shorter one is how a unit brakes), cut into pieces of at most `radius / 2`. A
+  piece that would enter a `BLOCKED` cell from a passable one slides along the
+  one axis that stays out, or is not taken, and every piece is then pushed out
+  of the solids. A unit that is in blocked ground anyway, as under a new
+  building, ignores its order and walks to the nearest open cell within 16
+  cells. At the end it is clamped to the map and set on the terrain's height.
+- **One radius per kind** feeds both `Unit::new(radius)` and
+  `NavAgent { radius }`: 0.5 m and 6 m/s for a small unit, 2 m and 8 m/s for a
+  large one, every fifth of a spawn or a `--units` group.
+
+**Flags**
+
+- `--units N`: N units at the level pad, every fifth of them large; 0 for none.
+  Without the flag, 200 stand by the start view.
+- `--script <EVENTS>`: what to do and when, so a walk or a load test repeats
+  exactly. Events are separated by `;`, each `<seconds> <verb> <arguments>`, in
+  seconds of real time since the game began to play. Eight verbs:
+  `spawn N X Z [EVERY=5]` (a lattice of 5 m spots), `stack N X Z [EVERY=5]` (all
+  on one point), `order X Z [all|small|large]`, `wander` (all units, in groups
+  of 100, to seeded points of the area around the pad), `build X Z W D [YAW]`,
+  `raze X Z`, `look X Z DIST` (the camera's focus and distance), and
+  `map open|close` (the full map).
+- `--show-paths`: draws each order's plan on the ground as a line 0.6 m above it,
+  once per shared field. In `Update`, after the path span's end stamp, so the
+  drawing is not charged to `path_ms`.
+- `--show-collision`: `gt_collision`'s overlay of solids and unit discs.
+- `--no-map`: omits the map plugin, panels and marker tagging for comparison.
+
+**Keys.** W, A, S, D or the window's edge pan, the middle button turns, the
+wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames
+the whole map centred and nearly top-down and again restores the view before it
+(only a left click or drag on a map made in the overview keeps its new focus), M
+toggles the full map, and Esc closes the full map first or opens settings.
+Left-click picks a unit, left-drag boxes any on screen, Shift adds to the
+selection, right-click orders the selected units to the ground under the pointer,
+B places a 20 m x 12 m building at it and X removes the building under it. A
+building is never moved: it is razed and built, or the solid index would report
+the move as one rectangle over both places.
+
+**Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
+12 px from the bottom-right edges, coloured from the ground height and slope,
+with blue small units, orange large units, grey buildings and the camera
+outline at the orbit focus height. The minimap jumps on left press or drag;
+the full map jumps and closes on left click, pans on drag and zooms on wheel.
+Right click on either orders the selection. Map pointer ownership holds world
+selection, orders, building and camera mouse input. The full map and settings
+hold the entire orbit rig; settings also hold map input.
+
+**The `--trace-frames` columns** ([show.rs](starters/rts/src/show.rs), in this
+order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
+`pair_tests`, `max_overlap`, `plans_queued`, `plan_ms`, `field_mb`, `steer_ms`,
+`main_ms`, `sim_ms`, `collision_ms`, `path_ms`, `move_ms`, `refill_ms`, `moving`,
+`in_blocked`, `stuck`, `map_ms`, `map_dots`.
+
+- `main_ms` is the whole main-world update, `First` to `Last`, wall time: the
+  render world and its wait for presentation are **not** in it, while any wait
+  between its own systems is, so it is not a sum of CPU use.
+- `sim_ms` runs from the start of `CollisionSystems` to the end of `move_units`,
+  so it nests inside `main_ms` and holds the units' systems: separation, planning
+  and steering, and the movement itself. The walk grid's refill of a changed
+  solid runs in that window too (it must happen before planning), so on a frame
+  that refills, `sim_ms` is not the units alone.
+- `path_ms` runs from the end of the starter's own pre-path work (the grid
+  refill, the script and the input, one system set) to the end of `PathSystems`.
+  Whatever else the executor schedules in between is charged to it as well, so
+  it is an elapsed scheduling interval, not the isolated CPU time of planning:
+  read a change in it, not an absolute share of a core.
+- `plan_ms` appears only on a frame with a new plan (the same measurement is not
+  repeated), `field_mb` is the planning fields' memory, and `in_blocked` and
+  `stuck` are units that found themselves in blocked ground and those that found
+  no way out of it.
+- `map_ms` is the frame's map painting time; `map_dots` is the last minimap
+  repaint's dot count. Both are zero with `--no-map`. Compare p99 `main_ms`
+  at 5,000 units against that baseline: at most 1 ms for minimap, 2 ms with
+  full map open; report mean and max `map_ms` too.
 
 ## The shape of a game
 
@@ -744,11 +866,11 @@ other:
 
 | Layer | Pointer | Keys | Today |
 |---|---|---|---|
-| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | Not wired: no starter uses `gt_hud`; they hold their input with `settings_closed()` |
+| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | RTS holds world input with map and settings conditions; neither starter uses `gt_hud` |
 | Game HUD | Its nodes block; buttons are `bevy_ui_widgets` | Pass down | No starter has one |
-| `gt_map` minimap | Its panel blocks | Pass down | Not in the workspace |
-| `gt_map` full map | Covers the window | Takes focus, Escape closes | Not in the workspace |
-| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Blocks the pointer, but takes no focus: `keys_on_world()` stays true under it, so keep `settings_closed()` on world input |
+| `gt_map` minimap | Its panel blocks | Pass down | Wired in RTS |
+| `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
+| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS keeps `settings_closed()` on world and map input |
 
 ## How to add a stock crate
 

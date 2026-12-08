@@ -19,7 +19,7 @@ no `gt_*` crate depends on another.
 | [`gt_map`](crates/gt_map) | A minimap and a full map: background, unit dots, the camera's view, clicks as world positions |
 | [`gt_cutscene`](crates/gt_cutscene) | Cut scenes: eased camera shots that can follow actors, a letterbox with captions and a card, skip, and one end message |
 | [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using five of them; copy it to start a game |
-| [`starters/rts`](starters/rts) | A 4 km map of hills, a mesa and a ridge under a top-down camera; copy it to start a strategy game |
+| [`starters/rts`](starters/rts) | A 4 km map of hills, a mesa and a ridge with a walkable pass, under a top-down camera: units of two sizes, box selection and group orders, buildings placed and removed, and a load test for thousands of units; copy it to start a strategy game |
 
 ## Quick start
 
@@ -40,8 +40,12 @@ autosaves every minute and on quitting; `--continue` starts from the newest
 save.
 
 In the map viewer (`rts`): W, A, S, D or the screen's edge pan, the middle button
-turns, the wheel zooms, J jumps 1.5 km, M toggles the whole map and Esc opens the
-settings.
+turns, the wheel zooms, J jumps 1.5 km, Home toggles the whole map and M the full
+map, and Esc closes the full map, else opens the settings. Left-click or left-drag
+selects units (Shift adds), right-click orders them, B places a building and X
+removes one. Clicking or dragging on the minimap jumps the view there. On the full
+map a left click jumps and closes it, a left drag pans and the wheel zooms.
+Right-clicking either map orders the selected units.
 
 ## Read next
 

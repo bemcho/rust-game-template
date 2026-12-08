@@ -2,7 +2,7 @@
   "phases": {
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --no-run"]},
     "test": {"run": ["cargo test --workspace \"$@\""]},
-    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]},
+    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "cargo clippy -p gt_collision --all-targets -- -D warnings", "cargo test -p gt_collision"]},
     "build": {"run": ["cargo build --profile playtest -p dataviz", "cargo build --profile playtest -p rts"]},
     "verify": {
       "needs": "build",
@@ -13,8 +13,31 @@
         "grep -qx 'keys.save = F6' \"$PWQ_TREE/target/playtest/walk-dataviz/data/rust-game-template-dataviz/settings.txt\"",
         "test \"$(grep -c 'Saved the view to Player(1)' \"$PWQ_TREE/target/playtest/walk-dataviz/game.log\")\" = 1",
         "rm -f \"$PWQ_TREE/target/playtest/walk-rts/data/rust-game-template-rts/settings.txt\"",
-        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:2 shot:start key:J:0.1 sleep:0.5 shot:jumped key:M:0.1 sleep:2 shot:whole key:M:0.1 sleep:2 shot:restored' \"$@\"",
-        "grep -q 'Terrain: .* samples built in' \"$PWQ_TREE/target/playtest/walk-rts/game.log\""
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:2 shot:start key:J:0.1 sleep:0.5 shot:jumped key:Home:0.1 sleep:2 shot:whole key:Home:0.1 sleep:2 shot:restored sleep:12 shot:ridge shot:minimap at:1138:580 click:1 sleep:2 shot:minimap_jump scroll:3 sleep:1 shot:minimap_wheel key:M:0.1 sleep:1 shot:fullmap at:640:360 scroll:3 sleep:1 shot:fullmap_zoomed at:640:360 drag:1:80:50:0.4 sleep:1 shot:fullmap_panned at:640:360 click:1 sleep:1 shot:fullmap_closed' \"$@\" -- --script '16 look -960 0 160'",
+        "grep -q 'Terrain: .* samples built in' \"$PWQ_TREE/target/playtest/walk-rts/game.log\"",
+        "grep -q 'Walk grid: 1024 tiles filled in' \"$PWQ_TREE/target/playtest/walk-rts/game.log\"",
+        "grep -q 'Minimap wheel: camera distance unchanged' \"$PWQ_TREE/target/playtest/walk-rts/game.log\"",
+        "grep -Eq 'Map click at -?[0-9]+, -?[0-9]+ [(]Full[)]' \"$PWQ_TREE/target/playtest/walk-rts/game.log\"",
+        "! grep -q 'Loading waits' \"$PWQ_TREE/target/playtest/walk-rts/game.log\"",
+        "rm -f \"$PWQ_TREE/target/playtest/walk-rts-orders/data/rust-game-template-rts/settings.txt\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-orders -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:2 at:500:260 drag:1:280:200:0.4 sleep:0.5 shot:selected at:1050:180 click:3 sleep:1.5 shot:ordered at:880:250 key:b:0.1 sleep:4 shot:building sleep:8 shot:around at:880:250 key:x:0.1 sleep:2 shot:removed sleep:40 shot:arrived' \"$@\" -- --show-paths --show-collision",
+        "grep -Eq 'Selected ([2-9][0-9]|[0-9]{3,}) units' \"$PWQ_TREE/target/playtest/walk-rts-orders/game.log\"",
+        "grep -q 'Placed a building at' \"$PWQ_TREE/target/playtest/walk-rts-orders/game.log\"",
+        "grep -q 'Removed a building at' \"$PWQ_TREE/target/playtest/walk-rts-orders/game.log\"",
+        "grep -Eq 'Every unit has arrived: [1-9][0-9]* arrived, 0 held back, 0 failed' \"$PWQ_TREE/target/playtest/walk-rts-orders/game.log\"",
+        "rm -f \"$PWQ_TREE/target/playtest/walk-rts-route/data/rust-game-template-rts/settings.txt\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-route -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:4 shot:ordered sleep:4 shot:building sleep:10 shot:around sleep:6 shot:removed key:Home:0.1 sleep:2 shot:across' \"$@\" -- --units 200 --show-paths --show-collision --script '0 look 40 40 220; 2 order 1600 1600; 5 build 70 70 40 12 45; 22 raze 70 70'",
+        "grep -q 'Placed a building at (70, 70)' \"$PWQ_TREE/target/playtest/walk-rts-route/game.log\"",
+        "grep -q 'Removed a building at (70, 70)' \"$PWQ_TREE/target/playtest/walk-rts-route/game.log\"",
+        "rm -f \"$PWQ_TREE/target/playtest/walk-rts-town/data/rust-game-template-rts/settings.txt\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-town -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:6 shot:ordered sleep:84 shot:arrived' \"$@\" -- --units 0 --show-paths --show-collision --script '0 spawn 60 330 -200 1; 0 look 290 -240 160; 2 order 270 -257'",
+        "grep -q 'Every unit has arrived: 60 arrived, 0 held back, 0 failed' \"$PWQ_TREE/target/playtest/walk-rts-town/game.log\"",
+        "rm -f \"$PWQ_TREE/target/playtest/walk-rts-compound/data/rust-game-template-rts/settings.txt\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-compound -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -i 'sleep:6 shot:ordered sleep:54 shot:at_wall' \"$@\" -- --units 0 --show-paths --show-collision --script '0 spawn 100 -300 -480; 0 look -300 -540 200; 2 order -300 -600'",
+        "grep -q 'Every unit has arrived: 100 arrived, 0 held back, 0 failed' \"$PWQ_TREE/target/playtest/walk-rts-compound/game.log\"",
+        "rm -f \"$PWQ_TREE/target/playtest/walk-rts-stack/data/rust-game-template-rts/settings.txt\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-stack -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -f -i 'sleep:19 shot:opened sleep:6 shot:cleared' \"$@\" -- --units 0 --show-collision --script '0 stack 200 -260 0; 0 look -260 0 70; 20 build -260 0 12 12 0'",
+        "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} NR==2{t0=$c[\"elapsed_s\"]} $c[\"elapsed_s\"]-t0<19.5{o=$c[\"max_overlap\"]} {b=$c[\"in_blocked\"];s=$c[\"stuck\"]} END{exit !(o!=\"\" && o<0.05 && b==0 && s==0)}' \"$PWQ_TREE/target/playtest/walk-rts-stack/frames.csv\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     }

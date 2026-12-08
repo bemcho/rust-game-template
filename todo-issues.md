@@ -1,0 +1,57 @@
+# Open defects
+
+Known limits and bugs in this repository. Delete an entry in the commit that fixes it.
+
+## starters/rts: the motor lets a unit into a cell closed to its size class
+
+- **What:** the motor refuses a step only into a `BLOCKED` cell (`cost_at`), as the movement rule says. A large unit
+  pushed by the crowd can enter a cell that is open but closed to its class (a lane mouth, the ring round a house).
+  There the field has no distance for its class, and the unit rejoins it from up to 2 cells away, or is lost and asks
+  for a replan. Beside a snapped goal (a click inside a solid), the rejoin from such a closed cell picks the cell of
+  the least field distance within 2 cells, the goal's own: the unit brakes into the goal's centre, where a crowd
+  keeps it, and the 2026-12-08 steering fix does not reach it.
+- **Shows:** `cargo test -p rts town_diagnostic -- --ignored --nocapture` before the 2026-12-08 steering fix: 1 of the
+  3 stranded radius-2 units (54v0, at (268.3, -267.0)) stood in such a cell. In the rule-on town test before that
+  fix, 6 of the 12 held-back units stood in the closed rows beside the snapped goal.
+- **Where:** `starters/rts/src/units.rs` (the motor), `crates/gt_path/src/field.rs` (`rejoin`); the rule is in
+  `.superpowers/sdd/2026-12-08-rts-starter/global-constraints.md` ("Movement rule").
+- **Found:** 2026-12-08, the town diagnostic of the RTS starter's integration fixes.
+- **Suggested fix:** refuse a step that enters a cell closed to the unit's class (`NavGrid::passable(at, radius)`)
+  from one open to it, as a `BLOCKED` cell is refused now, and slide along the axis that stays open. That changes
+  the movement rule, so it needs the controller's ruling first. Or, in gt_path, have `rejoin` from a closed cell
+  take the nearest reached cell instead of the one of least distance; that changes the spec's rejoin rule.
+
+## gt_path: nothing gives way between units
+
+- **What:** units do not avoid each other; only the game's separation push keeps them apart. Units whose ways cross
+  head-on in a passage push against each other until one is shoved aside, or until `held_back_s` ends their orders
+  with `Arrived { held_back: true }` (the backstop). The spec keeps avoidance out of scope.
+- **Shows:** no lasting jam seen since the 2026-12-08 steering fix: after it, all 60 town units arrived with the
+  rule off (in 43 s). With the rule on at 3 s, 6 of them gave up in a queue that would have cleared, so the default is
+  now 10 s. Before the fix, the town's 3 stranded units were not a head-on jam but a steering gap (they all waited at
+  the goal's centre for a sight of their slots; fixed).
+- **Where:** `crates/gt_path/src/plugin.rs` (`steer`).
+- **Found:** 2026-12-08, first playtest walks of the RTS starter.
+- **Suggested fix:** only once a jam is shown: give way by priority, or sidestep when pushed against the steering
+  direction.
+
+## gt_path: progress is measured by displacement, so a swirling unit never ends its order
+
+- **What:** the held-back rule ends an order only when its unit stays within its radius of one place for
+  `held_back_s`. A unit that keeps moving more than that (circling, shoved to and fro) without getting nearer its slot
+  keeps its order for good, as arch-readme's "An order does not always end" says.
+- **Shows:** no case seen yet; it follows from the rule.
+- **Where:** `crates/gt_path/src/plugin.rs` (`steer`, `since_moved`).
+- **Found:** 2026-12-08, the fix 3 review (item 3).
+- **Suggested fix:** measure progress by the field's distance of the unit's cell to the goal (or the distance to the
+  slot once it is in sight) instead of displacement.
+
+## starters/rts: the arrival line's counts run from the start of the game
+
+- **What:** `Arrivals` is never reset, so the line counts every order that ever ended, not the units of the order that
+  just finished. A unit ordered twice is counted twice.
+- **Shows:** the 1,000-unit load test logs "Every unit has arrived: 1760 arrived, 0 held back, 0 failed".
+- **Where:** `starters/rts/src/units.rs` (`note_arrivals`, `Arrivals`).
+- **Found:** 2026-12-08, the RTS starter's frame-trace runs.
+- **Suggested fix:** zero the three counts when the first order of a new batch starts (`under_way` going from false
+  to true), keeping `announced`.

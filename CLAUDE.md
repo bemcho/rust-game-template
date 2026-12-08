@@ -61,6 +61,10 @@ cargo run -p dataviz --release            # shipping: thin LTO, 1 codegen unit
 
 # The gate, which every change passes before it is merged
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+# ... and gt_collision on its own, without its `gizmos` feature: the workspace
+# build turns that feature on (the rts starter shows the overlay), so the lines
+# above no longer check the crate as a game that wants no overlay gets it.
+cargo clippy -p gt_collision --all-targets -- -D warnings && cargo test -p gt_collision
 ```
 
 Never use the `dev` feature in release, playtest or wasm32 builds: the walker
@@ -76,9 +80,9 @@ From a clean, committed worktree, with
 |---|---|
 | `check` | fmt, clippy `-D warnings`, test targets built but not run |
 | `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
-| `gate` | fmt, clippy, all tests |
+| `gate` | fmt, clippy, all tests, then the two `gt_collision` lines above |
 | `build` | `cargo build --profile playtest -p dataviz`, then `-p rts` |
-| `verify` | `build`, then a scripted walk of dataviz with the shots `start`, `turned`, `settings`, `rebound`, `audio_tab`; checks the stored rebind and one save from the new key; then a scripted walk of rts with the shots `start`, `jumped`, `whole`, `restored`, and the log line `Terrain: N samples built in M ms` (needs 12 GiB free RAM) |
+| `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `ordered`, `building`, `around`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`) and rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`). The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`; rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; and the stack's `frames.csv` columns. The phase needs 12 GiB free RAM |
 
 ## Agent playtest contract
 
@@ -124,23 +128,58 @@ Master and Effects rows. Add `-f` before `--` for `frames.csv`
 (through the queue: `pwq verify -- -f`). Walker changes go into dark-factory,
 never into a copy here.
 
-The rts walk, the same way (it needs no stored settings, so only the shots matter):
+The rts walk, the same way (clear the stored settings so the default keys and size apply):
 
 ```bash
 cargo build --profile playtest -p rts
 rm -f target/playtest/walk-rts/data/rust-game-template-rts/settings.txt
 ~/Projects/agentic/XPerimental/dark-factory/integrations/roadside/walk/walk.sh \
   -t rts -c "$PWD" -b target/playtest/rts -r 'Game ready' \
-  -i 'sleep:2 shot:start key:J:0.1 sleep:0.5 shot:jumped key:M:0.1 sleep:2 shot:whole key:M:0.1 sleep:2 shot:restored'
+  -i 'sleep:2 shot:start key:J:0.1 sleep:0.5 shot:jumped key:Home:0.1 sleep:2 shot:whole key:Home:0.1 sleep:2 shot:restored sleep:12 shot:ridge shot:minimap at:1138:580 click:1 sleep:2 shot:minimap_jump scroll:3 sleep:1 shot:minimap_wheel key:M:0.1 sleep:1 shot:fullmap at:640:360 scroll:3 sleep:1 shot:fullmap_zoomed at:640:360 drag:1:80:50:0.4 sleep:1 shot:fullmap_panned at:640:360 click:1 sleep:1 shot:fullmap_closed' \
+  -- --script '16 look -960 0 160'
 grep -q 'Terrain: .* samples built in' target/playtest/walk-rts/game.log
+grep -q 'Walk grid: 1024 tiles filled in' target/playtest/walk-rts/game.log
+grep -q 'Minimap wheel: camera distance unchanged' target/playtest/walk-rts/game.log
+grep -Eq 'Map click at -?[0-9]+, -?[0-9]+ [(]Full[)]' target/playtest/walk-rts/game.log
 ```
 
-`start` is the view over the level pad with fine tiles near the focus and the
-ring on the ground, `jumped` the view 1.5 km along x, and `whole` the whole map:
-centred, nearly top-down, fitting all four edges in the viewport, with coarse
-tiles, nothing past the edge and no cracks. `restored` returns to the jumped
-view with fine tiles streaming back in. Add `-f` for `frames.csv`
-(its `fine_tiles` and `fine_pending` columns say how the streaming kept up).
+`start` is the view at the mesa's rim: its cliff in the steep colour, fine tiles,
+the town and the default units, small and large. `jumped` is the view 1.5 km along
+x, and `whole` the whole map: centred, nearly top-down, fitting all four edges in
+the viewport, with coarse tiles, nothing past the edge and no cracks. `restored`
+returns to the jumped view with fine tiles streaming back in, and `ridge` the
+ridge's flank close up, in the steep colour (the script's `look` puts the camera
+there at 16 s). Add `-f` for `frames.csv` (its `fine_tiles` and `fine_pending`
+columns say how the streaming kept up). The next shots show the minimap, its
+click jumping the view and its wheel leaving the camera distance unchanged; M
+opens the full map, whose wheel zooms and left drag pans. A left click closes
+it and moves the world view. The coordinates assume 1280 x 720.
+
+The other five rts walks drive the game with the mouse and the keys or with the
+script flag, and are in `pwq.json` only: `rts-orders` (box selection, a
+right-click order, B and X), `rts-route` (mixed sizes ordered across the map, a
+building dropped across their route and removed), `rts-town` (60 large units
+ordered into the town's streets), `rts-compound` (an order into the walled
+compound) and `rts-stack` (200 units on one point opening into a disc, then a
+building dropped on them). Their shots and log checks are the `verify` row above.
+
+The load test by hand (the frame-trace job runs the same script through the
+walker, at 1,000 and 5,000 units):
+
+```bash
+cargo build --profile playtest -p rts
+script='0 spawn 5000 0 0; 0 look 0 0 320; 2 wander; 14 wander; 26 wander; 38 order 0 0'
+XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --units 0 --no-map --trace-frames /tmp/rts-no-map.csv --script "$script"
+XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --units 0 --trace-frames /tmp/rts-minimap.csv --script "$script"
+XDG_DATA_HOME=$(mktemp -d) target/playtest/rts --units 0 --trace-frames /tmp/rts-fullmap.csv --script "$script; 2 map open"
+```
+
+5,000 units on the pad wander in groups of 100 and are then ordered onto one
+point. The trace's `main_ms`, `sim_ms`, `path_ms`, `max_overlap` and the rest are
+the verdict. For the map comparison, run each for the same duration and report
+the mean and max of `map_ms` and the difference of each map run's p99
+`main_ms` from the no-map run (budget: at most 1 ms with minimap, 2 ms with
+full map open); a walk's `frame_ms` is capped by its Xvfb display and judges nothing.
 
 A passing test run does not prove rendering, shaders or the feel of a control:
 walk the starter and look at the shots.

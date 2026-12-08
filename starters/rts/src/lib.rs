@@ -1,31 +1,56 @@
 //! The ground of a big map under a top-down camera: the skeleton of the RTS
 //! starter. Make it your own here; `main.rs` only starts the app.
 
+mod buildings;
+mod input;
 mod land;
+mod minimap;
+mod motion;
+mod nav;
+mod play;
+mod script;
+mod select;
+mod show;
+pub mod sites;
+mod spawn;
+mod units;
+mod walk;
 
 pub use land::height;
+pub use minimap::map_colour;
 
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use gt_camera::{
-    Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraPlugin, OrbitCameraSystems, OrbitControls,
-    PanKeys,
+    Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraMouse, OrbitCameraPlugin, OrbitCameraSystems,
+    OrbitControls, PanKeys,
 };
-use gt_gpu::{
-    DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuFrameTime, GpuGovernorPlugin, GpuQuality,
-    QualityCeiling,
-};
-use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin, TraceColumns};
+use gt_collision::CollisionPlugin;
+use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
+use gt_map::{MapCamera, MapStats, map_closed};
+use gt_path::PathPlugin;
+use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
 use gt_settings::{
     Actions, Binding, Defaults, DisplayMode, DisplaySettings, OpenSettings, PixelSize,
     PresetChanged, SettingsPlugin, settings_closed,
 };
-use gt_terrain::{TerrainFocus, TerrainHeights, TerrainPlugin, TerrainStats, TerrainSystems};
+use gt_terrain::{Layout, TerrainFocus, TerrainHeights, TerrainPlugin};
+
+use crate::buildings::add_buildings;
+use crate::input::add_input;
+use crate::minimap::ClickedFocus;
+use crate::nav::{GridReady, add_nav};
+use crate::play::add_play;
+use crate::show::{COLUMNS, add_show};
+use crate::units::add_units;
 
 /// Names the data folder: `<data>/<GAME_ID>/`, with `settings.txt`.
 pub const GAME_ID: &str = "rust-game-template-rts";
 
+/// Turns the start view to the mesa: `atan2(-(m.x - s.x), -(m.z - s.z))` for
+/// the mesa's centre `m` and the start `s`.
+const START_YAW: f32 = -0.933;
 /// A jump moves the view this far along x.
 const JUMP_METRES: f32 = 1500.0;
 /// A little space around the whole map, in fractions of the view.
@@ -42,7 +67,7 @@ const FAR_PLANE: f32 = 20_000.0;
 /// What the app is doing: it loads the land, then plays it.
 #[derive(States, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum AppState {
-    /// The land's heights are still being built; nothing moves yet.
+    /// The land and the walk grid are still being built; nothing moves yet.
     #[default]
     Loading,
     /// The land is ready: the camera flies over it and the keys act.
@@ -56,9 +81,22 @@ pub enum Action {
     Jump,
     /// Toggles between the whole map and the view before.
     WholeMap,
+    /// Opens or closes the full map.
+    Map,
     /// Opens the settings screen over the view.
     Settings,
+    /// Places a building on the ground under the pointer.
+    Build,
+    /// Removes the building under the pointer.
+    Raze,
 }
+
+/// The starter's own work that runs before `gt_path` plans a frame: the walk
+/// grid's refill, the script's events and the player's input. The trace's path
+/// span starts after all of it and ends before anything moves, so `path_ms` is
+/// an elapsed scheduling interval, not planning's isolated CPU time.
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct BeforePathPlanning;
 
 /// Carries the [`TerrainFocus`]: the point on the ground the camera looks at.
 #[derive(Component)]
@@ -93,38 +131,47 @@ impl RtsPlugin {
 impl Plugin for RtsPlugin {
     fn build(&self, app: &mut App) {
         let args = &self.args;
+        // First, so that a mistake in a walk's script shows at once.
+        let events =
+            script::from_args(args).unwrap_or_else(|error| panic!("bad --script: {error}"));
         let playing = AppState::Playing;
+        // The terrain's map, which the walk grid covers.
+        let map = Layout::default();
         app.init_state::<AppState>()
             .insert_resource(CameraControls(controls(args)))
             .add_plugins((
                 AgentPlaytestPlugin::from_args(args.clone(), playing),
-                FrameTracePlugin::from_args(
-                    args.clone(),
-                    playing,
-                    vec![
-                        "frame_ms",
-                        "gpu_ms",
-                        "quality",
-                        "fine_tiles",
-                        "fine_pending",
-                    ],
-                ),
+                FrameTracePlugin::from_args(args.clone(), playing, COLUMNS.to_vec()),
                 GpuCheckPlugin::from_args(args.clone()),
                 GpuGovernorPlugin::from_args(args.clone(), playing),
                 OrbitCameraPlugin::default(),
+                CollisionPlugin::from_args(args),
+                PathPlugin::new(map.min_corner(), map.size),
                 settings_plugin(args.clone()),
                 TerrainPlugin::new(land::height),
             ))
             .add_systems(OnEnter(playing), spawn_scene)
             // In any state: the stored preset is announced once, at startup.
-            .add_systems(Update, apply_preset.before(GovernorSystems))
-            // After the governor has read this frame's GPU time in `Update`,
-            // and after the terrain has counted this frame's tiles.
-            .add_systems(PostUpdate, fill_trace_columns.after(TerrainSystems));
+            .add_systems(Update, apply_preset.before(GovernorSystems));
         add_view_systems(app);
         add_loading(app);
+        add_buildings(app);
+        add_nav(app);
+        add_units(app);
+        add_play(app, events);
+        add_input(app);
+        minimap::add_minimap(app, args);
+        add_show(app, args);
         // The settings screen takes the mouse and keys, so the camera takes none.
-        app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
+        app.configure_sets(
+            PostUpdate,
+            (
+                OrbitCameraSystems
+                    .run_if(settings_closed())
+                    .run_if(map_closed()),
+                OrbitCameraMouse.run_if(minimap::world_pointer()),
+            ),
+        );
     }
 }
 
@@ -134,8 +181,14 @@ impl Plugin for RtsPlugin {
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
     SettingsPlugin::from_args(args, GAME_ID)
         .action("jump", Action::Jump, Binding::Key(KeyCode::KeyJ))
-        .action("whole_map", Action::WholeMap, Binding::Key(KeyCode::KeyM))
+        .action("whole_map", Action::WholeMap, Binding::Key(KeyCode::Home))
+        .action("map", Action::Map, Binding::Key(KeyCode::KeyM))
+        .label("map", "Map")
         .action("settings", Action::Settings, Binding::Key(KeyCode::Escape))
+        .action("build", Action::Build, Binding::Key(KeyCode::KeyB))
+        .action("raze", Action::Raze, Binding::Key(KeyCode::KeyX))
+        .label("build", "Place a building")
+        .label("raze", "Remove a building")
         .label("jump", "Jump 1.5 km")
         .label("whole_map", "Whole map")
         .label("settings", "Settings")
@@ -160,7 +213,7 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
 fn add_view_systems(app: &mut App) {
     app.add_systems(
         Update,
-        (jump, open_settings)
+        (jump.run_if(map_closed()), open_settings)
             .run_if(settings_closed())
             .run_if(in_state(AppState::Playing)),
     )
@@ -180,13 +233,14 @@ fn add_view_systems(app: &mut App) {
     );
 }
 
-/// Waits in `Loading` until the terrain's heights exist.
+/// Waits in `Loading` until the walk grid is filled, which needs the terrain's
+/// heights and the sites on them.
 fn add_loading(app: &mut App) {
     app.add_systems(
         PreUpdate,
         (|mut next: ResMut<NextState<AppState>>| next.set(AppState::Playing))
             .run_if(in_state(AppState::Loading))
-            .run_if(resource_exists::<TerrainHeights>),
+            .run_if(resource_exists::<GridReady>),
     );
 }
 
@@ -203,11 +257,12 @@ fn controls(args: &[String]) -> OrbitControls {
     }
 }
 
-/// The view at the start, over the level pad.
+/// The view at the start: the mesa's rim ahead, the town to the side.
 fn start_orbit() -> Orbit {
+    let [x, z] = sites::START;
     Orbit {
-        focus: [0.0, land::height([0.0, 0.0]), 0.0],
-        yaw: 0.6,
+        focus: [x, land::height(sites::START), z],
+        yaw: START_YAW,
         pitch: 0.95,
         distance: 180.0,
         min_distance: 60.0,
@@ -248,6 +303,7 @@ pub fn jumped(focus: [f32; 2], bounds: ([f32; 2], [f32; 2])) -> [f32; 2] {
 /// reach as far as the nearest tiles, the camera and the focus marker.
 fn spawn_scene(
     controls: Res<CameraControls>,
+    map: Option<Res<MapStats>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -266,7 +322,7 @@ fn spawn_scene(
         }
         .build(),
     ));
-    commands.spawn((
+    let mut camera = commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
             far: FAR_PLANE,
@@ -275,6 +331,12 @@ fn spawn_scene(
         OrbitCamera(start_orbit()),
         controls.0,
     ));
+    // `MapStats` is there only with `gt_map` installed, not under `--no-map`.
+    if map.is_some() {
+        camera.insert(MapCamera {
+            ground: start_orbit().focus[1],
+        });
+    }
     commands.spawn((
         FocusMarker,
         Transform::default(),
@@ -297,10 +359,10 @@ fn spawn_scene(
 /// the fine tiles as far as the eye sees them.
 fn follow_focus(
     heights: Res<TerrainHeights>,
-    mut cameras: Query<&mut OrbitCamera>,
+    mut cameras: Query<(&mut OrbitCamera, Option<&mut MapCamera>)>,
     mut markers: Query<(&mut Transform, &mut TerrainFocus), With<FocusMarker>>,
 ) {
-    let Ok(mut camera) = cameras.single_mut() else {
+    let Ok((mut camera, map)) = cameras.single_mut() else {
         return;
     };
     let orbit = &mut camera.0;
@@ -309,6 +371,9 @@ fn follow_focus(
     let z = orbit.focus[2].clamp(min[1], max[1]);
     let y = heights.height_at([x, z]);
     orbit.focus = [x, y, z];
+    if let Some(mut map) = map {
+        map.ground = y;
+    }
     let eye_height = orbit.distance * orbit.pitch.sin();
     for (mut transform, mut focus) in &mut markers {
         transform.translation = Vec3::new(x, y, z);
@@ -331,11 +396,14 @@ fn jump(
     }
 }
 
-/// Toggles a centred overview and the complete view before it.
+/// Toggles a centred overview and the view before it. Leaving it restores that
+/// whole view, except that a map click made in the overview keeps its focus.
 fn whole_map(
     actions: Res<Actions<Action>>,
     heights: Res<TerrainHeights>,
     mut cameras: Query<(&mut OrbitCamera, &mut Projection)>,
+    // Not there under `--no-map`.
+    clicked: Option<ResMut<ClickedFocus>>,
     mut before: Local<Option<(Orbit, f32)>>,
 ) {
     if !actions.just_pressed(Action::WholeMap) {
@@ -348,8 +416,13 @@ fn whole_map(
         return;
     };
     let orbit = &mut camera.0;
+    // Taken on entering too, so that an earlier click does not count.
+    let clicked = clicked.and_then(|mut clicked| clicked.0.take());
     if let Some((previous, far)) = before.take() {
         *orbit = previous;
+        if let Some(at) = clicked {
+            (orbit.focus[0], orbit.focus[2]) = (at.x, at.y);
+        }
         p.far = far;
         return;
     }
@@ -390,8 +463,12 @@ fn whole_map(
     p.far = p.far.max(orbit.max_distance + diagonal + 1.0);
 }
 
-fn open_settings(actions: Res<Actions<Action>>, mut open: MessageWriter<OpenSettings>) {
-    if actions.just_pressed(Action::Settings) {
+fn open_settings(
+    actions: Res<Actions<Action>>,
+    map: Option<Res<gt_map::FullMapOpen>>,
+    mut open: MessageWriter<OpenSettings>,
+) {
+    if actions.just_pressed(Action::Settings) && map.is_none() {
         open.write(OpenSettings);
     }
 }
@@ -434,23 +511,6 @@ fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<Q
     }
 }
 
-/// The GPU and terrain columns of the `--trace-frames` row.
-fn fill_trace_columns(
-    gpu: Res<GpuFrameTime>,
-    quality: Res<GpuQuality>,
-    terrain: Res<TerrainStats>,
-    mut columns: ResMut<TraceColumns>,
-) {
-    // Empty on a frame with no new measurement, so a repeat does not pass
-    // for one.
-    if let (true, Some(ms)) = (gpu.fresh, gpu.ms) {
-        columns.set("gpu_ms", format_args!("{ms:.2}"));
-    }
-    columns.set("quality", quality.name);
-    columns.set("fine_tiles", terrain.fine_tiles);
-    columns.set("fine_pending", terrain.fine_pending);
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -478,6 +538,17 @@ mod tests {
     fn jump_moves_1500_m_and_stays_on_the_map() {
         assert_eq!(jumped([0.0, 5.0], BOUNDS), [1500.0, 5.0]);
         assert_eq!(jumped([1000.0, 5.0], BOUNDS), [-500.0, 5.0]);
+    }
+
+    #[test]
+    fn the_start_view_looks_at_the_mesa() {
+        let orbit = start_orbit();
+        let ground = |p: [f32; 3]| Vec2::new(p[0], p[2]);
+        let back = ground(orbit.eye()) - ground(orbit.focus);
+        let ahead = Vec2::from_array(land::MESA_CENTRE) - Vec2::from_array(sites::START);
+        let alignment = back.normalize().dot(ahead.normalize());
+        assert!(alignment < -0.99, "{alignment}");
+        assert_eq!(ground(orbit.focus), Vec2::from_array(sites::START));
     }
 
     #[test]
@@ -516,7 +587,10 @@ mod tests {
             .insert_state(AppState::Playing)
             .insert_resource(plane_heights())
             .add_systems(Update, follow_focus);
-        let camera = app.world_mut().spawn(orbit_at([10.0, 0.0, -20.0])).id();
+        let camera = app
+            .world_mut()
+            .spawn((orbit_at([10.0, 0.0, -20.0]), MapCamera { ground: 0.0 }))
+            .id();
         let marker = app
             .world_mut()
             .spawn((
@@ -534,6 +608,10 @@ mod tests {
         assert_eq!(radius, fine_radius(180.0 * 0.95_f32.sin()));
         let focus = app.world().get::<OrbitCamera>(camera).unwrap().0.focus;
         assert_eq!(focus, expected.to_array());
+        assert_eq!(
+            app.world().get::<MapCamera>(camera).unwrap().ground,
+            expected.y
+        );
 
         app.world_mut()
             .get_mut::<OrbitCamera>(camera)
@@ -545,30 +623,19 @@ mod tests {
         assert!(at(&app).abs_diff_eq(expected, 1e-4), "{}", at(&app));
     }
 
-    #[test]
-    fn loading_waits_for_terrain_heights() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, StatesPlugin))
-            .init_state::<AppState>();
-        add_loading(&mut app);
-        let state = |app: &App| *app.world().resource::<State<AppState>>().get();
-        for _ in 0..5 {
-            app.update();
-            assert_eq!(state(&app), AppState::Loading);
-        }
-        app.insert_resource(plane_heights());
-        app.update();
-        assert_eq!(state(&app), AppState::Playing);
-    }
-
-    /// A settings file of the test's own, removed when the test ends.
-    struct Scratch(PathBuf);
+    /// A folder of the test's own, removed when the test ends.
+    pub(super) struct Scratch(
+        /// Directory for the files the test writes.
+        pub(super) PathBuf,
+    );
 
     impl Scratch {
-        fn new(test: &str) -> Self {
+        /// A fresh, empty directory named for the test.
+        pub(super) fn new(test: &str) -> Self {
             let name = format!("rts-{}-{test}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("a scratch folder");
             Self(dir)
         }
     }
@@ -630,7 +697,8 @@ mod tests {
         (app, marker)
     }
 
-    fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
+    /// Sends one physical key event, as Bevy receives it from the window.
+    pub(super) fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
         app.world_mut().write_message(KeyboardInput {
             key_code,
             logical_key: Key::Dead(None),
@@ -642,14 +710,14 @@ mod tests {
     }
 
     /// Presses `key_code` for a frame and lets it go in the next.
-    fn tap(app: &mut App, key_code: KeyCode) {
+    pub(super) fn tap(app: &mut App, key_code: KeyCode) {
         key(app, key_code, ButtonState::Pressed);
         app.update();
         key(app, key_code, ButtonState::Released);
         app.update();
     }
 
-    fn orbit(app: &mut App) -> Orbit {
+    pub(super) fn orbit(app: &mut App) -> Orbit {
         let world = app.world_mut();
         let mut cameras = world.query::<&OrbitCamera>();
         cameras.single(world).expect("one camera").0
@@ -662,8 +730,11 @@ mod tests {
         let bindings = app.world().resource::<Bindings<Action>>();
         for (action, key_code) in [
             (Action::Jump, KeyCode::KeyJ),
-            (Action::WholeMap, KeyCode::KeyM),
+            (Action::WholeMap, KeyCode::Home),
+            (Action::Map, KeyCode::KeyM),
             (Action::Settings, KeyCode::Escape),
+            (Action::Build, KeyCode::KeyB),
+            (Action::Raze, KeyCode::KeyX),
         ] {
             assert_eq!(bindings.binding(action), Binding::Key(key_code));
         }
@@ -689,13 +760,13 @@ mod tests {
         key(&mut app, KeyCode::KeyJ, ButtonState::Released);
         app.update();
 
-        key(&mut app, KeyCode::KeyM, ButtonState::Pressed);
+        key(&mut app, KeyCode::Home, ButtonState::Pressed);
         app.update();
         // This test map is small enough that the overview can still want
         // fine tiles. Streaming must use the new distance in this frame.
         let view = orbit(&mut app);
         assert_eq!(radius(&app), fine_radius(view.distance * view.pitch.sin()));
-        key(&mut app, KeyCode::KeyM, ButtonState::Released);
+        key(&mut app, KeyCode::Home, ButtonState::Released);
         app.update();
     }
 
@@ -803,7 +874,7 @@ mod tests {
             };
             p.aspect_ratio = aspect;
             p.far = FAR_PLANE;
-            tap(&mut app, KeyCode::KeyM);
+            tap(&mut app, KeyCode::Home);
             let view = orbit(&mut app);
             assert_eq!([view.focus[0], view.focus[2]], [0.0, 0.0]);
             assert!(view.distance <= view.max_distance);
@@ -829,7 +900,7 @@ mod tests {
                     }
                 }
             }
-            tap(&mut app, KeyCode::KeyM);
+            tap(&mut app, KeyCode::Home);
             assert_eq!(orbit(&mut app), previous);
             let world = app.world_mut();
             let mut query = world.query::<&Projection>();
@@ -851,12 +922,12 @@ mod tests {
         assert_eq!(orbit(&mut app).focus[0], -1500.0);
 
         let before = orbit(&mut app);
-        tap(&mut app, KeyCode::KeyM);
+        tap(&mut app, KeyCode::Home);
         assert_eq!(
             [orbit(&mut app).focus[0], orbit(&mut app).focus[2]],
             [0.0; 2]
         );
-        tap(&mut app, KeyCode::KeyM);
+        tap(&mut app, KeyCode::Home);
         assert_eq!(orbit(&mut app), before);
 
         assert!(!app.world().contains_resource::<SettingsOpen>());

@@ -10,5 +10,6 @@ mod plugin;
 pub use orbit::Orbit;
 pub use pan::edge_direction;
 pub use plugin::{
-    OrbitCamera, OrbitCameraAdjust, OrbitCameraPlugin, OrbitCameraSystems, OrbitControls, PanKeys,
+    OrbitCamera, OrbitCameraAdjust, OrbitCameraMouse, OrbitCameraPlugin, OrbitCameraSystems,
+    OrbitControls, PanKeys,
 };

@@ -4901,7 +4901,10 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "gt_camera",
+ "gt_collision",
  "gt_gpu",
+ "gt_map",
+ "gt_path",
  "gt_playtest",
  "gt_settings",
  "gt_terrain",

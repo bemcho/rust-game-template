@@ -21,6 +21,10 @@ pub struct PathPlugin {
     /// None leaves one thread of the async compute pool free (at least one task).
     pub max_tasks: Option<usize>,
     pub limits: Limits,
+    /// How long a unit with a plan may stay within its radius of one place before its order
+    /// ends there, with [`Arrived::held_back`] set, in seconds. [`f32::INFINITY`] turns this
+    /// off: then the order of a unit that cannot get near its slot never ends.
+    pub held_back_s: f32,
 }
 
 impl PathPlugin {
@@ -32,6 +36,7 @@ impl PathPlugin {
             max_radius: 3.0,
             max_tasks: None,
             limits: Limits::default(),
+            held_back_s: 10.0,
         }
     }
 }
@@ -49,6 +54,7 @@ impl Plugin for PathPlugin {
             max_tasks: self.max_tasks,
             max_radius: self.max_radius,
             limits: self.limits,
+            held_back_s: self.held_back_s,
             next_id: 0,
             queued: VecDeque::new(),
             running: Vec::new(),
@@ -117,8 +123,14 @@ pub struct NavOrder {
     id: u64,
     target: Vec2,
     plan: Option<(Vec2, Arc<Field>)>,
+    /// The unit's distance to its slot when it last got a tenth of its radius closer.
     best: f32,
+    /// The time since then, in seconds.
     since_best: f32,
+    /// Where the unit stood when it last moved its radius, once it has a plan.
+    anchor: Option<Vec2>,
+    /// The time since then, in seconds.
+    since_moved: f32,
     next_lost_replan: f64,
 }
 
@@ -135,6 +147,12 @@ impl NavOrder {
 
     pub fn path(&self) -> Option<&[[f32; 2]]> {
         self.plan.as_ref().map(|(_, field)| field.path())
+    }
+
+    /// The field the unit steers by, once its plan is in. [`Field::direction`] says where it
+    /// leads from a place, or that it knows no way from there.
+    pub fn field(&self) -> Option<&Field> {
+        self.plan.as_ref().map(|(_, field)| field.as_ref())
     }
 
     pub fn target(&self) -> Vec2 {
@@ -154,9 +172,24 @@ pub struct MoveOrder {
     pub to: Vec2,
 }
 
+/// A unit's order ended, and the unit stays where it is. The order and its slot are gone.
 #[derive(Message)]
 pub struct Arrived {
     pub unit: Entity,
+    /// `false`: the unit got to its slot, within half its radius, or settled near it, within
+    /// four radii after a second without getting closer.
+    ///
+    /// `true`: it did neither, but stayed within its radius of one place for
+    /// [`PathPlugin::held_back_s`], and may be far from where it was sent. The cause is not
+    /// told apart:
+    /// - other units, which the grid does not hold, are in its way;
+    /// - its field knows no way from where it is, and heading straight for the slot runs it
+    ///   into ground its motor refuses;
+    /// - it is slower than its radius in `held_back_s` seconds, anywhere on its way (a slow
+    ///   kind of unit, or costly ground);
+    /// - the game stopped moving it while [`PathSystems`] kept running and time passed. A
+    ///   paused `Time<Virtual>` passes none.
+    pub held_back: bool,
 }
 
 #[derive(Message)]
@@ -177,6 +210,7 @@ struct Orders {
     max_tasks: Option<usize>,
     max_radius: f32,
     limits: Limits,
+    held_back_s: f32,
     next_id: u64,
     queued: VecDeque<QueuedOrder>,
     running: Vec<RunningOrder>,
@@ -235,6 +269,8 @@ fn poll_tasks(
                     if order.slot() != Some(slot) {
                         order.best = f32::INFINITY;
                         order.since_best = 0.0;
+                        order.anchor = None;
+                        order.since_moved = 0.0;
                     }
                     order.plan = Some((slot, field));
                     routed.push(unit);
@@ -287,6 +323,8 @@ fn read_orders(
                 plan: None,
                 best: f32::INFINITY,
                 since_best: 0.0,
+                anchor: None,
+                since_moved: 0.0,
                 next_lost_replan: previous.map_or(0.0, |order| order.next_lost_replan),
             });
             units.push(unit);
@@ -389,6 +427,7 @@ fn steer(
     let started = now();
     let dt = time.delta_secs();
     let max_radius = orders.max_radius;
+    let held_back_s = orders.held_back_s;
     units
         .par_iter_mut()
         .for_each(|(unit, mut direction, moving)| {
@@ -420,21 +459,36 @@ fn steer(
                 && grid.cell_of(at.to_array()).is_some_and(|cell| {
                     matches!(steering, Steer::Lost) || field.distance(cell).is_none()
                 });
-            if distance < order.best {
+            // A tenth of the radius: a unit pressed against a crowd gains millimetres now and
+            // then, and those must not keep it from settling.
+            if distance < order.best - 0.1 * radius {
                 order.best = distance;
                 order.since_best = 0.0;
             } else {
                 order.since_best += dt;
             }
+            // A unit may be unable to get within four radii of its slot: a crowd the grid
+            // does not hold is in the way, or it is lost and walled in, heading straight at a
+            // slot behind a wall. One that stays in place for `held_back_s` gives up. That
+            // does not end every order: not that of a unit that keeps moving farther than
+            // its radius and never gets there.
+            match order.anchor {
+                Some(anchor) if anchor.distance(at) <= radius => order.since_moved += dt,
+                _ => {
+                    order.anchor = Some(at);
+                    order.since_moved = 0.0;
+                }
+            }
             let close_or_settled =
                 distance <= 0.5 * radius || (distance <= 4.0 * radius && order.since_best >= 1.0);
+            let held_back = !close_or_settled && order.since_moved >= held_back_s;
             // A live plan or a newly polled snapshot may have an invalid slot
             // while the grid-change refresh is still pending.
-            if close_or_settled && grid.passable(slot.to_array(), radius) {
+            if (close_or_settled || held_back) && grid.passable(slot.to_array(), radius) {
                 direction.0 = Vec2::ZERO;
                 commands.command_scope(|mut commands| {
                     commands.entity(unit).remove::<NavOrder>();
-                    commands.write_message(Arrived { unit });
+                    commands.write_message(Arrived { unit, held_back });
                 });
             } else {
                 direction.0 = wanted;
@@ -478,6 +532,8 @@ mod tests {
     pub(super) struct Walk {
         pub(super) app: App,
         pub(super) arrived: Vec<Entity>,
+        /// Those of `arrived` whose message said they were held back.
+        held_back: Vec<Entity>,
         failed: Vec<Entity>,
         slots: HashMap<Entity, Vec2>,
     }
@@ -497,6 +553,7 @@ mod tests {
             Self {
                 app,
                 arrived: Vec::new(),
+                held_back: Vec::new(),
                 failed: Vec::new(),
                 slots: HashMap::new(),
             }
@@ -507,6 +564,15 @@ mod tests {
                 .world_mut()
                 .spawn((NavAgent { radius: 0.5 }, Transform::from_xyz(x, 0.0, z)))
                 .id()
+        }
+
+        /// Puts `unit` at `at` at once, where steering sees it in the next frame.
+        pub(super) fn teleport(&mut self, unit: Entity, at: Vec2) {
+            let transform = Transform::from_xyz(at.x, 0.0, at.y);
+            self.app
+                .world_mut()
+                .entity_mut(unit)
+                .insert((transform, GlobalTransform::from(transform)));
         }
 
         pub(super) fn grid(&mut self) -> Mut<'_, NavGrid> {
@@ -520,22 +586,30 @@ mod tests {
         fn lost_unit(&mut self, slot: Vec2) -> Entity {
             let unit = self.spawn(0.5, 0.5);
             self.grid().fill([-2.0, -2.0], [3.0, 3.0], |_| BLOCKED);
+            // The goal is 10 m away and open, well outside the square.
+            self.plan_to(unit, [74, 64], slot);
+            unit
+        }
+
+        /// Gives `unit`, of class 1, a plan to `slot` over a field to the cell `goal` that
+        /// covers the whole map, as if an order had been planned for it.
+        fn plan_to(&mut self, unit: Entity, goal: [i32; 2], slot: Vec2) {
             let grid = self.app.world().resource::<NavGrid>().0.clone();
             let per_side = grid.tiles_per_side();
             let tiles: Vec<[i32; 2]> = (0..per_side)
                 .flat_map(|z| (0..per_side).map(move |x| [x, z]))
                 .collect();
-            // The goal is 10 m away and open, well outside the square.
-            let field = Field::integrate(&grid, [74, 64], 1, &tiles, Vec::new(), 64.0);
+            let field = Field::integrate(&grid, goal, 1, &tiles, Vec::new(), 64.0);
             self.app.world_mut().entity_mut(unit).insert(NavOrder {
                 id: 0,
                 target: slot,
                 plan: Some((slot, Arc::new(field))),
                 best: f32::INFINITY,
                 since_best: 0.0,
+                anchor: None,
+                since_moved: 0.0,
                 next_lost_replan: 0.0,
             });
-            unit
         }
 
         pub(super) fn order(&mut self, units: &[Entity], to: Vec2) {
@@ -548,12 +622,12 @@ mod tests {
         pub(super) fn step(&mut self) {
             self.app.update();
             let world = self.app.world_mut();
-            self.arrived.extend(
-                world
-                    .resource_mut::<Messages<Arrived>>()
-                    .drain()
-                    .map(|m| m.unit),
-            );
+            for message in world.resource_mut::<Messages<Arrived>>().drain() {
+                self.arrived.push(message.unit);
+                if message.held_back {
+                    self.held_back.push(message.unit);
+                }
+            }
             self.failed.extend(
                 world
                     .resource_mut::<Messages<PathFailed>>()
@@ -696,6 +770,7 @@ mod tests {
         walk.step();
         walk.order(&units, Vec2::new(20.5, 0.5));
         walk.assert_arrived(&units);
+        assert!(walk.held_back.is_empty(), "{:?}", walk.held_back);
         for unit in units {
             assert!(walk.position(unit).x > 15.0);
             // There is no crowding in this motor, so all can reach the tighter threshold.
@@ -750,6 +825,118 @@ mod tests {
         // Within half of 3 m, not half of 10 m.
         let off = walk.position(unit).distance(walk.slots[&unit]);
         assert!(off <= 1.5, "arrived {off} m from its slot");
+    }
+
+    /// Orders a unit to (20.5, 0.5) and, after each frame, puts it where `at` says for that
+    /// frame, as a crowd would hold it, with the plugin's `held_back_s` as given. Returns the
+    /// frame it arrived in, if that was within 60, and whether it was held back.
+    fn arrival_when_held(held_back_s: f32, at: impl Fn(u32) -> Vec2) -> Option<(u32, bool)> {
+        let mut plugin = PathPlugin::new([-64.0, -64.0], 128.0);
+        plugin.held_back_s = held_back_s;
+        let mut walk = Walk::with_plugin(plugin);
+        let unit = walk.spawn(at(0).x, at(0).y);
+        walk.step();
+        walk.order(&[unit], Vec2::new(20.5, 0.5));
+        for frame in 1..=60 {
+            walk.step_after_tasks();
+            if !walk.arrived.is_empty() {
+                assert_eq!(walk.arrived, vec![unit]);
+                assert!(walk.failed.is_empty());
+                assert!(walk.app.world().get::<NavOrder>(unit).is_none());
+                assert_eq!(walk.direction(unit), Vec2::ZERO);
+                return Some((frame, walk.held_back == vec![unit]));
+            }
+            walk.teleport(unit, at(frame));
+        }
+        None
+    }
+
+    /// 41 m short of the slot of [`arrival_when_held`], every frame.
+    fn standing(_frame: u32) -> Vec2 {
+        Vec2::new(-20.5, 0.5)
+    }
+
+    #[test]
+    fn a_unit_may_be_held_back_ten_seconds_by_default() {
+        assert_eq!(PathPlugin::new([-64.0; 2], 128.0).held_back_s, 10.0);
+    }
+
+    #[test]
+    fn a_unit_held_back_far_from_its_slot_stops_where_it_is() {
+        // Frames of 100 ms: the plan lands in the second, then three seconds pass.
+        let (frame, held_back) = arrival_when_held(3.0, standing).expect("never ended");
+        assert!(held_back);
+        assert!((30..=35).contains(&frame), "arrived in frame {frame}");
+    }
+
+    #[test]
+    fn the_plugin_says_how_long_a_unit_may_be_held_back() {
+        let (frame, held_back) = arrival_when_held(1.0, standing).expect("never ended");
+        assert!(held_back);
+        assert!((10..=15).contains(&frame), "arrived in frame {frame}");
+    }
+
+    #[test]
+    fn a_unit_pressed_near_its_slot_settles_though_it_gains_millimetres() {
+        // 1.5 m from the slot, within four radii, and 1 mm nearer every frame: a strict
+        // compare would count each as progress until the held-back rule ended the order.
+        let pressed = |frame: u32| Vec2::new(19.0 + 0.001 * frame as f32, 0.5);
+        let (frame, held_back) = arrival_when_held(3.0, pressed).expect("never ended");
+        assert!(!held_back, "held back in frame {frame}");
+        // The plan lands in the first frames, then one second of 100 ms frames passes.
+        assert!((10..=15).contains(&frame), "arrived in frame {frame}");
+    }
+
+    #[test]
+    fn a_unit_crowded_off_the_goal_goes_on_to_a_slot_hidden_from_there() {
+        // The goal's centre, (0.5, 0.5), sees the slot through a door 3 m wide in a wall
+        // 10 m east of it. A crowd keeps the unit 5 m off the centre, where it comes from the
+        // north and where the wall hides the slot. The held-back rule is off.
+        let mut plugin = PathPlugin::new([-64.0, -64.0], 128.0);
+        plugin.held_back_s = f32::INFINITY;
+        let mut walk = Walk::with_plugin(plugin);
+        walk.grid().fill([10.0, -64.0], [11.0, 64.0], |at| {
+            if (-1.0..2.0).contains(&at[1]) {
+                OPEN
+            } else {
+                BLOCKED
+            }
+        });
+        let unit = walk.spawn(0.5, 20.5);
+        walk.step();
+        let (goal, slot) = (Vec2::new(0.5, 0.5), Vec2::new(30.5, 0.5));
+        walk.plan_to(unit, [64, 64], slot);
+        for _ in 0..300 {
+            walk.step();
+            if !walk.arrived.is_empty() {
+                break;
+            }
+            let at = walk.position(unit);
+            if at.distance(goal) < 5.0 {
+                walk.teleport(unit, goal + (at - goal).normalize() * 5.0);
+            }
+        }
+        assert_eq!(
+            walk.arrived,
+            vec![unit],
+            "stopped at {}",
+            walk.position(unit)
+        );
+        assert!(walk.held_back.is_empty());
+        assert!(walk.failed.is_empty());
+        assert!(walk.position(unit).distance(slot) <= 0.25);
+    }
+
+    #[test]
+    fn an_endless_held_back_time_turns_the_rule_off() {
+        assert_eq!(arrival_when_held(f32::INFINITY, standing), None);
+    }
+
+    #[test]
+    fn a_unit_that_creeps_on_keeps_its_order() {
+        // 0.6 m every 3 s, more than its radius of 0.5 m.
+        let creeping = |frame: u32| Vec2::new(-20.5 + 0.02 * frame as f32, 0.5);
+        assert_eq!(arrival_when_held(3.0, creeping), None);
     }
 
     #[test]

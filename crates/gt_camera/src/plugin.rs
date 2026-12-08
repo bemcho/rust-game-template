@@ -29,6 +29,11 @@ const KEY_PAN_RATE: f32 = 1.0;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OrbitCameraSystems;
 
+/// The drag and wheel systems, inside the rig. Hold this set to leave key
+/// panning and camera placement active while UI owns the pointer.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrbitCameraMouse;
+
 /// A game may put orbit constraints here, after all input and before camera
 /// placement. Runs inside [`OrbitCameraSystems`], including its hold condition.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -120,12 +125,17 @@ impl Plugin for OrbitCameraPlugin {
             PostUpdate,
             OrbitCameraSystems.before(TransformSystems::Propagate),
         )
-        .configure_sets(PostUpdate, OrbitCameraAdjust.in_set(OrbitCameraSystems))
+        .configure_sets(
+            PostUpdate,
+            (OrbitCameraAdjust, OrbitCameraMouse).in_set(OrbitCameraSystems),
+        )
         .add_systems(
             PostUpdate,
             (
                 pan_with_keys_and_edge.before(apply_mouse_input),
-                apply_mouse_input.before(OrbitCameraAdjust),
+                apply_mouse_input
+                    .in_set(OrbitCameraMouse)
+                    .before(OrbitCameraAdjust),
                 place_orbit_cameras.after(OrbitCameraAdjust),
             )
                 .in_set(OrbitCameraSystems),
@@ -437,6 +447,35 @@ mod tests {
 
         frame(&mut app, Vec2::ZERO, MouseScrollUnit::Pixel, -100.0);
         assert!((orbit(&app, camera).distance - 30.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn orbit_camera_mouse_is_inside_orbit_camera_systems() {
+        let (mut app, camera) = app_controls(OrbitControls {
+            pan_keys: Some(PanKeys::default()),
+            ..default()
+        });
+        app.configure_sets(PostUpdate, OrbitCameraMouse.run_if(|| false));
+        press_button(&mut app, MouseButton::Left);
+        press_key(&mut app, KeyCode::KeyD);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        for _ in 0..2 {
+            frame(&mut app, Vec2::splat(10.0), MouseScrollUnit::Line, 1.0);
+        }
+        let moved = orbit(&app, camera);
+        assert_ne!(moved.focus, Orbit::default().focus);
+        assert_eq!(moved.yaw, Orbit::default().yaw);
+        assert_eq!(moved.pitch, Orbit::default().pitch);
+        assert_eq!(moved.distance, Orbit::default().distance);
+        assert!(
+            app.world()
+                .get::<Transform>(camera)
+                .unwrap()
+                .translation
+                .abs_diff_eq(Vec3::from_array(moved.eye()), 1e-4)
+        );
     }
 
     #[test]
