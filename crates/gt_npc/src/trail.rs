@@ -127,6 +127,11 @@ pub(crate) struct Follower {
 }
 
 impl Follower {
+    /// Starts its clock for getting nowhere afresh, and keeps the trail.
+    pub fn restart_clock(&mut self) {
+        self.since_spent = 0.0;
+    }
+
     /// One frame of `dt` seconds for a follower at `at`: spends the points
     /// within reach, then says to stand, where to head and how fast (walk to
     /// run by how far it lags), or why following ends. It ends

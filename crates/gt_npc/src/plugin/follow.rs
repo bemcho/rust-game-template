@@ -57,6 +57,16 @@ impl Follow {
         self.follower.trail.points()
     }
 
+    /// Its trail is longer than it may lag by.
+    fn fell_behind(&self) -> bool {
+        self.follower.trail.length() > self.max_trail
+    }
+
+    /// Starts its clock for getting nowhere afresh, keeping the trail.
+    pub(super) fn restart_clock(&mut self) {
+        self.follower.restart_clock();
+    }
+
     /// The number that keeps it from being followed, if any.
     pub(super) fn bad_field(&self) -> Option<&'static str> {
         if !(self.gap.is_finite() && self.gap >= 0.0) {
@@ -80,6 +90,9 @@ pub struct FollowEnded {
 
 type Recorded<'a> = (
     Entity,
+    Option<&'a Npc>,
+    Option<&'a Body>,
+    Option<&'a GlobalTransform>,
     &'a mut Follow,
     Has<WalkRoute>,
     &'a mut NpcMove,
@@ -87,14 +100,15 @@ type Recorded<'a> = (
 );
 
 /// Adds where each leader is to its follower's trail, also while a route has
-/// the follower, and ends the follow of a leader that is gone.
+/// the follower, ends the follow of a leader that is gone, and holds the trail
+/// limit for a follower a route or bad data holds off.
 pub(super) fn record_trails(
     mut followers: Query<Recorded>,
     leaders: Query<&GlobalTransform>,
     mut warned: Local<HashSet<Entity>>,
     mut commands: Commands,
 ) {
-    for (entity, mut follow, walks, mut wanted, mut state) in &mut followers {
+    for (entity, npc, body, transform, mut follow, walks, mut wanted, mut state) in &mut followers {
         // Warned about already, and skipped.
         if follow.bad_field().is_some() {
             continue;
@@ -118,6 +132,17 @@ pub(super) fn record_trails(
         let at = leader.translation().xz();
         if at.is_finite() {
             follow.follower.trail.record(at.to_array());
+        }
+        // A route, or an NPC that cannot be steered, is a follower left to
+        // itself this frame: its trail still grows, never past the limit, and
+        // its route's move is left alone.
+        let steered = npc.is_some_and(|npc| usable(npc, body, transform).is_ok());
+        if (walks || !steered) && follow.fell_behind() {
+            commands.write_message(FollowEnded {
+                npc: entity,
+                end: FollowEnd::FellBehind,
+            });
+            commands.entity(entity).try_remove::<Follow>();
         }
     }
 }
@@ -193,12 +218,15 @@ pub(super) fn steer_followers(
 mod tests {
     use super::*;
     use crate::plugin::tests::{Run, body, place, to_x, walker};
-    use crate::plugin::{Npc, NpcMove, NpcState};
+    use crate::plugin::{Notice, Npc, NpcMove, NpcState};
     use crate::route::distance;
+    use crate::{Ends, Reaction, ReactionEnd, Route, RouteEnd};
 
     const GAP: f32 = 4.0;
     /// How far a leader walks in a frame: 1.5 m/s.
     const PACE: f32 = 0.075;
+    /// The tag bit the tests watch.
+    const THREAT: u32 = 1;
 
     /// A follower of radius 0.5 m at `at`, which walks at its leader's pace.
     fn follower(run: &mut Run, at: Vec2, follow: Follow) -> Entity {
@@ -219,6 +247,15 @@ mod tests {
             transform.translation += Vec3::new(step.x, 0.0, step.y);
         });
         run.frame();
+    }
+
+    /// A square loop: (0, 0), (10, 0), (10, 10), (0, 10), for ever.
+    fn square_loop() -> Route {
+        Route::new(
+            vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            Ends::Loop,
+        )
+        .unwrap()
     }
 
     /// Metres of trail ahead of a follower.
@@ -336,6 +373,27 @@ mod tests {
         assert_stands(&run, npc);
         run.frames(5);
         assert_eq!(run.followed.len(), 1);
+    }
+
+    #[test]
+    fn a_leader_that_loses_its_place_ends_the_follow() {
+        let mut run = Run::new();
+        let (leader, npc) = pair(&mut run);
+        for _ in 0..100 {
+            lead(&mut run, leader, Vec2::new(PACE, 0.0));
+        }
+        assert_eq!(run.state(npc), NpcState::Following);
+
+        // It still exists, but has no place to be: gone all the same.
+        run.app
+            .world_mut()
+            .entity_mut(leader)
+            .remove::<GlobalTransform>();
+        run.frame();
+
+        assert_eq!(run.followed, [(npc, FollowEnd::LeaderGone)]);
+        assert!(!following(&run, npc));
+        assert_stands(&run, npc);
     }
 
     #[test]
@@ -463,10 +521,125 @@ mod tests {
         assert_eq!(run.state(npc), NpcState::Walking);
         assert_eq!(run.get::<NpcMove>(npc).toward, Some(Vec2::new(2.0, 0.0)));
 
-        // The route over, it follows.
-        run.frames(30);
+        // The route's last frame: one behaviour a frame, so it stands, and
+        // following does not steer it before the frame after.
+        for _ in 0..40 {
+            run.frame();
+            if !run.ended.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(run.ended, [(npc, RouteEnd::Finished)]);
+        assert!(run.app.world().get::<WalkRoute>(npc).is_none());
+        assert_eq!(run.state(npc), NpcState::Idle);
+        assert_eq!(run.velocity(npc), Vec2::ZERO);
+        assert_eq!(run.get::<NpcMove>(npc).toward, None);
+
+        // And from the frame after, the follow has it.
+        run.frame();
         assert_eq!(run.state(npc), NpcState::Following);
+        assert_eq!(run.get::<NpcMove>(npc).toward, Some(Vec2::new(0.0, 10.0)));
         assert_eq!(run.followed, []);
+    }
+
+    #[test]
+    fn a_route_walker_falls_behind_the_same_limit() {
+        let mut run = Run::new();
+        let leader = run.parked(Vec2::new(0.0, -10.0), 0.5);
+        let npc = run.walker(walker(), Vec2::ZERO, square_loop());
+        let follow = Follow::new(leader, GAP).with_max_trail(50.0);
+        run.app.world_mut().entity_mut(npc).insert(follow);
+
+        // The leader walks 55 m along z = -10, leaving a point every frame;
+        // the 102nd point makes the trail 50.5 m long.
+        for _ in 0..110 {
+            lead(&mut run, leader, Vec2::new(STEP, 0.0));
+        }
+
+        assert_eq!(run.followed, [(npc, FollowEnd::FellBehind)]);
+        assert!(!following(&run, npc));
+        // Its route is untouched: still walking, with no end and no stand.
+        assert!(run.app.world().get::<WalkRoute>(npc).is_some());
+        assert_eq!(run.state(npc), NpcState::Walking);
+        assert_ne!(run.velocity(npc), Vec2::ZERO);
+        assert_eq!(run.ended, []);
+    }
+
+    #[test]
+    fn bad_data_does_not_keep_a_trail_for_ever() {
+        let mut run = Run::new();
+        let leader = run.parked(Vec2::ZERO, 0.5);
+        // A speed that is not a number: the crate steers it with nothing.
+        let npc = run
+            .app
+            .world_mut()
+            .spawn((
+                Npc::new(f32::NAN, 4.0),
+                body(0.5),
+                place(Vec2::new(-GAP, 0.0)),
+                Follow::new(leader, GAP).with_max_trail(20.0),
+            ))
+            .id();
+
+        // 50 m of trail at 0.5 m a frame; 20 m are 41 points.
+        for _ in 0..100 {
+            lead(&mut run, leader, Vec2::new(STEP, 0.0));
+        }
+
+        assert_eq!(run.followed, [(npc, FollowEnd::FellBehind)]);
+        assert!(!following(&run, npc));
+        assert_stands(&run, npc);
+    }
+
+    #[test]
+    fn a_reaction_restarts_the_follow_s_clock() {
+        let mut run = Run::new();
+        let leader = run.parked(Vec2::ZERO, 0.5);
+        let startles = Reaction {
+            // It cannot see the threat: only the notice starts the flight.
+            notice: 0.0,
+            max_s: 3.0,
+            ..Reaction::flee(THREAT)
+        };
+        // 1 m/s either way, and 6 s without reaching a point ends it.
+        let npc = run
+            .app
+            .world_mut()
+            .spawn((
+                Npc {
+                    stuck_s: 6.0,
+                    ..Npc::new(1.0, 1.0)
+                },
+                body(0.5),
+                place(Vec2::new(0.0, -8.0)),
+                Follow::new(leader, 0.0),
+                Reacts::new(startles),
+            ))
+            .id();
+
+        // 5 s on the way to the leader's point: the clock is nearly up.
+        run.frames(100);
+        assert_eq!(run.followed, []);
+        assert_eq!(run.state(npc), NpcState::Following);
+
+        // A threat 8 m off, noticed now: it flees 3 m for 3 s, then walks the
+        // 5.5 m back in 5.5 s. Without the fresh clock the follow ends 1 s
+        // after it resumes, well short of the point.
+        let threat = run.tagged(Vec2::new(0.0, 5.0), 0.5, THREAT);
+        run.app
+            .world_mut()
+            .write_message(Notice { npc, what: threat });
+        run.frames(200);
+
+        assert_eq!(run.reactions_of(npc), [(threat, ReactionEnd::Expired)]);
+        assert_eq!(run.followed, [], "the follow ended on the way back");
+        assert!(following(&run, npc));
+        assert_eq!(run.state(npc), NpcState::CaughtUp);
+        assert!(
+            run.at(npc).distance(Vec2::ZERO) <= 0.5 + 1e-3,
+            "{}",
+            run.at(npc)
+        );
     }
 
     #[test]

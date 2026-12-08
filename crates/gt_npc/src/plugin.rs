@@ -89,9 +89,11 @@ impl Plugin for NpcPlugin {
                     react::look_around,
                     react::react,
                     count_reacting,
-                    route::steer_routes,
+                    // Followers before routes: an NPC whose route ends this
+                    // frame stands for it, one behaviour a frame.
                     follow::record_trails,
                     follow::steer_followers,
+                    route::steer_routes,
                     report_time,
                 )
                     .chain()

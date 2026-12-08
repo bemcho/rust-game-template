@@ -5,7 +5,7 @@
 use bevy::ecs::system::ParallelCommands;
 use bevy::prelude::*;
 
-use super::{Body, BodyIndex, Npc, NpcMove, NpcState, SenseEvery, usable};
+use super::{Body, BodyIndex, Follow, Npc, NpcMove, NpcState, SenseEvery, WalkRoute, usable};
 use crate::ReactionEnd;
 use crate::react::{Active, React, Reaction, Seen, choose, end};
 
@@ -186,7 +186,7 @@ fn spread(entity: Entity) -> f32 {
     (entity.index_u32() as f32 * 0.618034).fract()
 }
 
-/// An NPC with a reaction under way.
+/// An NPC with a reaction under way, and the routine it may hold.
 type Acting<'a> = (
     Entity,
     &'a Npc,
@@ -195,11 +195,14 @@ type Acting<'a> = (
     &'a mut Reacts,
     &'a mut NpcMove,
     &'a mut NpcState,
+    Option<&'a mut WalkRoute>,
+    Option<&'a mut Follow>,
 );
 
 /// One frame of each reaction under way: it ends, or it says where the NPC
-/// wants to go. The routine waits while it lasts (`steer_routes` and
-/// `steer_followers` skip these NPCs).
+/// wants to go. The routine waits while it lasts (`steer_followers` and
+/// `steer_routes` skip these NPCs), and takes its state back in the frame the
+/// reaction ends, its clocks afresh.
 pub(super) fn react(
     time: Res<Time>,
     things: Query<(&Body, &GlobalTransform)>,
@@ -208,7 +211,7 @@ pub(super) fn react(
 ) {
     let dt = time.delta_secs();
     reacters.par_iter_mut().for_each(
-        |(entity, npc, body, transform, mut reacts, mut wanted, mut state)| {
+        |(entity, npc, body, transform, mut reacts, mut wanted, mut state, walk, follow)| {
             let Some(active) = reacts.active else {
                 return;
             };
@@ -230,6 +233,15 @@ pub(super) fn react(
                 reacts.calm_left = rule.calm_s;
                 *wanted = NpcMove::default();
                 state.set_if_neq(NpcState::Idle);
+                // The routine's clocks start afresh: a walker that fled far
+                // from its next point must not be declared stuck on the way
+                // back.
+                if let Some(mut walk) = walk {
+                    walk.restart_leg();
+                }
+                if let Some(mut follow) = follow {
+                    follow.restart_clock();
+                }
                 commands.command_scope(|mut commands| {
                     commands.write_message(ReactionEnded {
                         npc: entity,
@@ -271,8 +283,8 @@ pub(super) fn react(
 mod tests {
     use super::*;
     use crate::plugin::WalkRoute;
-    use crate::plugin::tests::{Run, body, place};
-    use crate::{Ends, ReactionEnd, Route};
+    use crate::plugin::tests::{Run, body, place, to_x};
+    use crate::{Ends, ReactionEnd, Route, RouteEnd};
 
     /// The tag bits the tests use.
     const THREAT: u32 = 1;
@@ -621,6 +633,51 @@ mod tests {
         );
         assert!(run.velocity(walker).x < 0.0, "{}", run.velocity(walker));
         assert_eq!(run.ended, []);
+    }
+
+    #[test]
+    fn a_reaction_restarts_the_routes_clock() {
+        let mut run = Run::new();
+        // 2 m/s, and 1 s without getting nearer the point ends the leg.
+        let hurried = Npc {
+            stuck_s: 1.0,
+            ..Npc::new(2.0, 7.0)
+        };
+        let walker = run.walker(hurried, Vec2::ZERO, to_x(20.0));
+        // 0.5 s of walking, so the leg has a best of its own already.
+        run.frames(10);
+        assert_eq!(run.reached, []);
+
+        // A threat 20 m to its right, noticed now: it flees 12 m the other way
+        // and turns back for its point. The way back is 22 m, 11 s at 2 m/s,
+        // and the leg's old clock would end the route 1 s into it.
+        let threat = run.tagged(Vec2::new(0.0, 20.0), 0.5, THREAT);
+        run.app.world_mut().write_message(Notice {
+            npc: walker,
+            what: threat,
+        });
+        frames_until(&mut run, 200, |run| !run.reactions_of(walker).is_empty());
+
+        assert_eq!(run.reactions_of(walker), [(threat, ReactionEnd::Safe)]);
+        assert!(
+            run.at(walker).distance(Vec2::new(20.0, 0.0)) > 21.0,
+            "{} is not far past the point",
+            run.at(walker)
+        );
+        assert_eq!(run.ended, [], "the route ended while it fled");
+
+        // Back for its point with the fresh clock: it keeps getting nearer,
+        // and the old clock would have ended it `Stuck` on the way.
+        assert_eq!(run.state(walker), NpcState::Walking);
+        assert_eq!(
+            run.get::<NpcMove>(walker).toward,
+            Some(Vec2::new(20.0, 0.0))
+        );
+        assert!(run.velocity(walker).x > 0.0, "{}", run.velocity(walker));
+        frames_until(&mut run, 400, |run| !run.ended.is_empty());
+
+        assert_eq!(run.ended, [(walker, RouteEnd::Finished)]);
+        assert_eq!(run.reached, [(walker, 0)]);
     }
 
     #[test]

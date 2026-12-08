@@ -70,6 +70,12 @@ impl WalkRoute {
         self.cursor.next
     }
 
+    /// Starts the clocks of the leg it walks afresh, from where it is now, as
+    /// a walk that takes its route back after a reaction does.
+    pub(super) fn restart_leg(&mut self) {
+        self.leg = None;
+    }
+
     /// The point it heads for.
     pub(super) fn target(&self) -> Vec2 {
         Vec2::from_array(self.route.points()[self.cursor.next])
