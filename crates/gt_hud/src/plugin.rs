@@ -14,7 +14,8 @@ use crate::stack::pointer_is_worlds;
 
 /// Keeps [`WorldInput`] up to date. It needs Bevy's picking, with window
 /// picking, for the pointer and input focus for the keys; without them the world
-/// has both.
+/// has both. With picking's hover switched off at runtime (`PickingSettings`)
+/// the pointer answer freezes.
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
@@ -85,8 +86,8 @@ fn read_pointer(
     let (Some(hover), Some(presses), Ok(window)) = (hover, presses, windows.single()) else {
         if !*warned {
             warn!(
-                "No picking data or primary window: the world always has the pointer. \
-                 Is Bevy's `picking` feature on?"
+                "The world always has the pointer: no `HoverMap` or `PointerState` \
+                 (Bevy's `picking` feature), or no primary window."
             );
             *warned = true;
         }
