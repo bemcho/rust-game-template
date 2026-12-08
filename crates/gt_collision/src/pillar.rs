@@ -1,6 +1,7 @@
 //! Upright pillars with a height band: a body steps over a low one, passes under a high
 //! one, is fenced by one at any height, climbs one ahead, stands on tops. The data and the
-//! maths; `plugin/pillars.rs` poses pillars and is the public surface.
+//! maths: its types are public as they are, and `plugin/pillars.rs` poses pillars and
+//! gives the public queries over the maths.
 //!
 //! The maths gives the same bits as the same expressions on a 2D vector type: do not
 //! reorder a sum, fuse a multiply or turn a comparison round.
@@ -356,6 +357,8 @@ mod tests {
         );
         let grazing = 1.8 - 0.5e-4;
         assert_eq!(ceiling(FEET, BODY, [over(grazing)]), Some(grazing - 1.8));
+        // Further under the head than the hair is no longer above it.
+        assert_eq!(ceiling(FEET, BODY, [over(1.8 - 2e-4)]), None);
         assert_eq!(ceiling(FEET, BODY, [over(1.7)]), None);
     }
 
