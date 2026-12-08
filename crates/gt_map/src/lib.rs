@@ -1,17 +1,23 @@
 //! A minimap and a full map: the background, dots for the units, the camera's
-//! view, and clicks as world positions.
+//! view, clicks as world positions, and a fog of war over the full map.
 
 mod area;
+mod fog;
 mod outline;
 mod paint;
 mod plugin;
 mod pointer;
+mod survey;
 mod view;
 
 pub use area::MapArea;
+pub use fog::FogStyle;
 pub use plugin::{
-    CloseFullMap, FullMapOpen, Layers, MapBackground, MapCamera, MapClicked, MapDot, MapPlugin,
-    MapPointer, MapStats, MapStyle, MapSystems, Minimap, OpenFullMap, SetMapBackground, map_closed,
-    pointer_off_map,
+    CloseFullMap, FullMap, FullMapChrome, FullMapFrame, FullMapKeys, FullMapOpen, FullMapView,
+    KeySlide, Layers, MapAnchor, MapBackground, MapCamera, MapClicked, MapDot, MapFogLayer, MapHit,
+    MapPlugin, MapPointer, MapStats, MapStyle, MapSurvey, MapSystems, Minimap, OpenFullMap,
+    SetMapBackground, SheetLayer, map_closed, pointer_off_map,
 };
 pub use pointer::MapPanel;
+pub use survey::Survey;
+pub use view::MapView;

@@ -4,10 +4,13 @@ use bevy::asset::RenderAssetUsages;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
+use bevy::ui::RelativeCursorPosition;
 use bevy::ui::widget::NodeImageMode;
 use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
 
-use super::{Config, MapStyle};
+use super::fog::MapFogLayer;
+use super::sheet::SheetLayer;
+use super::{Config, MapHit, MapPlugin};
 use crate::pointer::MapPanel;
 
 /// Put on a UI node of the game's to show the minimap in it. The node is the
@@ -95,11 +98,11 @@ pub(crate) fn spawn_panel(
     parent: &mut ChildSpawnerCommands,
     panel: MapPanel,
     images: &MapImages,
-    style: &MapStyle,
+    config: &MapPlugin,
 ) -> Entity {
     let background = match &images.background {
         Some(image) => ImageNode::new(image.clone()),
-        None => ImageNode::solid_color(style.empty),
+        None => ImageNode::solid_color(config.style.empty),
     };
     let (dots, outline) = match panel {
         MapPanel::Minimap => (&images.mini_dots, &images.mini_outline),
@@ -123,7 +126,14 @@ pub(crate) fn spawn_panel(
                 // The layers let the pointer through to the panel.
                 let mut child = children.spawn((fill_parent(), layer, image, Pickable::IGNORE));
                 if (panel, layer) == (MapPanel::Full, Layer::Background) {
-                    child.insert(Sheet);
+                    child.insert(Sheet).with_children(|sheet| {
+                        let layer = |layer| (fill_parent(), layer, Pickable::IGNORE);
+                        sheet.spawn(layer(SheetLayer::UnderFog));
+                        if config.fog.is_some() {
+                            sheet.spawn((fill_parent(), MapFogLayer, Pickable::IGNORE));
+                        }
+                        sheet.spawn(layer(SheetLayer::OverFog));
+                    });
                 }
             }
         })
@@ -155,8 +165,12 @@ pub(super) fn add_minimap_panels(
         }) {
             continue;
         }
-        commands.entity(minimap).with_children(|parent| {
-            spawn_panel(parent, MapPanel::Minimap, &images, &config.0.style);
+        let mut node = commands.entity(minimap);
+        if config.0.hit == MapHit::Bounds {
+            node.insert_if_new(RelativeCursorPosition::default());
+        }
+        node.with_children(|parent| {
+            spawn_panel(parent, MapPanel::Minimap, &images, &config.0);
         });
     }
 }

@@ -19,7 +19,7 @@ pub enum MapBackground {
     /// The sRGB RGBA at a world point (x, z), painted off-thread.
     Colour(Arc<dyn Fn([f32; 2]) -> [u8; 4] + Send + Sync>),
     /// An image of the whole map, shown as it is: -Z at the top, +X to the
-    /// right.
+    /// right, or the other way round on both for a turned `MapArea`.
     Image(Handle<Image>),
 }
 

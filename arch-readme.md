@@ -829,46 +829,92 @@ let ceiling = rules.ceiling(
 
 | | |
 |---|---|
-| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style }`, built with `MapPlugin::new(area)` |
-| Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }` |
+| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style, full, open_schedule, hit, fog }`, built with `MapPlugin::new(area)` |
+| Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }`, `MapAnchor(world)` |
 | Send | `OpenFullMap`, `CloseFullMap`, `SetMapBackground` |
 | Receive | `MapClicked { at, button, panel, drag }` |
-| Resources | `FullMapOpen`, `MapPointer`, `MapStats { dots, paint_ms }` |
-| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Paint}` sets |
-| Also | `MapArea`, `MapPanel`, `Layers`, `MapStyle`, `MapBackground` |
+| Resources | `FullMapOpen`, `FullMapView`, `MapSurvey` (yours to insert), `MapPointer`, `MapStats { dots, paint_ms }` |
+| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Open, Slide, Paint}` sets; `FullMapFrame`, `FullMapChrome::{Top, Bottom}` and `SheetLayer::{UnderFog, OverFog}` for your nodes |
+| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `MapHit`, `Survey`, `FogStyle`, `Layers`, `MapStyle`, `MapBackground` |
 | Flags | none |
 
 - **One conversion.** The map shows a square of the world, +X to the right and
-  -Z up. `MapClicked::at` and `MapPointer::at` are (world x, world z).
+  -Z up; `MapArea::turned` turns it half round. `MapClicked::at` and
+  `MapPointer::at` are (world x, world z). An image background of your own is
+  shown as it is, so draw it the way round the map is.
+- **The full map's view.** In `FullMap`, `span` is the share of the map the
+  frame shows at zoom 1 (a painted map wider than tall), and the frame's shape
+  and the least zoom (the whole map) follow from it; `home` is the world point
+  it opens on; `drag_pan` is the button that pans, or `None`. `FullMapView`
+  holds the `MapView` (zoom, centre; `to_frame`, `to_map`, `slid`): read it, or
+  write it to move the view (`MapPlugin::home_view` is the one it opens on).
+  Dots and the camera's outline are painted for a square span; on another they
+  stretch.
 - **The game places it.** Spawn a square UI node with `Minimap`; the crate
   fills it and adds no layout (a node that is not square stretches the map).
   The keys are yours: send `OpenFullMap` and `CloseFullMap`; of both in one
   frame, closing wins.
 - **Clicks.** The minimap answers on the press, and again with `drag: true` as
-  the held pointer moves. The full map answers on the release; there a left
-  drag pans and the wheel zooms. Both maps follow one button at a time, ignoring
-  additional presses during a gesture and preferring Left for simultaneous
-  presses. The view is kept between openings.
+  the held pointer moves. The full map answers on the release; there a drag
+  pans (the left one by default) and the wheel zooms. Both maps follow one
+  button at a time, ignoring additional presses during a gesture and preferring
+  Left for simultaneous presses. The view is kept between openings.
 - **Hold your input.** Put `map_closed()` on what the full map covers and
   `pointer_off_map()` on your mouse readers (selection, the camera's drag and
   wheel). A press keeps the pointer where it began until released, so a
   selection box dragged over the minimap stays yours. In a game with `gt_hud`,
   gate world input on its world conditions; `pointer_off_map()` is for a game
   using `gt_map` alone.
-- **The pointer is read through picking:** a layer of yours that covers the
-  minimap takes the pointer from it, and a hidden minimap has none. Hold
-  `MapSystems::Input` only to silence the map for another reason; held,
-  `MapPointer` keeps its value and nothing is sent.
-- **Keys.** The open full map takes `InputFocus` and gives it back on closing
-  only if it still has focus (including its descendants). The caller must not
-  open a lower layer while a higher layer has focus. All focused keyboard events
-  stop at the map; only Escape closes it. `ButtonInput<KeyCode>` still reports
-  raw keys, so an Escape action of your own needs `map_closed()` and must
-  not run on the same press that closed the map.
+- **The pointer is read through picking** by default: a layer of yours that
+  covers the minimap takes the pointer from it, and a hidden minimap has none.
+  With `MapHit::Bounds` it is read from the rectangle of the full map's frame or
+  of your `Minimap` node (`RelativeCursorPosition`, border included), so nothing
+  over them takes it; the full map counts only while open, a minimap only while
+  visible. Hold `MapSystems::Input` only to silence the map for another reason;
+  held, `MapPointer` keeps its value and nothing is sent.
+- **The full map waits hidden** from start-up and opens in place, so its nodes
+  and yours keep their layout between openings. Around its `FullMapFrame`
+  (`height` tall, `span`'s shape, clipped) are two empty slots,
+  `FullMapChrome::Top` and `Bottom`, `gap` pixels off, for your title and hints;
+  `z` is its `GlobalZIndex`. Add your nodes to them after `Startup`. The root
+  node's `Visibility` is the crate's: leave it when hiding your UI (use
+  `Display`, or send `CloseFullMap`).
+- **On the sheet.** Under the full map's background are two `SheetLayer`s that
+  grow and move with the view, under the dots and the outline: put your nodes in
+  one (later children draw on top), after `Startup`. `MapAnchor` holds an
+  absolute node of a layer at a world point (x, z) while its size stays yours.
+- **Fog of war.** Set `fog: Some(FogStyle { dark, light, seed })`, then insert
+  `MapSurvey(Survey::new(min, cell, cells)?)`, a square grid over the world.
+  Reveal with `reveal_around(at, range)`, `reveal_cell` or `reveal_all`: the
+  crate never reveals by itself. Save it with `cells`, load it with
+  `with_cells`; `contains` and `hides` answer your own rules. The fog
+  (`MapFogLayer`, between your two layers) is smoke over every unseen cell of
+  the full map, repainted when it opens or the survey changes; dots, the outline
+  and the minimap are not under it. The fog's image has one texel per `cell`
+  across the *area*: a survey that does not start at the area's `min` (or an
+  area that is not a whole number of cells) gets texels that straddle cells.
+  Removing `MapSurvey` leaves the fog's last picture.
+- **Open and slide.** `KeySlide` (`KeySlide::arrows()`) slides the open map
+  while its keys are held. `MapSystems::Open` then `Slide` run in
+  `open_schedule` (`PostUpdate`); to have the frame your key opens the map count
+  as open for your own systems, set `Update` and order them around your toggle.
+  Hold `Slide` while the keys are for something else, but never `Open`: a close
+  must go through.
+- **Keys.** By default (`FullMapKeys::Hold`) the open full map takes
+  `InputFocus` and gives it back on closing only if it still has focus
+  (including its descendants). A closed map never keeps focus: one that a higher
+  layer hands back to it goes on to what had the keys before the map opened. The
+  caller must not open a lower layer while a higher layer has focus. All focused
+  keyboard events stop at the map; only Escape closes it. `ButtonInput<KeyCode>`
+  still reports raw keys, so an Escape action of your own needs `map_closed()`
+  and must not run on the same press that closed the map. With
+  `FullMapKeys::Pass`, for a map your game's keys go on under, it takes no
+  focus, never writes `InputFocus`, and closes only on `CloseFullMap`.
 - **Painting.** Dots repaint every 100 ms (`repaint_every`), the camera's
   outline when it moves; `MapStats` is for your trace. The background arrives
   by message, as an image or as a colour function painted off-thread.
-- The full map sits at `GlobalZIndex(900)`, under `gt_settings`' screen.
+- The full map sits at `GlobalZIndex(900)` by default, under `gt_settings`'
+  screen.
 - **What it needs:** `DefaultPlugins` with Bevy's `ui_picking` feature (the
   `3d` profile has it), and `multi_threaded` for off-thread colour background
   painting. To be seen, `bevy_ui_render` and a UI camera.
