@@ -66,7 +66,9 @@ impl Reel {
             let target = f32::from(u8::from(card));
             self.card += (target - self.card) * response(card_rate, dt);
         }
-        first_begun..(self.index + 1).min(self.seconds.len())
+        // Both ends capped, so a reel that has run out gives `len..len`.
+        let len = self.seconds.len();
+        first_begun.min(len)..(self.index + 1).min(len)
     }
 
     /// How far through its shot the camera has eased, 0 to 1.
@@ -91,6 +93,8 @@ mod tests {
         assert_eq!(reel.index(), Some(1));
         reel.advance(3.0, 4.0);
         assert_eq!(reel.index(), None, "over");
+        assert_eq!(reel.progress(), 1.0, "the last pose once over");
+        assert_eq!(reel.advance(1.0, 4.0), 2..2, "no shot begins once over");
     }
 
     #[test]
