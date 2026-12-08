@@ -675,7 +675,7 @@ The doc comments there are the reference; this is the map.
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings and the load test, built on `gt_terrain`,
-`gt_collision`, `gt_path`, `gt_camera`, `gt_map` and `gt_hud`. The map is a 4 km square of rolling
+`gt_collision`, `gt_path`, `gt_camera`, `gt_map`, `gt_hud` and `gt_sound`. The map is a 4 km square of rolling
 hills, a mesa with a 60 m cliff, a 230 m ridge with a walkable pass through it at
 z = -400 (so the land west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
@@ -725,6 +725,8 @@ with the default units beside it and the town to the side.
   drawing is not charged to `path_ms`.
 - `--show-collision`: `gt_collision`'s overlay of solids and unit discs.
 - `--no-map`: omits the map plugin, panels and marker tagging for comparison.
+- `--no-sound`: omits `gt_sound`, the clips and the ears for comparison; the game
+  still asks for its cues, and nothing reads them.
 
 **Keys.** W, A, S, D or the window's edge pan, the middle button turns, the
 wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames
@@ -755,11 +757,23 @@ Right click on either orders the selection. Over the minimap, as over a HUD
 panel, selection, orders, building and camera mouse input are held. The full map
 and settings hold the entire orbit rig; settings also hold map input.
 
+**Sound** ([sound.rs](starters/rts/src/sound.rs),
+[cues.rs](starters/rts/src/cues.rs)): the ears (`ears(4.0)`) are at the orbit's
+focus, turned as the camera is, so left and right are the screen's. Six clips are
+synthesized and WAV-encoded in memory (no audio files); Bevy's `wav` feature is
+what makes them playable. The game asks with a `Cue` message: select, order,
+refused, build and raze answer the player (mouse, keys, maps and `--script`
+alike), flat and at priority 2; each unit's `Arrived` sounds where the unit
+stands, at priority 0, silent 400 m from the ears. So a wander's many orders are
+one order cue, and thousands of arrivals are at most 16 voices. An observer on
+`Add<Loudness>` puts every voice on the `effects` volume channel.
+
 **The `--trace-frames` columns** ([show.rs](starters/rts/src/show.rs), in this
 order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
 `pair_tests`, `max_overlap`, `plans_queued`, `plan_ms`, `field_mb`, `steer_ms`,
 `main_ms`, `sim_ms`, `collision_ms`, `path_ms`, `move_ms`, `refill_ms`, `moving`,
-`in_blocked`, `stuck`, `map_ms`, `map_dots`.
+`in_blocked`, `stuck`, `map_ms`, `map_dots`, `sound_ms`, `sound_requested`,
+`voices`.
 
 - `main_ms` is the whole main-world update, `First` to `Last`, wall time: the
   render world and its wait for presentation are **not** in it, while any wait
@@ -782,6 +796,9 @@ order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
   repaint's dot count. Both are zero with `--no-map`. Compare p99 `main_ms`
   at 5,000 units against that baseline: at most 1 ms for minimap, 2 ms with
   full map open; report mean and max `map_ms` too.
+- `sound_ms` is `gt_sound`'s pick of the frame's voices, `sound_requested` the
+  requests it read and `voices` those alive. All three are empty with
+  `--no-sound`.
 
 ## The shape of a game
 

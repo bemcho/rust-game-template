@@ -2,6 +2,7 @@
 //! starter. Make it your own here; `main.rs` only starts the app.
 
 mod buildings;
+mod cues;
 mod hud;
 mod input;
 mod land;
@@ -13,6 +14,7 @@ mod script;
 mod select;
 mod show;
 pub mod sites;
+mod sound;
 mod spawn;
 mod units;
 mod walk;
@@ -46,6 +48,7 @@ use crate::minimap::ClickedFocus;
 use crate::nav::{GridReady, add_nav};
 use crate::play::add_play;
 use crate::show::{COLUMNS, add_show};
+use crate::sound::{CHANNEL, add_sound};
 use crate::units::add_units;
 
 /// Names the data folder: `<data>/<GAME_ID>/`, with `settings.txt`.
@@ -168,6 +171,7 @@ impl Plugin for RtsPlugin {
         add_hud(app);
         minimap::add_minimap(app, args);
         add_show(app, args);
+        add_sound(app, args);
         // A layer covering the window takes the mouse and keys, so the camera
         // takes none; over a HUD panel or the minimap the mouse is theirs.
         app.configure_sets(
@@ -183,9 +187,8 @@ impl Plugin for RtsPlugin {
     }
 }
 
-/// The settings: the actions and their default keys, a volume channel (this
-/// starter plays no sound), the quality ladder's rungs as graphics presets and
-/// the first run's window.
+/// The settings: the actions and their default keys, the cues' volume channel,
+/// the quality ladder's rungs as graphics presets and the first run's window.
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
     SettingsPlugin::from_args(args, GAME_ID)
         .action("jump", Action::Jump, Binding::Key(KeyCode::KeyJ))
@@ -202,7 +205,7 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .label("jump", "Jump 1.5 km")
         .label("whole_map", "Whole map")
         .label("settings", "Settings")
-        .volume_channel("effects", "Effects")
+        .volume_channel(CHANNEL, "Effects")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .defaults(Defaults {
             display: DisplaySettings {

@@ -17,6 +17,7 @@ use gt_terrain::{Ground, Layout, TerrainHeights};
 use crate::buildings::Building;
 use crate::hud::HudNote;
 use crate::input::{Selected, send_order};
+use crate::sound::Cue;
 use crate::units::UnitKind;
 use crate::{Action, AppState, BeforePathPlanning};
 
@@ -131,6 +132,10 @@ fn toggle_map(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the click, what it moves or orders, and the answer"
+)]
 fn map_clicks(
     mut clicks: MessageReader<MapClicked>,
     mut cameras: Query<&mut OrbitCamera>,
@@ -139,6 +144,7 @@ fn map_clicks(
     mut notes: MessageWriter<HudNote>,
     mut close: MessageWriter<CloseFullMap>,
     mut clicked: ResMut<ClickedFocus>,
+    mut cues: MessageWriter<Cue>,
 ) {
     for click in clicks.read() {
         let [x, z] = click.at.to_array();
@@ -157,7 +163,7 @@ fn map_clicks(
                 }
             }
             MouseButton::Right if !click.drag => {
-                send_order(click.at, &selected, &mut orders, &mut notes);
+                send_order(click.at, &selected, &mut orders, &mut notes, &mut cues);
             }
             _ => {}
         }
@@ -238,6 +244,7 @@ mod tests {
         ]))
         .add_message::<MoveOrder>()
         .add_message::<HudNote>()
+        .add_message::<Cue>()
         .add_systems(
             PreUpdate,
             dispatch_focused_input::<KeyboardInput>.after(bevy::input::InputSystems),

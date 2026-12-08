@@ -9,8 +9,10 @@ use gt_path::{MoveOrder, NavGrid, PathSystems};
 use gt_terrain::TerrainHeights;
 
 use crate::buildings::{Building, BuildingLook, building_at, spawn_building};
+use crate::cues::CueKind;
 use crate::script::{Act, Event, Who};
 use crate::sites::{Site, WANDER_HIGH, WANDER_LOW};
+use crate::sound::Cue;
 use crate::spawn::wander_targets;
 use crate::units::{UnitKind, UnitLook, spawn_units};
 use crate::{AppState, BeforePathPlanning};
@@ -73,6 +75,7 @@ struct Stage<'w, 's> {
     buildings: Query<'w, 's, (), With<Building>>,
     units: Query<'w, 's, (Entity, &'static UnitKind)>,
     orders: MessageWriter<'w, MoveOrder>,
+    cues: MessageWriter<'w, Cue>,
     cameras: Query<'w, 's, &'static mut OrbitCamera>,
     open_map: Option<ResMut<'w, Messages<OpenFullMap>>>,
     close_map: Option<ResMut<'w, Messages<CloseFullMap>>>,
@@ -140,6 +143,12 @@ impl Stage<'_, '_> {
     fn order(&mut self, units: Vec<Entity>, to: [f32; 2]) {
         let [x, z] = to;
         info!("Ordered {} units to ({x:.0}, {z:.0})", units.len());
+        // The same cues as the mouse's.
+        self.cues.write(Cue::flat(if units.is_empty() {
+            CueKind::Refused
+        } else {
+            CueKind::Order
+        }));
         self.orders.write(MoveOrder {
             units,
             to: to.into(),
@@ -168,6 +177,7 @@ impl Stage<'_, '_> {
         );
         let [x, z] = site.at;
         info!("Placed a building at ({x:.0}, {z:.0})");
+        self.cues.write(Cue::flat(CueKind::Build));
     }
 
     fn raze(&mut self, at: [f32; 2]) {
@@ -176,8 +186,12 @@ impl Stage<'_, '_> {
             Some(building) => {
                 self.commands.entity(building).despawn();
                 info!("Removed a building at ({x:.0}, {z:.0})");
+                self.cues.write(Cue::flat(CueKind::Raze));
             }
-            None => warn!("No building at ({x:.0}, {z:.0})"),
+            None => {
+                warn!("No building at ({x:.0}, {z:.0})");
+                self.cues.write(Cue::flat(CueKind::Refused));
+            }
         }
     }
 
@@ -192,7 +206,7 @@ impl Stage<'_, '_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use bevy::state::app::StatesPlugin;
@@ -209,7 +223,7 @@ mod tests {
 
     /// A flat map of 512 m in play, running `script`, in frames of 100 ms: the
     /// first update starts the script's clock, and the eleventh is 1 s later.
-    fn app(script: &str) -> App {
+    pub(crate) fn app(script: &str) -> App {
         let map = Layout {
             size: 512.0,
             ..Layout::default()
@@ -228,6 +242,7 @@ mod tests {
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             100,
         )));
+        app.add_message::<Cue>();
         add_nav(&mut app);
         add_units(&mut app);
         add_play(&mut app, parse(script).expect("a good script"));
@@ -235,7 +250,7 @@ mod tests {
     }
 
     /// Runs `frames` updates and returns the orders sent in them.
-    fn run(app: &mut App, frames: usize) -> Vec<(Vec<Entity>, Vec2)> {
+    pub(crate) fn run(app: &mut App, frames: usize) -> Vec<(Vec<Entity>, Vec2)> {
         let mut sent = Vec::new();
         for _ in 0..frames {
             app.update();
