@@ -57,6 +57,8 @@ pub enum Act {
     Raze { at: [f32; 2] },
     /// `look <X> <Z> <DIST>`: looks at the point from `distance` metres.
     Look { at: [f32; 2], distance: f32 },
+    /// `map open|close`: shows or hides the full map.
+    Map { open: bool },
 }
 
 /// Which units an order is for.
@@ -154,6 +156,8 @@ fn parse_act(verb: &str, words: &[&str]) -> Result<Act, String> {
             },
         },
         ("wander", []) => Act::Wander,
+        ("map", ["open"]) => Act::Map { open: true },
+        ("map", ["close"]) => Act::Map { open: false },
         ("build", [x, z, width, depth, rest @ ..]) if rest.len() <= 1 => {
             let size = point(width, depth)?;
             if !size.iter().all(|&side| side > 0.0 && side <= MAX_BUILDING) {
@@ -203,6 +207,18 @@ mod tests {
 
     fn event(at_s: f32, act: Act) -> Event {
         Event { at_s, act }
+    }
+
+    #[test]
+    fn map_events_open_and_close() {
+        assert_eq!(
+            parse("2 map open; 4 map close").unwrap(),
+            [
+                event(2.0, Act::Map { open: true }),
+                event(4.0, Act::Map { open: false })
+            ]
+        );
+        assert!(parse("2 map toggle").is_err());
     }
 
     #[test]

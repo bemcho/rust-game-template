@@ -6,6 +6,7 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use gt_collision::{CollisionStats, CollisionSystems};
 use gt_gpu::{GpuFrameTime, GpuQuality};
+use gt_map::{MapStats, MapSystems};
 use gt_path::{NavOrder, NavStats, PathSystems};
 use gt_playtest::{FrameTraceSystems, TraceColumns};
 use gt_terrain::{TerrainHeights, TerrainStats, TerrainSystems};
@@ -39,6 +40,8 @@ pub(crate) const COLUMNS: &[&str] = &[
     "moving",
     "in_blocked",
     "stuck",
+    "map_ms",
+    "map_dots",
 ];
 
 /// The flag that draws the paths the units are following.
@@ -103,7 +106,12 @@ pub(crate) fn add_show(app: &mut App, args: &[String]) {
         )
         .add_systems(Update, end_path.after(PathSystems).before(move_units))
         .add_systems(Update, end_sim.after(move_units))
-        .add_systems(PostUpdate, fill_trace_columns.after(TerrainSystems))
+        .add_systems(
+            PostUpdate,
+            fill_trace_columns
+                .after(TerrainSystems)
+                .after(MapSystems::Paint),
+        )
         .add_systems(Last, end_main.before(FrameTraceSystems));
     if paths_shown(args) {
         // After the end stamp, so that drawing is not charged to `path_ms`.
@@ -172,6 +180,7 @@ fn fill_trace_columns(
     nav: Res<NavStats>,
     moves: Res<MoveStats>,
     refill: Res<RefillStats>,
+    map: Option<Res<MapStats>>,
     ordered: Query<(), With<NavOrder>>,
     spans: Res<Spans>,
     mut columns: ResMut<TraceColumns>,
@@ -211,6 +220,9 @@ fn fill_trace_columns(
     columns.set("moving", ordered.iter().count());
     columns.set("in_blocked", moves.in_blocked);
     columns.set("stuck", moves.stuck);
+    let map = map.as_deref().copied().unwrap_or_default();
+    columns.set("map_ms", format_args!("{:.2}", map.paint_ms));
+    columns.set("map_dots", map.dots);
 }
 
 /// Draws each planned path once, 0.6 m over the ground: units of one order
@@ -324,8 +336,27 @@ mod tests {
                 "moving",
                 "in_blocked",
                 "stuck",
+                "map_ms",
+                "map_dots",
             ]
         );
+    }
+
+    #[test]
+    fn map_columns_report_painting_and_the_no_map_baseline() {
+        let scratch = Scratch::new("map-columns");
+        let (mut app, path) = trace_app(&scratch, |_| {});
+        app.update();
+        app.insert_resource(MapStats {
+            dots: 42,
+            paint_ms: 0.25,
+        });
+        app.update();
+        let rows = rows(&path);
+        assert_eq!(cell(&rows[0], "map_ms"), "0.00");
+        assert_eq!(cell(&rows[0], "map_dots"), "0");
+        assert_eq!(cell(&rows[1], "map_ms"), "0.25");
+        assert_eq!(cell(&rows[1], "map_dots"), "42");
     }
 
     #[test]

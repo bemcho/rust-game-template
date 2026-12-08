@@ -116,7 +116,7 @@ The doc comments there are the reference; this is the map.
 |---|---|
 | Plugin | `OrbitCameraPlugin { turn_keys }` |
 | Component | `OrbitCamera(Orbit)`, on a camera the game spawns; `OrbitControls` on the same entity (added by default) |
-| Hooks | `Orbit`'s focus, angles, distance and their limits; `OrbitControls`; the `OrbitCameraSystems` and `OrbitCameraAdjust` sets |
+| Hooks | `Orbit`'s focus, angles, distance and their limits; `OrbitControls`; the `OrbitCameraSystems`, `OrbitCameraMouse` and `OrbitCameraAdjust` sets |
 | Flags | none |
 
 - By default left-drag rotates, middle or Shift+left drag pans, the wheel
@@ -139,7 +139,8 @@ The doc comments there are the reference; this is the map.
   wants the input:
   `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`. A held rig
   neither drags, zooms, nor pans with keys or the edge, and leaves the camera
-  transform alone.
+  transform alone. Hold just `OrbitCameraMouse` (inside the rig set) to
+  stop drag and wheel without stopping key/edge pan or placement.
 - Put game-specific orbit constraints in `OrbitCameraAdjust` in `PostUpdate`:
   it runs after all camera input and before camera placement, inside the same
   held-rig condition. Systems that read the placed camera's local transform
@@ -569,7 +570,8 @@ The doc comments there are the reference; this is the map.
   only if it still has focus (including its descendants). The caller must not
   open a lower layer while a higher layer has focus. All focused keyboard events
   stop at the map; only Escape closes it. `ButtonInput<KeyCode>` still reports
-  raw keys, so an Escape action of your own needs `map_closed()`.
+  raw keys, so an Escape action of your own needs `map_closed()` and must
+  not run on the same press that closed the map.
 - **Painting.** Dots repaint every 100 ms (`repaint_every`), the camera's
   outline when it moves; `MapStats` is for your trace. The background arrives
   by message, as an image or as a colour function painted off-thread.
@@ -581,13 +583,13 @@ The doc comments there are the reference; this is the map.
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings and the load test, built on `gt_terrain`,
-`gt_collision`, `gt_path` and `gt_camera`. The map is a 4 km square of rolling
+`gt_collision`, `gt_path`, `gt_camera` and `gt_map`. The map is a 4 km square of rolling
 hills, a mesa with a 60 m cliff, a 230 m ridge with a walkable pass through it at
 z = -400 (so the land west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
 with the default units beside it and the town to the side.
 
-**How it wires the three crates**
+**How it wires the crates**
 
 - **One fill closure everywhere** ([walk.rs](starters/rts/src/walk.rs)): the
   slope from `gt_terrain` and the footprints `gt_collision` reports in a
@@ -620,30 +622,43 @@ with the default units beside it and the town to the side.
   Without the flag, 200 stand by the start view.
 - `--script <EVENTS>`: what to do and when, so a walk or a load test repeats
   exactly. Events are separated by `;`, each `<seconds> <verb> <arguments>`, in
-  seconds of real time since the game began to play. Seven verbs:
+  seconds of real time since the game began to play. Eight verbs:
   `spawn N X Z [EVERY=5]` (a lattice of 5 m spots), `stack N X Z [EVERY=5]` (all
   on one point), `order X Z [all|small|large]`, `wander` (all units, in groups
   of 100, to seeded points of the area around the pad), `build X Z W D [YAW]`,
-  `raze X Z`, and `look X Z DIST` (the camera's focus and distance).
+  `raze X Z`, `look X Z DIST` (the camera's focus and distance), and
+  `map open|close` (the full map).
 - `--show-paths`: draws each order's plan on the ground as a line 0.6 m above it,
   once per shared field. In `Update`, after the path span's end stamp, so the
   drawing is not charged to `path_ms`.
 - `--show-collision`: `gt_collision`'s overlay of solids and unit discs.
+- `--no-map`: omits the map plugin, panels and marker tagging for comparison.
 
 **Keys.** W, A, S, D or the window's edge pan, the middle button turns, the
-wheel zooms, J jumps 1.5 km along x (back when that is off the map), M frames the
-whole map centred and nearly top-down and again restores the view before it, Esc
-opens the settings. Left-click picks a unit, left-drag boxes any on screen, Shift
+wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames the
+whole map centred and nearly top-down and again restores the view before it, M
+toggles the full map, and Esc closes the full map first or opens settings. Left-click picks a unit, left-drag boxes any on screen, Shift
 adds to the selection, right-click orders the selected units to the ground under
 the pointer, B places a 20 m x 12 m building at it and X removes the building
 under it. A building is never moved: it is razed and built, or the solid index
 would report the move as one rectangle over both places.
 
+**Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
+12 px from the bottom-right edges, coloured from the ground height and slope,
+with blue small units, orange large units, grey buildings and the camera
+outline at the orbit focus height. The minimap jumps on left press or drag;
+the full map jumps and closes on left click, pans on drag and zooms on wheel.
+Right click on either orders the selection. Map pointer ownership holds world
+selection, orders, building and camera mouse input. The full map and settings
+hold the entire orbit rig; settings also hold map input. The starter remembers
+whether the map was open before input so Escape cannot open settings on the
+same press.
+
 **The `--trace-frames` columns** ([show.rs](starters/rts/src/show.rs), in this
 order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
 `pair_tests`, `max_overlap`, `plans_queued`, `plan_ms`, `field_mb`, `steer_ms`,
 `main_ms`, `sim_ms`, `collision_ms`, `path_ms`, `move_ms`, `refill_ms`, `moving`,
-`in_blocked`, `stuck`.
+`in_blocked`, `stuck`, `map_ms`, `map_dots`.
 
 - `main_ms` is the whole main-world update, `First` to `Last`, wall time: the
   render world and its wait for presentation are **not** in it, while any wait
@@ -662,6 +677,10 @@ order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
   repeated), `field_mb` is the planning fields' memory, and `in_blocked` and
   `stuck` are units that found themselves in blocked ground and those that found
   no way out of it.
+- `map_ms` is the frame's map painting time; `map_dots` is the last minimap
+  repaint's dot count. Both are zero with `--no-map`. Compare p99 `main_ms`
+  at 5,000 units against that baseline: at most 1 ms for minimap, 2 ms with
+  full map open; report mean and max `map_ms` too.
 
 ## The shape of a game
 
@@ -753,11 +772,11 @@ other:
 
 | Layer | Pointer | Keys | Today |
 |---|---|---|---|
-| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | Not wired: no starter uses `gt_hud`; they hold their input with `settings_closed()` |
+| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | RTS holds world input with map and settings conditions; neither starter uses `gt_hud` |
 | Game HUD | Its nodes block; buttons are `bevy_ui_widgets` | Pass down | No starter has one |
-| `gt_map` minimap | Its panel blocks | Pass down | Not in the workspace |
-| `gt_map` full map | Covers the window | Takes focus, Escape closes | Not in the workspace |
-| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Blocks the pointer, but takes no focus: `keys_on_world()` stays true under it, so keep `settings_closed()` on world input |
+| `gt_map` minimap | Its panel blocks | Pass down | Wired in RTS |
+| `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
+| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS keeps `settings_closed()` on world and map input |
 
 ## How to add a stock crate
 

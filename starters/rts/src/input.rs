@@ -11,6 +11,7 @@ use gt_settings::{Actions, settings_closed};
 use gt_terrain::TerrainHeights;
 
 use crate::buildings::{Building, BuildingLook, building_at, spawn_building};
+use crate::minimap::world_pointer;
 use crate::select::{PICK_SLACK, in_box, is_drag, pick};
 use crate::sites::Site;
 use crate::units::{UnitKind, UnitLook};
@@ -46,7 +47,8 @@ pub(crate) fn add_input(app: &mut App) {
             .before(PathSystems)
             .in_set(BeforePathPlanning)
             .run_if(in_state(AppState::Playing))
-            .run_if(settings_closed()),
+            .run_if(settings_closed())
+            .run_if(world_pointer()),
     );
 }
 
@@ -67,7 +69,8 @@ fn add_interactions(app: &mut App) {
                 .before(PathSystems)
                 .in_set(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing))
-                .run_if(settings_closed()),
+                .run_if(settings_closed())
+                .run_if(world_pointer()),
         )
         .add_systems(
             Update,
@@ -75,7 +78,7 @@ fn add_interactions(app: &mut App) {
                 .before(select)
                 .in_set(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing))
-                .run_if(not(settings_closed())),
+                .run_if(not(settings_closed().and_then(world_pointer()))),
         );
 }
 
@@ -108,7 +111,7 @@ fn make_drag_box(mut commands: Commands) {
     ));
 }
 
-/// A settings screen interrupts a gesture; don't finish it on the other side.
+/// A map or settings screen interrupts a gesture; don't finish it on the other side.
 fn cancel_drag(mut boxes: Query<(&mut DragBox, &mut Node)>) {
     for (mut drag, mut node) in &mut boxes {
         if drag.0.is_some() {
@@ -213,6 +216,15 @@ fn order_selected(
     let Some(to) = pointer.ground else {
         return;
     };
+    send_order(to, &selected, &mut orders);
+}
+
+/// Send and log the same selection order for world and map clicks.
+pub(crate) fn send_order(
+    to: Vec2,
+    selected: &Query<Entity, (With<UnitKind>, With<Selected>)>,
+    orders: &mut MessageWriter<MoveOrder>,
+) {
     let mut units: Vec<_> = selected.iter().collect();
     if units.is_empty() {
         return;
@@ -430,6 +442,21 @@ mod tests {
         // Adding a unit again does not change the selection.
         click(&mut app, Vec2::ZERO);
         assert_eq!(selected(&mut app), both);
+    }
+
+    #[test]
+    fn selection_waits_while_the_pointer_is_on_the_map() {
+        let scratch = Scratch::new("select-map");
+        let mut app = app(&scratch);
+        let a = unit(&mut app, Vec2::ZERO);
+        unit(&mut app, Vec2::new(10.0, 0.0));
+        app.world_mut().entity_mut(a).insert(Selected);
+        app.insert_resource(gt_map::MapPointer {
+            panel: Some(gt_map::MapPanel::Minimap),
+            at: Some(Vec2::new(10.0, 0.0)),
+        });
+        click(&mut app, Vec2::new(10.0, 0.0));
+        assert_eq!(selected(&mut app), [a]);
     }
 
     #[test]

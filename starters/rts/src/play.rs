@@ -4,6 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use gt_camera::OrbitCamera;
 use gt_collision::SolidIndex;
+use gt_map::{CloseFullMap, OpenFullMap};
 use gt_path::{MoveOrder, NavGrid, PathSystems};
 use gt_terrain::TerrainHeights;
 
@@ -73,6 +74,8 @@ struct Stage<'w, 's> {
     units: Query<'w, 's, (Entity, &'static UnitKind)>,
     orders: MessageWriter<'w, MoveOrder>,
     cameras: Query<'w, 's, &'static mut OrbitCamera>,
+    open_map: Option<ResMut<'w, Messages<OpenFullMap>>>,
+    close_map: Option<ResMut<'w, Messages<CloseFullMap>>>,
 }
 
 impl Stage<'_, '_> {
@@ -93,6 +96,15 @@ impl Stage<'_, '_> {
             }),
             Act::Raze { at } => self.raze(at),
             Act::Look { at, distance } => self.look(at, distance),
+            Act::Map { open } => {
+                if open {
+                    if let Some(messages) = &mut self.open_map {
+                        messages.write(OpenFullMap);
+                    }
+                } else if let Some(messages) = &mut self.close_map {
+                    messages.write(CloseFullMap);
+                }
+            }
         }
     }
 
