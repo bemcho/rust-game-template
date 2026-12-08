@@ -96,16 +96,22 @@ impl Survey {
         self.seen.fill(true);
     }
 
-    /// Sees every cell whose middle is within `range` metres of `at`.
+    /// Sees every cell whose middle is within `range` metres of `at`: all of
+    /// them for an infinite range, none for one that is not a number.
     pub fn reveal_around(&mut self, at: [f32; 2], range: f32) {
+        // The cast and the saturating steps keep a huge range from overflowing,
+        // and the clamp to the grid keeps the loops no longer than it.
         let reach = (range / self.cell).ceil() as i32;
-        let centre: [i32; 2] =
-            std::array::from_fn(|i| ((at[i] - self.min[i]) / self.cell).floor() as i32);
-        for z in -reach..=reach {
-            for x in -reach..=reach {
-                let step = [x, z];
+        let [columns, rows] = std::array::from_fn(|i| {
+            let centre = ((at[i] - self.min[i]) / self.cell).floor() as i32;
+            let last = self.cells as i32 - 1;
+            centre.saturating_sub(reach).max(0)..=centre.saturating_add(reach).min(last)
+        });
+        for row in rows {
+            for column in columns.clone() {
+                let cell = [column, row];
                 let middle: [f32; 2] = std::array::from_fn(|i| {
-                    (centre[i] + step[i]) as f32 * self.cell + self.cell * 0.5 + self.min[i]
+                    cell[i] as f32 * self.cell + self.cell * 0.5 + self.min[i]
                 });
                 let (dx, dz) = (middle[0] - at[0], middle[1] - at[1]);
                 if (dx * dx + dz * dz).sqrt() <= range
@@ -155,6 +161,25 @@ mod tests {
         }
         for (column, row) in [(55, 50), (54, 53)] {
             assert!(survey.hides(middle(column, row)), "{column}, {row}");
+        }
+    }
+
+    #[test]
+    fn a_range_that_is_not_finite_neither_hangs_nor_panics() {
+        for range in [f32::INFINITY, f32::MAX] {
+            let mut survey = grid();
+            survey.reveal_around([0.0, 0.0], range);
+            assert!(survey.cells().all(|seen| seen), "{range}");
+        }
+        for range in [f32::NAN, f32::NEG_INFINITY, f32::MIN] {
+            let mut survey = grid();
+            survey.reveal_around([0.0, 0.0], range);
+            assert!(survey.cells().all(|seen| !seen), "{range}");
+        }
+        for at in [[f32::NAN; 2], [f32::INFINITY; 2], [f32::MIN; 2]] {
+            let mut survey = grid();
+            survey.reveal_around(at, 150.0);
+            assert!(survey.cells().all(|seen| !seen), "{at:?}");
         }
     }
 

@@ -25,7 +25,9 @@ pub struct OpenFullMap;
 #[derive(Message, Clone, Copy, Debug, Default)]
 pub struct CloseFullMap;
 
-/// Present while the full map is open.
+/// Present while the full map is open. The map knows it is open by its root
+/// node's `Visibility`, which is the crate's alone: a game that hides its UI
+/// leaves it as it is (use `Display`, or send [`CloseFullMap`]).
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct FullMapOpen;
 
@@ -74,33 +76,35 @@ pub(super) fn open_and_close(
     let Ok((root, mut map, mut visibility)) = roots.single_mut() else {
         return;
     };
-    let shown = *visibility != Visibility::Hidden;
+    let mut shown = *visibility != Visibility::Hidden;
     let holds_keys = config.0.full.keys == FullMapKeys::Hold;
     if shown && close {
         *visibility = Visibility::Hidden;
         commands.remove_resource::<FullMapOpen>();
-        // Do not take focus from a higher layer that opened over the map.
-        let has_focus = || {
-            focus.get().is_some_and(|entity| {
-                entity == root || parents.iter_ancestors(entity).any(|parent| parent == root)
-            })
-        };
-        if holds_keys && has_focus() {
-            let alive = |&previous: &Entity| commands.get_entity(previous).is_ok();
-            match map.previous_focus.filter(alive) {
-                Some(previous) => focus.set(previous, FocusCause::Navigated),
-                None => focus.clear(),
-            }
-        }
+        shown = false;
     } else if !shown && open && !close {
         *visibility = Visibility::Inherited;
         commands.insert_resource(FullMapOpen);
+        shown = true;
         // The repaints run after this: the dots show at once, not on the next
         // tick.
         view.set_changed();
         if holds_keys {
             map.previous_focus = focus.get();
             focus.set(root, FocusCause::Navigated);
+        }
+    }
+    // A closed map never keeps the focus, also one that a higher layer, opened
+    // over the map, hands back to it later. A focus elsewhere is left alone.
+    let in_map = |entity: Entity| {
+        entity == root || parents.iter_ancestors(entity).any(|parent| parent == root)
+    };
+    if !shown && holds_keys && focus.get().is_some_and(in_map) {
+        let usable =
+            |&previous: &Entity| commands.get_entity(previous).is_ok() && !in_map(previous);
+        match map.previous_focus.filter(usable) {
+            Some(previous) => focus.set(previous, FocusCause::Navigated),
+            None => focus.clear(),
         }
     }
 }
@@ -674,19 +678,69 @@ mod tests {
         assert_eq!(focus(&app), Some(own));
     }
 
+    /// Gives a node of the map what visibility propagation, which does not run
+    /// here, would give it.
+    fn inherit_from_map(app: &mut App, node: Entity) {
+        let inherited = match visibility(app) {
+            Visibility::Hidden => InheritedVisibility::HIDDEN,
+            _ => InheritedVisibility::VISIBLE,
+        };
+        app.world_mut().entity_mut(node).insert(inherited);
+    }
+
     #[test]
     fn a_closed_map_is_not_reached_by_tab() {
         let (mut app, window) = app();
         let group = app.world_mut().spawn(TabGroup::default()).id();
         let first = app.world_mut().spawn((TabIndex(0), ChildOf(group))).id();
         let last = app.world_mut().spawn((TabIndex(1), ChildOf(group))).id();
-        set_focus(&mut app, Some(last));
+        // A button of the game's in a slot of the map, next in tab order.
+        let (_, [_, _, slot]) = layout(&mut app);
+        app.world_mut().entity_mut(slot).insert(TabGroup::new(1));
+        let button = (Node::default(), TabIndex(0), ChildOf(slot));
+        let button = app.world_mut().spawn(button).id();
+        for (shown, next) in [(true, button), (false, first)] {
+            if shown {
+                open(&mut app);
+            } else {
+                close(&mut app);
+            }
+            inherit_from_map(&mut app, button);
+            set_focus(&mut app, Some(last));
+            key(&mut app, window, KeyCode::Tab, ButtonState::Pressed, false);
+            assert_eq!(focus(&app), Some(next), "shown: {shown}");
+            key(&mut app, window, KeyCode::Tab, ButtonState::Released, false);
+        }
+    }
+
+    #[test]
+    fn a_focus_handed_back_to_the_closed_map_goes_on_to_the_earlier_one() {
+        let (mut app, window) = app();
+        set_focus(&mut app, Some(window));
         open(&mut app);
-        escape(&mut app, window);
-        assert!(!is_open(&app));
-        assert_eq!(focus(&app), Some(last));
-        key(&mut app, window, KeyCode::Tab, ButtonState::Pressed, false);
-        assert_eq!(focus(&app), Some(first));
+        let map = root(&mut app);
+        let child = app.world_mut().spawn(ChildOf(map)).id();
+        let above = app.world_mut().spawn_empty().id();
+        set_focus(&mut app, Some(above));
+        close(&mut app);
+        for handed_back in [map, child] {
+            // The higher layer closes and returns the focus it found.
+            set_focus(&mut app, Some(handed_back));
+            app.update();
+            assert_eq!(focus(&app), Some(window));
+        }
+    }
+
+    #[test]
+    fn closing_never_returns_the_focus_into_the_map() {
+        let (mut app, _) = app();
+        let map = root(&mut app);
+        let child = app.world_mut().spawn(ChildOf(map)).id();
+        app.world_mut().write_message(OpenFullMap);
+        set_focus(&mut app, Some(child));
+        app.update();
+        close(&mut app);
+        assert_eq!(focus(&app), None);
     }
 
     #[test]

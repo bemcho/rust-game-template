@@ -24,8 +24,16 @@ impl Default for MapView {
 }
 
 impl MapView {
-    /// The view as given. Each `span` is above 0 and at most 1.
+    /// The view as given. Each `span` is above 0 and at most 1; any other
+    /// value is taken as 1.
     pub fn new(span: [f32; 2], zoom: f32, centre: [f32; 2]) -> MapView {
+        let span = span.map(|share| {
+            if share > 0.0 && share <= 1.0 {
+                share
+            } else {
+                1.0
+            }
+        });
         MapView { zoom, centre, span }
     }
 
@@ -180,6 +188,17 @@ mod tests {
         assert!(close(moved.to_map([0.5, 0.5]), p));
         // Nothing to pan at zoom 1.
         assert_eq!(MapView::default().panned([0.3, 0.3]), MapView::default());
+    }
+
+    #[test]
+    fn an_unusable_span_is_taken_as_one() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.5, 2.0] {
+            let view = MapView::new([bad; 2], 1.0, [0.5, 0.5]);
+            assert_eq!(view, MapView::default(), "{bad}");
+            assert_eq!(view.zoomed(1.0, [0.5, 0.5], 4.0).span(), [1.0; 2]);
+        }
+        let half = MapView::new([f32::NAN, 0.5], 1.0, [0.5, 0.5]);
+        assert_eq!(half.span(), [1.0, 0.5]);
     }
 
     #[test]

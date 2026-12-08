@@ -44,8 +44,8 @@ const DOT: RangeInclusive<u32> = 1..=16;
 
 /// A minimap in every [`Minimap`] node and a full map on [`OpenFullMap`], both
 /// showing the square `area`. Add it after `DefaultPlugins`. The game needs
-/// Bevy's `ui_picking` feature, through which the pointer is read unless `hit`
-/// says otherwise.
+/// Bevy's `ui_picking` feature whatever `hit` says: with [`MapHit::Bounds`] the
+/// pointer is not read through picking, but its `HoverMap` must still exist.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapPlugin {
     /// The world square the map shows.
@@ -77,7 +77,7 @@ pub struct MapPlugin {
 }
 
 /// What has been seen, for the fog of war. The game inserts it and reveals; the
-/// map only reads it.
+/// map only reads it. Removing it leaves the fog's last picture on the map.
 #[derive(Resource, Clone, Debug, PartialEq, Deref, DerefMut)]
 pub struct MapSurvey(pub Survey);
 
@@ -244,8 +244,9 @@ impl MapPlugin {
         }
     }
 
-    /// The full map's view before the game or the player moves it.
-    fn home_view(&self) -> MapView {
+    /// The full map's view before the game or the player moves it, for a game
+    /// that wants to put it back.
+    pub fn home_view(&self) -> MapView {
         let MapArea { min, size, .. } = self.area;
         let home = self.full.home.unwrap_or(min.map(|v| v + size / 2.0));
         MapView::new(self.full.span, 1.0, self.area.to_share(home)).on_map()

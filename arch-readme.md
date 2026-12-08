@@ -774,13 +774,14 @@ The doc comments there are the reference; this is the map.
   -Z up; `MapArea::turned` turns it half round. `MapClicked::at` and
   `MapPointer::at` are (world x, world z). An image background of your own is
   shown as it is, so draw it the way round the map is.
-- **The full map's view.** In `FullMap`, `span` is the
-  share of the map the frame shows at zoom 1 (a painted map wider than tall),
-  and the frame's shape and the least zoom (the whole map) follow from it;
-  `home` is the world point it opens on; `drag_pan` is the button that pans, or
-  `None`. `FullMapView` holds the `MapView` (zoom, centre; `to_frame`, `to_map`,
-  `slid`): read it, or write it to move the view. Dots and the camera's outline
-  are painted for a square span; on another they stretch.
+- **The full map's view.** In `FullMap`, `span` is the share of the map the
+  frame shows at zoom 1 (a painted map wider than tall), and the frame's shape
+  and the least zoom (the whole map) follow from it; `home` is the world point
+  it opens on; `drag_pan` is the button that pans, or `None`. `FullMapView`
+  holds the `MapView` (zoom, centre; `to_frame`, `to_map`, `slid`): read it, or
+  write it to move the view (`MapPlugin::home_view` is the one it opens on).
+  Dots and the camera's outline are painted for a square span; on another they
+  stretch.
 - **The game places it.** Spawn a square UI node with `Minimap`; the crate
   fills it and adds no layout (a node that is not square stretches the map).
   The keys are yours: send `OpenFullMap` and `CloseFullMap`; of both in one
@@ -807,7 +808,9 @@ The doc comments there are the reference; this is the map.
   and yours keep their layout between openings. Around its `FullMapFrame`
   (`height` tall, `span`'s shape, clipped) are two empty slots,
   `FullMapChrome::Top` and `Bottom`, `gap` pixels off, for your title and hints;
-  `z` is its `GlobalZIndex`. Add your nodes to them after `Startup`.
+  `z` is its `GlobalZIndex`. Add your nodes to them after `Startup`. The root
+  node's `Visibility` is the crate's: leave it when hiding your UI (use
+  `Display`, or send `CloseFullMap`).
 - **On the sheet.** Under the full map's background are two `SheetLayer`s that
   grow and move with the view, under the dots and the outline: put your nodes in
   one (later children draw on top), after `Startup`. `MapAnchor` holds an
@@ -819,7 +822,10 @@ The doc comments there are the reference; this is the map.
   `with_cells`; `contains` and `hides` answer your own rules. The fog
   (`MapFogLayer`, between your two layers) is smoke over every unseen cell of
   the full map, repainted when it opens or the survey changes; dots, the outline
-  and the minimap are not under it.
+  and the minimap are not under it. The fog's image has one texel per `cell`
+  across the *area*: a survey that does not start at the area's `min` (or an
+  area that is not a whole number of cells) gets texels that straddle cells.
+  Removing `MapSurvey` leaves the fog's last picture.
 - **Open and slide.** `KeySlide` (`KeySlide::arrows()`) slides the open map
   while its keys are held. `MapSystems::Open` then `Slide` run in
   `open_schedule` (`PostUpdate`); to have the frame your key opens the map count
@@ -828,13 +834,14 @@ The doc comments there are the reference; this is the map.
   must go through.
 - **Keys.** By default (`FullMapKeys::Hold`) the open full map takes
   `InputFocus` and gives it back on closing only if it still has focus
-  (including its descendants). The caller must not open a lower layer while a
-  higher layer has focus. All focused keyboard events stop at the map; only
-  Escape closes it. `ButtonInput<KeyCode>` still reports raw keys, so an Escape
-  action of your own needs `map_closed()` and must not run on the same press
-  that closed the map. With `FullMapKeys::Pass`, for a map your game's keys go
-  on under, it takes no focus, never writes `InputFocus`, and closes only on
-  `CloseFullMap`.
+  (including its descendants). A closed map never keeps focus: one that a higher
+  layer hands back to it goes on to what had the keys before the map opened. The
+  caller must not open a lower layer while a higher layer has focus. All focused
+  keyboard events stop at the map; only Escape closes it. `ButtonInput<KeyCode>`
+  still reports raw keys, so an Escape action of your own needs `map_closed()`
+  and must not run on the same press that closed the map. With
+  `FullMapKeys::Pass`, for a map your game's keys go on under, it takes no
+  focus, never writes `InputFocus`, and closes only on `CloseFullMap`.
 - **Painting.** Dots repaint every 100 ms (`repaint_every`), the camera's
   outline when it moves; `MapStats` is for your trace. The background arrives
   by message, as an image or as a colour function painted off-thread.
