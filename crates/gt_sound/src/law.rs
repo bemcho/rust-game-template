@@ -9,10 +9,11 @@ pub const CUT_SHARE: f32 = 0.3;
 ///
 /// Full inside the floor, inverse distance after it, eased smoothly to 0 at the
 /// reach, so it never ends in a cliff. A negative distance counts as 0; a
-/// distance that is not finite, or a reach that is not finite and above 0, is
-/// silent.
+/// distance that is not finite, or a reach that is not finite and at least
+/// [`f32::MIN_POSITIVE`], is silent.
 pub fn gain(distance: f32, reach: f32) -> f32 {
-    if !distance.is_finite() || !reach.is_finite() || reach <= 0.0 || distance >= reach {
+    if !distance.is_finite() || !reach.is_finite() || reach < f32::MIN_POSITIVE || distance >= reach
+    {
         return 0.0;
     }
     let floor = reach / FLOOR_SHARE;
@@ -73,8 +74,13 @@ mod tests {
     fn bad_input_is_silent() {
         assert_eq!(gain(f32::NAN, 100.0), 0.0);
         assert_eq!(gain(f32::INFINITY, 100.0), 0.0);
+        assert_eq!(gain(f32::NEG_INFINITY, 100.0), 0.0);
         for r in [0.0, -5.0, f32::NAN, f32::INFINITY] {
             assert_eq!(gain(1.0, r), 0.0, "{r}");
+        }
+        // A subnormal reach: at distance 0 its floor can round to 0 (0 / 0).
+        for r in [f32::from_bits(1), f32::MIN_POSITIVE / 2.0] {
+            assert_eq!(gain(0.0, r), 0.0, "{r}");
         }
     }
 }
