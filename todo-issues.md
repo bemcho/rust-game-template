@@ -21,6 +21,17 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
   the movement rule, so it needs the controller's ruling first. Or, in gt_path, have `rejoin` from a closed cell
   take the nearest reached cell instead of the one of least distance; that changes the spec's rejoin rule.
 
+## starters/rts: one town unit in 60 sometimes gives up
+
+- **What:** in the rts-town walk, one unit of 60 is sometimes held back for 10 s and ends its order short of its slot.
+- **Shows:** 2 of 4 walk runs of 2026-12-08 ended "59 arrived, 1 held back"; the other 2 and two earlier runs ended
+  with all 60. The walk accepts at most 1 held back until this is fixed. The headless town test (fixed frame time)
+  still allows none.
+- **Where:** `pwq.json` (rts-town log check); likely cause the two entries here about the motor and giving way.
+- **Found:** 2026-12-08, verifying the RTS HUD, sound and intro.
+- **Suggested fix:** run `town_diagnostic` with varying frame times to catch the unit, then fix its cause and restore
+  `0 held back` in the walk.
+
 ## gt_path: nothing gives way between units
 
 - **What:** units do not avoid each other; only the game's separation push keeps them apart. Units whose ways cross
