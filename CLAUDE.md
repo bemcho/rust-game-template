@@ -46,6 +46,12 @@ code in the same change.
 
 ## Build, run, gate
 
+**No parallel builds.** In a task worktree run only `cargo fmt`, `cargo clippy` and
+`cargo check`: no `cargo build`, `test` or `run`. Only the integration branch is
+built and tested, through the queue, and playtests and walks run one at a time.
+Tests are still written with the change; a failure at integration goes back to its
+branch.
+
 ```bash
 cargo run -p dataviz                      # dev profile: our code opt-level 1, dependencies 3
 cargo run -p rts                          # the top-down map; same profiles
