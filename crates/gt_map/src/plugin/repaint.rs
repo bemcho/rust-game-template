@@ -19,7 +19,7 @@ pub struct MapDot {
 }
 
 /// Put on a camera to draw on the map what it sees: where the four corners of
-/// its view meet the level plane at `ground`.
+/// its view meet the level plane at `ground`. An inactive camera draws nothing.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct MapCamera {
     /// The height of that plane, in world metres.
@@ -111,7 +111,11 @@ pub(super) fn repaint_dots(
     time: Res<Time>,
     mut tick: Local<Option<Timer>>,
 ) {
-    canvas.stats.paint_ms = 0.0;
+    let idle = MapStats {
+        paint_ms: 0.0,
+        ..*canvas.stats
+    };
+    canvas.stats.set_if_neq(idle);
     let config = &canvas.config.0;
     let (area, mini, full) = (config.area, config.minimap, config.full_map);
     let tick = tick.get_or_insert_with(|| Timer::new(config.repaint_every, TimerMode::Repeating));
@@ -128,7 +132,11 @@ pub(super) fn repaint_dots(
             let view = View::default();
             drawn = paint_dots(data, mini.pixels, &area, &view, mini.dot, dots());
         });
-        canvas.stats.dots = drawn;
+        let counted = MapStats {
+            dots: drawn,
+            ..*canvas.stats
+        };
+        canvas.stats.set_if_neq(counted);
     }
     if (due || canvas.full_view.is_changed()) && canvas.shows(MapPanel::Full) {
         let view = canvas.full_view.0;
@@ -176,6 +184,7 @@ pub(super) fn repaint_outline(
     let reach = 2.0 * config.area.size;
     let quads: Vec<_> = cameras
         .iter()
+        .filter(|(camera, ..)| camera.is_active)
         .filter_map(|(camera, transform, map)| footprint(camera, transform, map.ground, reach))
         .collect();
     if canvas.shows(MapPanel::Minimap) {
@@ -194,7 +203,9 @@ pub(super) fn repaint_outline(
 mod tests {
     use std::time::Duration;
 
-    use bevy::camera::{CameraProjection, ComputedCameraValues, RenderTargetInfo, Viewport};
+    use bevy::camera::{
+        CameraProjection, CameraUpdateSystems, ComputedCameraValues, RenderTargetInfo, Viewport,
+    };
     use bevy::time::TimeUpdateStrategy;
 
     use super::super::{MapPlugin, Minimap};
@@ -424,6 +435,70 @@ mod tests {
         app.update();
         assert_eq!(pixel(&app, &outline, 512, 107), WHITE);
         assert_eq!(pixel(&app, &outline, 512, 310), CLEAR);
+    }
+
+    #[test]
+    fn the_stats_are_marked_changed_only_when_a_value_changes() {
+        #[derive(Resource, Default)]
+        struct Changes(usize);
+        let mut app = app();
+        app.init_resource::<Changes>().add_systems(
+            Last,
+            (|mut changes: ResMut<Changes>| changes.0 += 1).run_if(resource_changed::<MapStats>),
+        );
+        app.update();
+        app.update();
+        // No map: nothing to paint, so nothing to tell.
+        let seen = app.world().resource::<Changes>().0;
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Changes>().0, seen);
+    }
+
+    #[test]
+    fn an_inactive_camera_has_no_outline() {
+        let mut app = app();
+        app.world_mut().spawn((Minimap, Node::default()));
+        let camera = camera_overhead(&mut app);
+        app.update();
+        let outline = images(&app).mini_outline.clone();
+        assert!(!is_clear(&app, &outline));
+
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
+        app.update();
+        assert!(is_clear(&app, &outline));
+    }
+
+    #[test]
+    fn the_outline_reads_this_frames_camera_and_its_upload_is_not_late() {
+        /// Stands for `camera_system`, as a window resize would run it: the
+        /// view doubles in width.
+        fn widen(mut cameras: Query<&mut Camera>) {
+            for mut camera in &mut cameras {
+                let mut projection = OrthographicProjection::default_3d();
+                projection.update(202.0, 101.0);
+                camera.computed.clip_from_view = projection.get_clip_from_view();
+            }
+        }
+        let mut app = app();
+        app.world_mut().spawn((Minimap, Node::default()));
+        camera_overhead(&mut app);
+        app.update();
+        let outline = images(&app).mini_outline.clone();
+
+        app.add_systems(PostUpdate, widen.in_set(CameraUpdateSystems));
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<Image>>>()
+            .clear();
+        app.update();
+        // The right side, now 101 m from the middle.
+        assert_eq!(pixel(&app, &outline, 229, 128), WHITE);
+        let events = app
+            .world_mut()
+            .resource_mut::<Messages<AssetEvent<Image>>>();
+        let uploaded = |event: &AssetEvent<Image>| event.is_modified(&outline);
+        assert!(events.iter_current_update_messages().any(uploaded));
     }
 
     #[test]

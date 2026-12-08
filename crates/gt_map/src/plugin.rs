@@ -9,6 +9,8 @@ mod repaint;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
+use bevy::asset::AssetEventSystems;
+use bevy::camera::CameraUpdateSystems;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use bevy::ui::UiSystems;
@@ -183,6 +185,9 @@ impl Plugin for MapPlugin {
                 (repaint::repaint_dots, repaint::repaint_outline)
                     .chain()
                     .after(TransformSystems::Propagate)
+                    // This frame's viewport, and the upload the same frame.
+                    .after(CameraUpdateSystems)
+                    .before(AssetEventSystems)
                     .after(layers::add_minimap_panels)
                     .in_set(MapSystems::Paint),
             );
