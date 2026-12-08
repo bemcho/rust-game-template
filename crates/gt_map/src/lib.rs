@@ -2,7 +2,11 @@
 //! and the rules for who owns the pointer.
 
 mod area;
-// Nothing but the tests reads these two until the plugin does.
+// Nothing but the tests reads these until the plugin does.
+#[cfg_attr(not(test), expect(dead_code))]
+mod outline;
+#[cfg_attr(not(test), expect(dead_code))]
+mod paint;
 #[cfg_attr(not(test), expect(dead_code))]
 mod pointer;
 #[cfg_attr(not(test), expect(dead_code))]
