@@ -211,7 +211,7 @@ The doc comments there are the reference; this is the map.
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
 | Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder` |
-| Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text` and `ui_picking` |
+| Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
 **What the game supplies**
@@ -242,6 +242,9 @@ The doc comments there are the reference; this is the map.
   `screen` on, `DefaultPlugins` has `DefaultPickingPlugins`, and its `UiPlugin`
   the UI picking backend. A game without `DefaultPlugins` adds `UiPlugin` and
   `DefaultPickingPlugins` itself (without them the screen takes keys only).
+- Input focus comes the same way: with `screen` on, `DefaultPlugins` has
+  `InputFocusPlugin` and `InputDispatchPlugin`. A game without them gets the
+  same screen, which then takes no focus and reads every key.
 - `bevy_audio`, so on Linux the build needs the ALSA development package and
   the game `libasound.so.2`.
 
@@ -269,6 +272,17 @@ The doc comments there are the reference; this is the map.
 - A click is the primary button (or a touch) pressed and released on the same
   part of a button (its text, or its bare area), and acts on the release. The
   screen blocks the pointer from what is behind it.
+- **It covers the window, so it holds the keys.** Opening puts `InputFocus` on
+  its root; closing (whatever despawns the root) gives it back to the earlier
+  entity if that still exists, and clears it otherwise. A press inside keeps it
+  (the root has `TabIndex(-1)`), and a focus left to nobody (none, the window, a
+  despawned entity) is taken back.
+- A layer of yours over the screen takes the keys by taking `InputFocus`; the
+  screen ignores them until the focus is given back or that entity is gone.
+- Keys stop at the screen: `FocusedInput<KeyboardInput>` observers on the window
+  (Bevy's Tab navigation among them) hear none while it is open. An observer
+  added to the whole app (`add_observer`) still hears them: have it check
+  `SettingsOpen`.
 - **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
   `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
   by writing `BaseVolume`, not the sink.

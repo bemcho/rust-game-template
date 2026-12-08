@@ -1,7 +1,12 @@
 //! The built-in settings screen: the menu model drawn with Bevy UI, fed with
 //! raw keys and picking's clicks, its effects sent as the crate's messages.
+//! It covers the window, so it takes the input focus while it is open.
 
+use bevy::ecs::entity::Entities;
 use bevy::ecs::system::SystemParam;
+use bevy::input::keyboard::KeyboardInput;
+use bevy::input_focus::tab_navigation::TabIndex;
+use bevy::input_focus::{FocusCause, FocusedInput, InputFocus, InputFocusSystems};
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::window::{Monitor, OnMonitor, PrimaryMonitor, PrimaryWindow};
@@ -158,9 +163,12 @@ impl Default for ScreenStyle {
     }
 }
 
-/// The screen's root node.
+/// The screen's root node. Despawning it closes the screen.
 #[derive(Component)]
-struct SettingsScreen;
+struct SettingsScreen {
+    /// Who had the input focus before the screen took it.
+    previous_focus: Option<Entity>,
+}
 
 /// A button, and what a click on it does.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -189,6 +197,8 @@ struct Screen<A: Send + Sync + 'static> {
     note: Entity,
     /// Set in the frame the screen opens: the press that opened it is not for it.
     just_opened: bool,
+    /// False while a layer over the screen holds the input focus.
+    has_keys: bool,
     capture: Option<CaptureStart>,
     /// The buttons clicked since the screen last ran.
     clicked: Vec<Target>,
@@ -206,7 +216,6 @@ struct Outbox<'w, A: Send + Sync + 'static> {
     rebind: MessageWriter<'w, Rebind<A>>,
     keep: MessageWriter<'w, KeepDisplay>,
     revert: MessageWriter<'w, RevertDisplay>,
-    closed: MessageWriter<'w, SettingsClosed>,
 }
 
 impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
@@ -240,6 +249,11 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
 pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: ScreenStyle) {
     app.insert_resource(style)
         .add_observer(note_click::<A>)
+        .add_observer(close_screen::<A>)
+        .add_systems(
+            PreUpdate,
+            hold_keys::<A>.before(InputFocusSystems::Dispatch),
+        )
         .add_systems(
             Update,
             (open_screen::<A>, run_screen::<A>, draw_screen::<A>).chain(),
@@ -250,9 +264,9 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     mut requests: MessageReader<OpenSettings>,
     screen: Option<Res<Screen<A>>>,
     (settings, pending): (Res<Settings>, Option<Res<PendingDisplay>>),
-    bindings: Res<Bindings<A>>,
-    style: Res<ScreenStyle>,
+    (bindings, style): (Res<Bindings<A>>, Res<ScreenStyle>),
     monitor: WindowMonitor,
+    mut focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
 ) {
     if requests.read().count() == 0 || screen.is_some() {
@@ -275,13 +289,19 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     if let Some(pending) = pending {
         menu.not_kept(pending.previous());
     }
-    let (root, body, note) = spawn_panel(&mut commands, &style);
+    let previous_focus = focus.as_ref().and_then(|focus| focus.get());
+    let screen = SettingsScreen { previous_focus };
+    let (root, body, note) = spawn_panel(&mut commands, screen, &style);
+    if let Some(focus) = &mut focus {
+        focus.set(root, FocusCause::Navigated);
+    }
     commands.insert_resource(Screen {
         menu,
         root,
         body,
         note,
         just_opened: true,
+        has_keys: true,
         capture: None,
         clicked: Vec::new(),
         confirming: false,
@@ -330,6 +350,30 @@ fn note_click<A: Send + Sync + 'static>(
     }
 }
 
+/// Keeps the keys while the screen is open. A focus nobody holds (none, the
+/// window, a despawned entity) comes back to the screen, so no key goes on to
+/// the window while the screen reads it. Another entity holding it is a layer
+/// over the screen, and the keys are that layer's. Decided before Bevy
+/// dispatches them, so a layer that closes on one of them and hands the focus
+/// back does not leave that key to the screen too.
+fn hold_keys<A: Send + Sync + 'static>(
+    screen: Option<ResMut<Screen<A>>>,
+    focus: Option<ResMut<InputFocus>>,
+    windows: Query<(), With<Window>>,
+    entities: &Entities,
+) {
+    let (Some(mut screen), Some(mut focus)) = (screen, focus) else {
+        return;
+    };
+    let layer_over = focus.get().is_some_and(|holder| {
+        holder != screen.root && entities.contains_spawned(holder) && !windows.contains(holder)
+    });
+    screen.has_keys = !layer_over;
+    if !layer_over && focus.get() != Some(screen.root) {
+        focus.set(screen.root, FocusCause::Navigated);
+    }
+}
+
 /// Feeds the menu the screen's keys, read raw, and the clicks, and carries out
 /// what it asks for.
 fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
@@ -356,6 +400,9 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
     }
     // While a capture waits, every press is the capture's, Esc included.
     if let Some(capture) = &mut screen.capture {
+        if !screen.has_keys {
+            return;
+        }
         let binding = match capture.read(&keys, &mouse) {
             Capture::Got(binding) => Some(binding),
             Capture::Cancelled => None,
@@ -367,7 +414,12 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         carry_out(screen, effects, &mut outbox, &mut commands);
         return;
     }
-    let inputs = key_inputs(&keys)
+    let typed = if screen.has_keys {
+        key_inputs(&keys)
+    } else {
+        Vec::new()
+    };
+    let inputs = typed
         .into_iter()
         .chain(clicked.into_iter().flat_map(Target::inputs));
     for input in inputs {
@@ -441,9 +493,6 @@ fn carry_out<A: Copy + Send + Sync + 'static>(
             Effect::StartCapture => screen.capture = Some(CaptureStart::begin()),
             Effect::Close => {
                 commands.entity(screen.root).despawn();
-                commands.remove_resource::<Screen<A>>();
-                commands.remove_resource::<SettingsOpen>();
-                outbox.closed.write(SettingsClosed);
                 return false;
             }
             effect => {
@@ -453,6 +502,31 @@ fn carry_out<A: Copy + Send + Sync + 'static>(
         }
     }
     go_on
+}
+
+/// Closes the screen when its root goes, whoever despawns it, and gives the
+/// focus back to who had it, if that is still there.
+fn close_screen<A: Send + Sync + 'static>(
+    gone: On<Remove<SettingsScreen>>,
+    screens: Query<&SettingsScreen>,
+    focus: Option<ResMut<InputFocus>>,
+    entities: &Entities,
+    mut closed: MessageWriter<SettingsClosed>,
+    mut commands: Commands,
+) {
+    commands.remove_resource::<Screen<A>>();
+    commands.remove_resource::<SettingsOpen>();
+    closed.write(SettingsClosed);
+    let (Some(mut focus), Ok(screen)) = (focus, screens.get(gone.entity)) else {
+        return;
+    };
+    match screen
+        .previous_focus
+        .filter(|&it| entities.contains_spawned(it))
+    {
+        Some(previous) => focus.set(previous, FocusCause::Navigated),
+        None => focus.clear(),
+    }
 }
 
 /// Updates the line under the rows each frame, and draws the tabs and rows
@@ -508,7 +582,11 @@ fn note<A: Copy + Eq + Send + Sync + 'static>(
 
 /// A full-screen root with the panel in its middle; returns the root, the body
 /// and the note line.
-fn spawn_panel(commands: &mut Commands, style: &ScreenStyle) -> (Entity, Entity, Entity) {
+fn spawn_panel(
+    commands: &mut Commands,
+    screen: SettingsScreen,
+    style: &ScreenStyle,
+) -> (Entity, Entity, Entity) {
     let mut body = Entity::PLACEHOLDER;
     let mut note = Entity::PLACEHOLDER;
     let root = Node {
@@ -535,8 +613,13 @@ fn spawn_panel(commands: &mut Commands, style: &ScreenStyle) -> (Entity, Entity,
     // `Pickable` for picking (also when it requires markers), `FocusPolicy` for
     // a game's UI that does not use picking.
     let blocks = (Pickable::default(), FocusPolicy::Block);
+    // A press inside asks for the focus: the `TabIndex` takes it, or Bevy would
+    // clear it. Negative, so Tab navigation passes the screen by.
     let root = commands
-        .spawn((SettingsScreen, root, blocks, GlobalZIndex(SCREEN_Z)))
+        .spawn((screen, root, blocks, TabIndex(-1), GlobalZIndex(SCREEN_Z)))
+        // Its keys stop here: they do not bubble on to the window, where a
+        // game's and Bevy's Tab observers wait.
+        .observe(|mut key: On<FocusedInput<KeyboardInput>>| key.propagate(false))
         .with_children(|root| {
             root.spawn((panel, blocks, BackgroundColor(style.panel)))
                 .with_children(|panel| {
@@ -656,8 +739,13 @@ mod tests {
         CameraPlugin, ComputedCameraValues, NormalizedRenderTarget, RenderTargetInfo,
     };
     use bevy::image::{ImagePlugin, TextureAtlasPlugin};
+    use bevy::input::keyboard::KeyboardInput;
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input::{ButtonState, InputPlugin};
+    use bevy::input_focus::pointer_focus::PointerFocusPlugin;
+    use bevy::input_focus::{
+        FocusCause, FocusLost, FocusedInput, InputDispatchPlugin, InputFocus, InputFocusPlugin,
+    };
     use bevy::mesh::MeshPlugin;
     use bevy::picking::DefaultPickingPlugins;
     use bevy::picking::backend::HitData;
@@ -1261,6 +1349,240 @@ mod tests {
         assert_eq!(banded(&mut app), [1]);
         tap(&mut app, KeyCode::ArrowUp);
         assert_eq!(banded(&mut app), [0]);
+    }
+
+    /// The screen with input focus and its key dispatch, and a primary window.
+    fn focus_app(scratch: &Scratch) -> App {
+        let mut app = screen_app(scratch);
+        app.add_plugins((InputFocusPlugin, InputDispatchPlugin));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app
+    }
+
+    fn focused(app: &App) -> Option<Entity> {
+        app.world().resource::<InputFocus>().get()
+    }
+
+    fn focus_on(app: &mut App, entity: Entity) {
+        let mut focus = app.world_mut().resource_mut::<InputFocus>();
+        focus.set(entity, FocusCause::Navigated);
+    }
+
+    fn root(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        let mut roots = world.query_filtered::<Entity, With<SettingsScreen>>();
+        roots.single(world).expect("one screen")
+    }
+
+    #[test]
+    fn opening_takes_the_focus_and_closing_restores_none() {
+        let scratch = Scratch::new("opening_takes_the_focus_and_closing_restores_none");
+        let mut app = focus_app(&scratch);
+        assert_eq!(focused(&app), None);
+        open(&mut app);
+        assert_eq!(focused(&app), Some(root(&mut app)));
+        tap(&mut app, KeyCode::Escape);
+        assert!(!is_open(&mut app));
+        assert_eq!(focused(&app), None);
+    }
+
+    #[test]
+    fn back_restores_the_earlier_focus() {
+        let scratch = Scratch::new("back_restores_the_earlier_focus");
+        let mut app = focus_app(&scratch);
+        let earlier = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, earlier);
+        open(&mut app);
+        assert_eq!(focused(&app), Some(root(&mut app)));
+        // Up from the first row wraps to Back.
+        tap(&mut app, KeyCode::ArrowUp);
+        tap(&mut app, KeyCode::Enter);
+        assert!(!is_open(&mut app));
+        assert_eq!(focused(&app), Some(earlier));
+    }
+
+    #[test]
+    fn a_despawned_earlier_focus_is_not_restored() {
+        let scratch = Scratch::new("a_despawned_earlier_focus_is_not_restored");
+        let mut app = focus_app(&scratch);
+        // Checked in the closing frame: the next one's dispatch would clear a
+        // dead focus by itself.
+        let earlier = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, earlier);
+        open(&mut app);
+        app.world_mut().despawn(earlier);
+        let screen = root(&mut app);
+        assert_eq!(focused(&app), Some(screen));
+        click(&mut app, Target::Row(4));
+        assert!(!is_open(&mut app));
+        assert_eq!(focused(&app), None);
+    }
+
+    #[test]
+    fn opening_twice_does_not_remember_the_screen_itself() {
+        let scratch = Scratch::new("opening_twice_does_not_remember_the_screen_itself");
+        let mut app = focus_app(&scratch);
+        let earlier = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, earlier);
+        open(&mut app);
+        open(&mut app);
+        assert_eq!(focused(&app), Some(root(&mut app)));
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(focused(&app), Some(earlier));
+    }
+
+    /// As a game's own cleanup on a state change would.
+    #[test]
+    fn a_screen_despawned_by_the_game_closes_as_any_other() {
+        let scratch = Scratch::new("a_screen_despawned_by_the_game_closes_as_any_other");
+        let mut app = focus_app(&scratch);
+        let earlier = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, earlier);
+        open(&mut app);
+        let screen = root(&mut app);
+        app.world_mut().despawn(screen);
+        app.update();
+        assert!(!is_open(&mut app));
+        assert_eq!(closed(&app), 1);
+        assert_eq!(focused(&app), Some(earlier));
+        open(&mut app);
+        assert!(is_open(&mut app));
+    }
+
+    #[test]
+    fn a_game_without_input_focus_opens_and_closes_the_screen() {
+        let scratch = Scratch::new("a_game_without_input_focus_opens_and_closes");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(banded(&mut app), [1]);
+        tap(&mut app, KeyCode::Escape);
+        assert!(!is_open(&mut app));
+        assert!(!app.world().contains_resource::<InputFocus>());
+    }
+
+    #[derive(Resource, Default)]
+    struct Heard(Vec<KeyCode>);
+
+    fn hear(key: On<FocusedInput<KeyboardInput>>, mut heard: ResMut<Heard>) {
+        if key.input.state == ButtonState::Pressed {
+            heard.0.push(key.input.key_code);
+        }
+    }
+
+    #[test]
+    fn the_screen_keys_do_not_bubble_on_to_the_window() {
+        let scratch = Scratch::new("the_screen_keys_do_not_bubble_on_to_the_window");
+        let mut app = focus_app(&scratch);
+        let window = primary_window(&mut app);
+        app.init_resource::<Heard>();
+        app.world_mut().entity_mut(window).observe(hear);
+        tap(&mut app, KeyCode::KeyA);
+        open(&mut app);
+        for key_code in [KeyCode::Tab, KeyCode::KeyB, KeyCode::Escape] {
+            tap(&mut app, key_code);
+        }
+        assert!(!is_open(&mut app));
+        tap(&mut app, KeyCode::KeyC);
+        let heard = &app.world().resource::<Heard>().0;
+        assert_eq!(heard[..], [KeyCode::KeyA, KeyCode::KeyC]);
+    }
+
+    #[test]
+    fn the_screen_takes_back_a_focus_that_nobody_holds() {
+        let scratch = Scratch::new("the_screen_takes_back_a_focus_that_nobody_holds");
+        let mut app = focus_app(&scratch);
+        let window = primary_window(&mut app);
+        app.init_resource::<Heard>();
+        app.world_mut().entity_mut(window).observe(hear);
+        open(&mut app);
+        let screen = root(&mut app);
+        let despawned = app.world_mut().spawn_empty().id();
+        app.world_mut().despawn(despawned);
+        for nobody in [None, Some(window), Some(despawned)] {
+            let mut focus = app.world_mut().resource_mut::<InputFocus>();
+            match nobody {
+                Some(holder) => focus.set(holder, FocusCause::Navigated),
+                None => focus.clear(),
+            }
+            tap(&mut app, KeyCode::ArrowDown);
+            assert_eq!(focused(&app), Some(screen), "{nobody:?}");
+        }
+        assert_eq!(banded(&mut app), [3]);
+        assert!(app.world().resource::<Heard>().0.is_empty());
+    }
+
+    #[test]
+    fn a_layer_over_the_screen_that_holds_the_focus_keeps_its_keys() {
+        let scratch = Scratch::new("a_layer_over_the_screen_keeps_its_keys");
+        let mut app = focus_app(&scratch);
+        open(&mut app);
+        let screen = root(&mut app);
+        // A game's dialog, which closes on Escape and gives the focus back.
+        let dialog = app
+            .world_mut()
+            .spawn_empty()
+            .observe(
+                move |key: On<FocusedInput<KeyboardInput>>,
+                      mut focus: ResMut<InputFocus>,
+                      mut commands: Commands| {
+                    if key.input.key_code == KeyCode::Escape {
+                        focus.set(screen, FocusCause::Navigated);
+                        commands.entity(key.focused_entity).despawn();
+                    }
+                },
+            )
+            .id();
+        focus_on(&mut app, dialog);
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(banded(&mut app), [0]);
+        tap(&mut app, KeyCode::Escape);
+        assert!(is_open(&mut app), "the Escape was the dialog's");
+        tap(&mut app, KeyCode::Escape);
+        assert!(!is_open(&mut app));
+    }
+
+    #[test]
+    fn a_capture_waits_while_a_layer_over_the_screen_holds_the_focus() {
+        let scratch = Scratch::new("a_capture_waits_under_a_layer");
+        let mut app = focus_app(&scratch);
+        open(&mut app);
+        click(&mut app, Target::Tab(Tab::Controls));
+        click(&mut app, Target::Row(0));
+        let dialog = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, dialog);
+        tap(&mut app, KeyCode::KeyJ);
+        assert!(shows(&mut app, "Press a key (Esc cancels)"));
+        // The layer gone, the next key is the capture's.
+        app.world_mut().despawn(dialog);
+        tap(&mut app, KeyCode::KeyK);
+        assert!(shows(&mut app, "K"));
+    }
+
+    #[derive(Resource, Default)]
+    struct FocusLosses(usize);
+
+    #[test]
+    fn a_click_on_the_screen_leaves_it_the_focus() {
+        let scratch = Scratch::new("a_click_on_the_screen_leaves_it_the_focus");
+        let mut app = pointer_app(&scratch);
+        // As `bevy_ui_widgets` does: a press asks for the focus, and clears it
+        // when nothing on the way to the window takes it.
+        app.add_plugins((InputFocusPlugin, PointerFocusPlugin));
+        app.init_resource::<FocusLosses>();
+        open(&mut app);
+        let screen = root(&mut app);
+        // Counted, as the screen would take a cleared focus back next frame.
+        app.world_mut()
+            .entity_mut(screen)
+            .observe(|_: On<FocusLost>, mut losses: ResMut<FocusLosses>| losses.0 += 1);
+        press_and_release(&mut app, vec2(10.0, 10.0));
+        assert_eq!(focused(&app), Some(screen), "beside the panel");
+        let audio = centre(&mut app, Target::Tab(Tab::Audio));
+        press_and_release(&mut app, audio);
+        assert!(shows(&mut app, "Master"));
+        assert_eq!(focused(&app), Some(screen), "on a button");
+        assert_eq!(app.world().resource::<FocusLosses>().0, 0);
     }
 
     #[test]
