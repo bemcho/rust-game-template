@@ -312,7 +312,9 @@ mod tests {
     use gt_terrain::Layout;
 
     use super::*;
+    use crate::land;
     use crate::nav::{add_nav, fill_rect};
+    use crate::sites::{START, town};
     use crate::walk::Rect;
 
     const FRAME: Duration = Duration::from_millis(50);
@@ -330,20 +332,44 @@ mod tests {
             size: 128.0,
             ..Layout::default()
         };
+        let (low, size) = (map.min_corner(), map.size);
+        app_over(Heightfield::build(map, &height), low, size)
+    }
+
+    /// [`app`] on `heights`, with a walk grid of `size` metres from `low`.
+    fn app_over(heights: Heightfield, low: [f32; 2], size: f32) -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
             TransformPlugin,
             StatesPlugin,
             CollisionPlugin::new(),
-            PathPlugin::new(map.min_corner(), map.size),
+            PathPlugin::new(low, size),
         ))
         .insert_state(AppState::Playing)
-        .insert_resource(TerrainHeights(Heightfield::build(map, &height)))
+        .insert_resource(TerrainHeights(heights))
         .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         add_nav(&mut app);
         add_units(&mut app);
         app
+    }
+
+    /// Fills the whole walk grid from the ground and the solids indexed so far.
+    fn fill_whole_grid(app: &mut App) {
+        app.world_mut()
+            .run_system_cached(
+                |mut grid: ResMut<NavGrid>,
+                 heights: Res<TerrainHeights>,
+                 solids: Res<SolidIndex>| {
+                    let (low, size) = (grid.low(), grid.size());
+                    let whole = Rect {
+                        min: low,
+                        max: low.map(|v| v + size),
+                    };
+                    fill_rect(&mut grid, &heights, &solids, whole);
+                },
+            )
+            .expect("the system runs");
     }
 
     /// One frame; returns whether time passed in it. While paths are being
@@ -373,9 +399,20 @@ mod tests {
     /// Places `count` units as the game does, every fifth large, and returns
     /// how many found room.
     fn place(app: &mut App, centre: [f32; 2], count: usize, stacked: bool) -> usize {
+        place_every(app, centre, count, 5, stacked)
+    }
+
+    /// [`place`] with every `every`th unit large.
+    fn place_every(
+        app: &mut App,
+        centre: [f32; 2],
+        count: usize,
+        every: usize,
+        stacked: bool,
+    ) -> usize {
         app.world_mut()
             .run_system_cached_with(
-                |In((centre, count, stacked)): In<([f32; 2], usize, bool)>,
+                |In((centre, count, every, stacked)): In<([f32; 2], usize, usize, bool)>,
                  mut commands: Commands,
                  grid: Res<NavGrid>,
                  heights: Res<TerrainHeights>| {
@@ -386,11 +423,11 @@ mod tests {
                         &heights,
                         centre,
                         count,
-                        5,
+                        every,
                         stacked,
                     )
                 },
-                (centre, count, stacked),
+                (centre, count, every, stacked),
             )
             .expect("the system runs")
     }
@@ -502,19 +539,7 @@ mod tests {
         let wall = spawn_solid(&mut app, [1.0, 20.0]);
         step(&mut app);
         step(&mut app);
-        app.world_mut()
-            .run_system_cached(
-                |mut grid: ResMut<NavGrid>,
-                 heights: Res<TerrainHeights>,
-                 solids: Res<SolidIndex>| {
-                    let whole = Rect {
-                        min: [-64.0, -64.0],
-                        max: [64.0, 64.0],
-                    };
-                    fill_rect(&mut grid, &heights, &solids, whole);
-                },
-            )
-            .expect("the system runs");
+        fill_whole_grid(&mut app);
         assert_eq!(place(&mut app, [-30.0, 0.0], 10, false), 10);
         let walkers: Vec<Entity> = units(&mut app).iter().map(|(unit, ..)| *unit).collect();
         let to = Vec2::new(30.0, 0.0);
@@ -552,6 +577,75 @@ mod tests {
         assert_eq!(
             (arrivals.arrived, arrivals.failed, arrivals.announced),
             (10, 0, 1)
+        );
+    }
+
+    /// Each unit still under way: where it is, its slot, how far that is, its
+    /// path, and its direction and push this frame.
+    fn under_way(app: &mut App) -> Vec<String> {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &Transform, &NavOrder, &NavDirection, &Separation)>()
+            .iter(world)
+            .map(|(unit, transform, order, direction, push)| {
+                let at = transform.translation.xz();
+                let slot = order.slot();
+                let off = slot.map(|slot| at.distance(slot));
+                let path = order.path().map(<[_]>::len);
+                format!(
+                    "{unit} at {at}, slot {slot:?} {off:?} m off, path of {path:?} cells, \
+                     direction {}, push {}",
+                    direction.0, push.0
+                )
+            })
+            .collect()
+    }
+
+    /// The town walk without the window: 60 large units ordered from the start
+    /// into the town's street. Its slots reach past both ends of the street, so
+    /// some units must pass the units that have settled in it. Every order ends.
+    #[test]
+    fn sixty_large_units_ordered_into_the_town_all_end_their_orders() {
+        /// 90 s of 50 ms frames; in the walk the last of 57 orders ended at 60 s.
+        const FRAMES: u32 = 1800;
+        let heights = Heightfield::build(Layout::default(), &land::height);
+        let mut app = app_over(heights, [176.0, -368.0], 256.0);
+        for site in town() {
+            let transform = Transform::from_xyz(site.at[0], 0.0, site.at[1])
+                .with_rotation(Quat::from_rotation_y(site.yaw));
+            let solid = Solid(Shape::Rect { half: site.half });
+            app.world_mut()
+                .spawn((solid, transform, GlobalTransform::from(transform)));
+        }
+        step(&mut app);
+        step(&mut app);
+        fill_whole_grid(&mut app);
+        assert_eq!(place_every(&mut app, START, 60, 1, false), 60);
+        let walkers: Vec<Entity> = units(&mut app).iter().map(|(unit, ..)| *unit).collect();
+        app.world_mut().write_message(MoveOrder {
+            units: walkers,
+            to: Vec2::new(270.0, -257.0),
+        });
+
+        let mut frames = 0;
+        let mut updates = 0_u32;
+        while frames < FRAMES && app.world().resource::<Arrivals>().announced == 0 {
+            updates += 1;
+            assert!(updates <= MAX_UPDATES, "is a path plan stuck?");
+            frames += u32::from(step(&mut app));
+        }
+        let open = under_way(&mut app);
+        let seconds = frames as f32 * FRAME.as_secs_f32();
+        assert!(
+            open.is_empty(),
+            "{} orders still open after {seconds} s:\n{}",
+            open.len(),
+            open.join("\n")
+        );
+        let arrivals = app.world().resource::<Arrivals>();
+        assert_eq!(
+            (arrivals.arrived, arrivals.failed, arrivals.announced),
+            (60, 0, 1)
         );
     }
 
