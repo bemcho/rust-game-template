@@ -270,6 +270,8 @@ The doc comments there are the reference; this is the map.
 - On the screen: arrows, Tab and Shift+Tab, Enter, Delete (an action's default
   key), Esc and the mouse, none of them rebindable. Changes take effect on
   Apply; volumes are heard at once, and Back puts back what was not applied.
+- The Controls tab is listed only when the game declares an action: with
+  `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
 - A click is the primary button (or a touch) pressed and released on the same
   part of a button (its text, or its bare area), and acts on the release. The
   screen blocks the pointer from what is behind it.
