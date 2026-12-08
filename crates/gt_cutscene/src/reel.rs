@@ -34,14 +34,11 @@ impl Reel {
     }
 
     /// Seconds into the shot shown.
-    // Nothing but the overlay reads this until Task 3 draws the captions.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn age(&self) -> f32 {
         self.age
     }
 
     /// The card's eased amount, 0 to 1.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn card(&self) -> f32 {
         self.card
     }

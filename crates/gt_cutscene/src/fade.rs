@@ -12,8 +12,6 @@ pub(crate) fn response(rate: f32, dt: f32) -> f32 {
 }
 
 /// A caption's alpha: it fades in over `fade` seconds, from its shot's start.
-// Nothing but the overlay reads this until Task 3 draws the captions.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn caption_alpha(age: f32, fade: f32) -> f32 {
     if fade <= 0.0 {
         return 1.0;

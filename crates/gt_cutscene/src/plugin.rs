@@ -1,9 +1,14 @@
 //! The Bevy side: the plugin, marks, shots and the systems that play a scene.
 
+mod overlay;
+
 use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
+
+pub use overlay::CutsceneOverlay;
+use overlay::{show_overlay, spawn_overlay};
 
 use crate::reel::Reel;
 
@@ -54,7 +59,8 @@ impl Plugin for CutscenePlugin {
                     // In the order the contract gives them: a stop ends what
                     // plays, a play starts the new scene, and a skip ends it.
                     (stop, play, skip).chain().in_set(CutsceneSystems::Control),
-                    roll.in_set(CutsceneSystems::Roll),
+                    // The overlay shows the pose `roll` just placed.
+                    (roll, show_overlay).chain().in_set(CutsceneSystems::Roll),
                 ),
             );
     }
@@ -327,7 +333,8 @@ pub fn cutscene_playing() -> impl SystemCondition<()> {
 pub enum CutsceneSystems {
     /// Plays, skips and stops the scenes the messages ask for.
     Control,
-    /// Moves every marked camera along the reel and ends the scene it runs out.
+    /// Moves every marked camera along the reel, draws the overlay and ends the
+    /// scene it runs out.
     Roll,
 }
 
@@ -343,6 +350,8 @@ pub(crate) struct Run {
     /// Every anchor of every shot's last known place, held when the actor is
     /// gone.
     anchors: HashMap<Entity, Vec3>,
+    /// The letterbox this scene draws, with its children.
+    overlay: Entity,
 }
 
 /// The style the plugin was built with, for the roll and the overlay.
@@ -364,6 +373,9 @@ pub(crate) fn end(
         name: run.scene.name,
         outcome,
     });
+    // The letterbox goes in the frame the scene ends, whatever the outcome. It
+    // is despawned quietly: the game may have removed it first.
+    commands.entity(run.overlay).try_despawn();
     commands.remove_resource::<CutscenePlaying>();
 }
 
@@ -371,6 +383,7 @@ pub(crate) fn end(
 /// cannot play is refused and leaves the one playing as it is.
 fn play(
     mut commands: Commands,
+    style: Res<Style>,
     mut active: ResMut<Active>,
     marks: Query<&GlobalTransform>,
     mut cameras: Query<&mut Transform, With<CutsceneCamera>>,
@@ -406,10 +419,12 @@ fn play(
             .iter()
             .map(|shot| (shot.seconds, shot.card))
             .collect::<Vec<_>>();
+        let overlay = spawn_overlay(&mut commands, &style.0);
         active.0 = Some(Run {
             scene: scene.clone(),
             reel: Reel::new(&steps),
             anchors,
+            overlay,
         });
         commands.insert_resource(CutscenePlaying {
             name: scene.name.clone(),
@@ -611,6 +626,7 @@ mod tests {
 
     use bevy::time::{TimeUpdateStrategy, Virtual};
 
+    use super::overlay::{Card, CardText, Subtitle};
     use super::*;
 
     /// One frame of the test's clock: a binary fraction, so shot boundaries are
@@ -637,8 +653,13 @@ mod tests {
 
     /// A headless app whose every update is one frame long.
     fn app() -> App {
+        app_with(CutscenePlugin::new())
+    }
+
+    /// The same app, with a plugin of its own.
+    fn app_with(plugin: CutscenePlugin) -> App {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, TransformPlugin, CutscenePlugin::new()))
+        app.add_plugins((MinimalPlugins, TransformPlugin, plugin))
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
             .init_resource::<Seen>()
             // After the plugin's own systems, so a frame's messages are seen the
@@ -720,6 +741,107 @@ mod tests {
 
     fn at(x: f32, y: f32, z: f32) -> Mark {
         Mark::at(Vec3::new(x, y, z))
+    }
+
+    /// The one entity with `C`.
+    fn one<C: Component>(app: &mut App) -> Entity {
+        let mut query = app.world_mut().query_filtered::<Entity, With<C>>();
+        let found = query.iter(app.world()).collect::<Vec<_>>();
+        assert_eq!(found.len(), 1, "one {}", std::any::type_name::<C>());
+        found[0]
+    }
+
+    /// How many entities have `C`.
+    fn count<C: Component>(app: &mut App) -> usize {
+        let mut query = app.world_mut().query_filtered::<Entity, With<C>>();
+        query.iter(app.world()).count()
+    }
+
+    fn node_of(app: &App, entity: Entity) -> Node {
+        app.world()
+            .entity(entity)
+            .get::<Node>()
+            .expect("a node")
+            .clone()
+    }
+
+    fn children_of(app: &App, entity: Entity) -> Vec<Entity> {
+        app.world()
+            .entity(entity)
+            .get::<Children>()
+            .map(|children| children.to_vec())
+            .unwrap_or_default()
+    }
+
+    fn text_of(app: &App, entity: Entity) -> String {
+        app.world()
+            .entity(entity)
+            .get::<Text>()
+            .expect("text")
+            .0
+            .clone()
+    }
+
+    fn text_colour_of(app: &App, entity: Entity) -> Color {
+        app.world()
+            .entity(entity)
+            .get::<TextColor>()
+            .expect("a text colour")
+            .0
+    }
+
+    fn background_of(app: &App, entity: Entity) -> Color {
+        app.world()
+            .entity(entity)
+            .get::<BackgroundColor>()
+            .expect("a background")
+            .0
+    }
+
+    /// A text's colour's alpha.
+    fn text_alpha_of(app: &App, entity: Entity) -> f32 {
+        text_colour_of(app, entity).alpha()
+    }
+
+    /// A background's alpha.
+    fn alpha_of(app: &App, entity: Entity) -> f32 {
+        background_of(app, entity).alpha()
+    }
+
+    /// A text's size in `VMin`.
+    fn vmin(app: &App, entity: Entity) -> f32 {
+        let font = app
+            .world()
+            .entity(entity)
+            .get::<TextFont>()
+            .expect("a font");
+        match font.font_size {
+            FontSize::VMin(size) => size,
+            other => panic!("not a VMin size: {other:?}"),
+        }
+    }
+
+    fn percent(value: Val) -> f32 {
+        match value {
+            Val::Percent(percent) => percent,
+            other => panic!("not a percentage: {other:?}"),
+        }
+    }
+
+    fn z_index_of(app: &App, entity: Entity) -> i32 {
+        app.world()
+            .entity(entity)
+            .get::<ZIndex>()
+            .expect("a z index")
+            .0
+    }
+
+    fn global_z_of(app: &App, entity: Entity) -> i32 {
+        app.world()
+            .entity(entity)
+            .get::<GlobalZIndex>()
+            .expect("a global z index")
+            .0
     }
 
     fn end_of(name: &str, outcome: Outcome) -> CutsceneEnded {
@@ -1418,5 +1540,301 @@ mod tests {
                 ..default()
             },
         });
+    }
+
+    #[test]
+    fn the_overlay_is_roadsides_letterbox() {
+        let mut app = app();
+        camera(&mut app);
+        play(&mut app, two());
+
+        let overlay = one::<CutsceneOverlay>(&mut app);
+        let root = node_of(&app, overlay);
+        assert_eq!(root.position_type, PositionType::Absolute, "the root");
+        assert_eq!(root.width, Val::Percent(100.0), "the root's width");
+        assert_eq!(root.height, Val::Percent(100.0), "the root's height");
+        assert_eq!(root.flex_direction, FlexDirection::Column);
+        assert_eq!(root.justify_content, JustifyContent::SpaceBetween);
+        assert_eq!(global_z_of(&app, overlay), 950, "over gt_map's map");
+
+        let frame = children_of(&app, overlay);
+        assert_eq!(frame.len(), 3, "the card and the two bars");
+
+        let card = one::<Card>(&mut app);
+        assert_eq!(frame[0], card, "the card comes first");
+        let node = node_of(&app, card);
+        assert_eq!(node.position_type, PositionType::Absolute);
+        assert_eq!(node.width, Val::Percent(100.0));
+        assert_eq!(node.height, Val::Percent(100.0));
+        assert_eq!(node.justify_content, JustifyContent::Center);
+        assert_eq!(node.align_items, AlignItems::Center);
+        assert_eq!(percent(node.padding.left), 18.0);
+        assert_eq!(percent(node.padding.right), 18.0);
+        assert_eq!(z_index_of(&app, card), 1);
+
+        for (bar, height) in [(frame[1], 11.0), (frame[2], 15.0)] {
+            let node = node_of(&app, bar);
+            assert!(
+                (percent(node.height) - height).abs() < 1e-4,
+                "a bar {} % high, not {height}",
+                percent(node.height)
+            );
+            assert_eq!(node.justify_content, JustifyContent::Center);
+            assert_eq!(node.align_items, AlignItems::Center);
+            assert_eq!(percent(node.padding.left), 12.0);
+            assert_eq!(percent(node.padding.right), 12.0);
+            assert_eq!(background_of(&app, bar), Color::BLACK);
+        }
+
+        let subtitle = one::<Subtitle>(&mut app);
+        assert_eq!(children_of(&app, frame[2]), [subtitle], "under the picture");
+        assert!((vmin(&app, subtitle) - 2.9).abs() < 1e-6);
+        assert!(
+            children_of(&app, frame[1]).is_empty(),
+            "the top bar is bare"
+        );
+
+        let card_text = one::<CardText>(&mut app);
+        assert_eq!(children_of(&app, card), [card_text]);
+        assert!((vmin(&app, card_text) - 3.2).abs() < 1e-6);
+        assert_eq!(count::<Text>(&mut app), 2, "no hint: the empty one");
+    }
+
+    #[test]
+    fn the_hint_shows_when_given() {
+        let mut app = app_with(CutscenePlugin {
+            style: CutsceneStyle {
+                hint_text: "skip".to_string(),
+                ..default()
+            },
+        });
+        camera(&mut app);
+        play(&mut app, two());
+
+        let overlay = one::<CutsceneOverlay>(&mut app);
+        let frame = children_of(&app, overlay);
+        let hint = children_of(&app, frame[2])
+            .into_iter()
+            .find(|hint| text_of(&app, *hint) == "skip")
+            .expect("the hint, in the bottom bar");
+        let node = node_of(&app, hint);
+        assert_eq!(node.position_type, PositionType::Absolute);
+        assert_eq!(percent(node.right), 2.0);
+        assert_eq!(percent(node.bottom), 12.0);
+        assert_eq!(text_colour_of(&app, hint), Color::srgba(0.6, 0.6, 0.6, 0.7));
+        assert!((vmin(&app, hint) - 1.6).abs() < 1e-6);
+    }
+
+    /// Nothing of the overlay is left in the world.
+    fn overlay_gone(app: &mut App) {
+        assert_eq!(count::<CutsceneOverlay>(app), 0, "the root");
+        assert_eq!(count::<Card>(app), 0, "the card");
+        assert_eq!(count::<Subtitle>(app), 0, "the subtitle");
+        assert_eq!(count::<CardText>(app), 0, "the card text");
+    }
+
+    #[test]
+    fn the_overlay_goes_in_the_frame_the_scene_ends() {
+        // Finish: the last shot runs out.
+        {
+            let mut app = app();
+            camera(&mut app);
+            play(&mut app, two());
+            run(&mut app, 15);
+            assert_eq!(ended(&app), [end_of("two", Outcome::Finished)]);
+            overlay_gone(&mut app);
+        }
+
+        // Skip.
+        {
+            let mut app = app();
+            camera(&mut app);
+            play(&mut app, two());
+            run(&mut app, 2);
+            app.world_mut().write_message(SkipCutscene);
+            app.update();
+            assert_eq!(ended(&app), [end_of("two", Outcome::Skipped)]);
+            overlay_gone(&mut app);
+        }
+
+        // Stop.
+        {
+            let mut app = app();
+            camera(&mut app);
+            play(&mut app, two());
+            run(&mut app, 2);
+            app.world_mut().write_message(StopCutscene);
+            app.update();
+            assert_eq!(ended(&app), [end_of("two", Outcome::Stopped)]);
+            overlay_gone(&mut app);
+        }
+
+        // A lost camera.
+        {
+            let mut app = app();
+            let cam = camera(&mut app);
+            play(&mut app, two());
+            run(&mut app, 2);
+            app.world_mut().entity_mut(cam).despawn();
+            app.update();
+            assert_eq!(ended(&app), [end_of("two", Outcome::LostCamera)]);
+            overlay_gone(&mut app);
+        }
+
+        // Replace: the old one goes, the new one is there.
+        {
+            let mut app = app();
+            camera(&mut app);
+            play(&mut app, two());
+            app.world_mut().write_message(PlayCutscene(Cutscene {
+                name: "b".to_string(),
+                ..two()
+            }));
+            app.update();
+            assert_eq!(ended(&app), [end_of("two", Outcome::Replaced)]);
+            assert_eq!(count::<CutsceneOverlay>(&mut app), 1, "one overlay");
+        }
+
+        // A refused scene starts no overlay.
+        {
+            let mut app = app();
+            camera(&mut app);
+            play(
+                &mut app,
+                Cutscene {
+                    name: "empty".to_string(),
+                    shots: Vec::new(),
+                },
+            );
+            assert_eq!(ended(&app), [end_of("empty", Outcome::Refused)]);
+            overlay_gone(&mut app);
+        }
+    }
+
+    /// `two`, with shot 0 saying `first` and shot 1 `second`.
+    fn two_saying(first: &str, second: &str) -> Cutscene {
+        let mut scene = two();
+        scene.shots[0] = scene.shots[0].clone().saying(first);
+        scene.shots[1] = scene.shots[1].clone().saying(second);
+        scene
+    }
+
+    #[test]
+    fn the_caption_fades_in_with_its_shot() {
+        let mut app = app();
+        camera(&mut app);
+        play(&mut app, two_saying("a", "b"));
+
+        let subtitle = one::<Subtitle>(&mut app);
+        let card_text = one::<CardText>(&mut app);
+        assert_eq!(text_of(&app, subtitle), "a");
+        assert!((text_alpha_of(&app, subtitle) - 0.25).abs() < 1e-5);
+        assert_eq!(text_of(&app, card_text), "", "the card is empty");
+
+        run(&mut app, 1);
+        assert!((text_alpha_of(&app, subtitle) - 0.5).abs() < 1e-5);
+        run(&mut app, 3);
+        assert!((text_alpha_of(&app, subtitle) - 1.0).abs() < 1e-5);
+        assert_eq!(text_of(&app, card_text), "");
+
+        // The second shot starts its own fade.
+        run(&mut app, 4);
+        assert_eq!(text_of(&app, subtitle), "b");
+        assert!((text_alpha_of(&app, subtitle) - 0.25).abs() < 1e-5);
+        assert_eq!(text_of(&app, card_text), "");
+    }
+
+    #[test]
+    fn a_card_shot_blacks_out_and_clears() {
+        let mut app = app();
+        camera(&mut app);
+        let eye = at(0.0, 10.0, 10.0);
+        let look = at(0.0, 0.0, 0.0);
+        play(
+            &mut app,
+            Cutscene {
+                name: "cards".to_string(),
+                shots: vec![
+                    Shot::held(1.0, eye, look).card().saying("title"),
+                    Shot::held(1.0, eye, look).saying("next"),
+                ],
+            },
+        );
+
+        let card = one::<Card>(&mut app);
+        let card_text = one::<CardText>(&mut app);
+        let subtitle = one::<Subtitle>(&mut app);
+        let eased = 1.0 - (-0.5f32).exp();
+        assert!(
+            (alpha_of(&app, card) - eased).abs() < 1e-4,
+            "blacking out: {}",
+            alpha_of(&app, card)
+        );
+        assert_eq!(text_of(&app, card_text), "title", "on the card");
+        assert_eq!(text_of(&app, subtitle), "", "nothing under it");
+
+        // 7 frames on the card: 0.875 s.
+        run(&mut app, 6);
+        let black = 1.0 - (-3.5f32).exp();
+        assert!(
+            (alpha_of(&app, card) - black).abs() < 1e-4,
+            "nearly black: {}",
+            alpha_of(&app, card)
+        );
+
+        // 1.0 s: the next shot, the card fading out again.
+        run(&mut app, 1);
+        let clearing = black * (-0.5f32).exp();
+        assert!(
+            (alpha_of(&app, card) - clearing).abs() < 1e-4,
+            "clearing: {}",
+            alpha_of(&app, card)
+        );
+        assert_eq!(text_of(&app, card_text), "");
+        assert_eq!(text_of(&app, subtitle), "next");
+        assert!(
+            text_alpha_of(&app, subtitle).abs() < 1e-5,
+            "its fade starts"
+        );
+    }
+
+    #[test]
+    fn an_overlay_the_game_removed_is_left_alone() {
+        let mut app = app();
+        camera(&mut app);
+        play(&mut app, two());
+        let overlay = one::<CutsceneOverlay>(&mut app);
+        app.world_mut().entity_mut(overlay).despawn();
+
+        run(&mut app, 15);
+        assert_eq!(ended(&app), [end_of("two", Outcome::Finished)]);
+        overlay_gone(&mut app);
+    }
+
+    #[test]
+    fn a_custom_style_is_used() {
+        let mut app = app_with(CutscenePlugin {
+            style: CutsceneStyle {
+                top_bar: 0.0,
+                bottom_bar: 0.2,
+                bars: Color::WHITE,
+                z: 40,
+                ..default()
+            },
+        });
+        camera(&mut app);
+        play(&mut app, two());
+
+        let overlay = one::<CutsceneOverlay>(&mut app);
+        assert_eq!(global_z_of(&app, overlay), 40);
+        let frame = children_of(&app, overlay);
+        for (bar, height) in [(frame[1], 0.0), (frame[2], 20.0)] {
+            assert!(
+                (percent(node_of(&app, bar).height) - height).abs() < 1e-4,
+                "{} % high",
+                percent(node_of(&app, bar).height)
+            );
+            assert_eq!(background_of(&app, bar), Color::WHITE);
+        }
     }
 }

@@ -5,7 +5,7 @@ mod plugin;
 mod reel;
 
 pub use plugin::{
-    Cutscene, CutsceneCamera, CutsceneEnded, CutscenePlaying, CutscenePlugin, CutsceneStyle,
-    CutsceneSystems, Mark, Outcome, PlayCutscene, Shot, ShotStarted, SkipCutscene, StopCutscene,
-    Words, cutscene_idle, cutscene_playing,
+    Cutscene, CutsceneCamera, CutsceneEnded, CutsceneOverlay, CutscenePlaying, CutscenePlugin,
+    CutsceneStyle, CutsceneSystems, Mark, Outcome, PlayCutscene, Shot, ShotStarted, SkipCutscene,
+    StopCutscene, Words, cutscene_idle, cutscene_playing,
 };
