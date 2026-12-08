@@ -208,7 +208,8 @@ mod tests {
     };
     use bevy::time::TimeUpdateStrategy;
 
-    use super::super::{MapPlugin, Minimap};
+    use super::super::full::OpenFullMap;
+    use super::super::{MapPlugin, Minimap, headless};
     use super::*;
     use crate::area::MapArea;
 
@@ -218,13 +219,11 @@ mod tests {
 
     /// One metre a minimap pixel; a frame is 40 ms, the dots' tick 100 ms.
     fn app() -> App {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin))
-            .init_asset::<Image>()
+        let mut app = headless(MapPlugin::new(MapArea::centred(256.0)));
+        app.add_plugins(TransformPlugin)
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                 40,
-            )))
-            .add_plugins(MapPlugin::new(MapArea::centred(256.0)));
+            )));
         app.update();
         app
     }
@@ -316,18 +315,18 @@ mod tests {
         assert_eq!(stats(&app).paint_ms, 0.0);
     }
 
-    /// Task 5 spawns the full map's panel; one on its own stands for it here.
     #[test]
     fn the_full_map_repaints_when_its_view_changes() {
         let mut app = app();
-        app.world_mut().spawn(Panel(MapPanel::Full));
+        app.world_mut().write_message(OpenFullMap);
         let dot = red_dot(&mut app);
         move_to_x(&mut app, dot, 50.0);
         update_until_painted(&mut app);
         let dots = images(&app).full_dots.clone();
         assert_eq!(pixel(&app, &dots, 711, 511), RED);
 
-        // The frame after a tick, so only the view can ask for this paint.
+        // No tick is due on the next frame, so only the view can ask for this
+        // paint.
         app.world_mut().resource_mut::<FullView>().0 = View {
             zoom: 2.0,
             centre: [0.5, 0.5],
@@ -421,7 +420,7 @@ mod tests {
     #[test]
     fn the_full_maps_outline_follows_its_view() {
         let mut app = app();
-        app.world_mut().spawn(Panel(MapPanel::Full));
+        app.world_mut().write_message(OpenFullMap);
         camera_overhead(&mut app);
         app.update();
         let outline = images(&app).full_outline.clone();
@@ -499,6 +498,18 @@ mod tests {
             .resource_mut::<Messages<AssetEvent<Image>>>();
         let uploaded = |event: &AssetEvent<Image>| event.is_modified(&outline);
         assert!(events.iter_current_update_messages().any(uploaded));
+    }
+
+    #[test]
+    fn an_opened_full_map_has_its_dots_at_once() {
+        let mut app = app();
+        app.world_mut().spawn((Minimap, Node::default()));
+        red_dot(&mut app);
+        // The frame after a tick, so no tick can ask for this paint.
+        update_until_painted(&mut app);
+        app.world_mut().write_message(OpenFullMap);
+        app.update();
+        assert_eq!(pixel(&app, &images(&app).full_dots, 511, 511), RED);
     }
 
     #[test]

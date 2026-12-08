@@ -1,19 +1,17 @@
-//! A minimap and a full map: one conversion between world metres and the map,
-//! and the rules for who owns the pointer.
+//! A minimap and a full map: the background, dots for the units, the camera's
+//! view, and clicks as world positions.
 
 mod area;
 mod outline;
 mod paint;
 mod plugin;
-// The plugin does not use all of these yet.
-#[cfg_attr(not(test), expect(dead_code))]
 mod pointer;
-#[cfg_attr(not(test), expect(dead_code))]
 mod view;
 
 pub use area::MapArea;
 pub use plugin::{
-    Layers, MapBackground, MapCamera, MapDot, MapPlugin, MapStats, MapStyle, MapSystems, Minimap,
-    SetMapBackground,
+    CloseFullMap, FullMapOpen, Layers, MapBackground, MapCamera, MapClicked, MapDot, MapPlugin,
+    MapPointer, MapStats, MapStyle, MapSystems, Minimap, OpenFullMap, SetMapBackground, map_closed,
+    pointer_off_map,
 };
 pub use pointer::MapPanel;

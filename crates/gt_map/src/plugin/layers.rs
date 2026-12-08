@@ -2,9 +2,9 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::entity::EntityHashSet;
+use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::ui::widget::NodeImageMode;
-use bevy::ui::{FocusPolicy, RelativeCursorPosition};
 use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
 
 use super::{Config, MapStyle};
@@ -26,7 +26,7 @@ pub(crate) struct MapImages {
     pub background: Option<Handle<Image>>,
 }
 
-/// The node that holds the layers of one view and reads its pointer.
+/// The node that holds the layers of one view, and what picking hits.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Panel(pub MapPanel);
 
@@ -37,6 +37,10 @@ pub(crate) enum Layer {
     Dots,
     Outline,
 }
+
+/// The full map's background, which grows and moves with its view.
+#[derive(Component)]
+pub(crate) struct Sheet;
 
 /// A square image as the map keeps them, from its RGBA bytes.
 pub(super) fn layer_image(pixels: u32, data: Vec<u8>) -> Image {
@@ -75,7 +79,7 @@ pub(super) fn create_images(
 }
 
 /// A node over all of its parent.
-fn fill_parent() -> Node {
+pub(super) fn fill_parent() -> Node {
     Node {
         position_type: PositionType::Absolute,
         left: Val::ZERO,
@@ -106,17 +110,21 @@ pub(crate) fn spawn_panel(
         (Layer::Dots, ImageNode::new(dots.clone())),
         (Layer::Outline, ImageNode::new(outline.clone())),
     ];
+    // The full map's sheet outgrows its panel when zoomed.
+    let node = Node {
+        overflow: Overflow::clip(),
+        ..fill_parent()
+    };
     parent
-        .spawn((
-            fill_parent(),
-            Panel(panel),
-            RelativeCursorPosition::default(),
-            FocusPolicy::Block,
-        ))
+        .spawn((node, Panel(panel)))
         .with_children(|children| {
             for (layer, image) in layers {
                 let image = image.with_mode(NodeImageMode::Stretch);
-                children.spawn((fill_parent(), layer, image));
+                // The layers let the pointer through to the panel.
+                let mut child = children.spawn((fill_parent(), layer, image, Pickable::IGNORE));
+                if (panel, layer) == (MapPanel::Full, Layer::Background) {
+                    child.insert(Sheet);
+                }
             }
         })
         .id()
@@ -129,12 +137,9 @@ pub(super) fn add_minimap_panels(
     config: Res<Config>,
 ) {
     for minimap in &added {
-        commands
-            .entity(minimap)
-            .insert(RelativeCursorPosition::default())
-            .with_children(|parent| {
-                spawn_panel(parent, MapPanel::Minimap, &images, &config.0.style);
-            });
+        commands.entity(minimap).with_children(|parent| {
+            spawn_panel(parent, MapPanel::Minimap, &images, &config.0.style);
+        });
     }
 }
 

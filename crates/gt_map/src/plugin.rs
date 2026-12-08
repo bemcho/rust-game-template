@@ -1,8 +1,11 @@
 //! The Bevy side: the plugin and its config, the system sets and the stats.
 //! The images and panels are in `layers`, the background in `background`, the
-//! dots and the camera's outline in `repaint`.
+//! dots and the camera's outline in `repaint`, the pointer and clicks in
+//! `input`, the full map in `full`.
 
 mod background;
+mod full;
+mod input;
 mod layers;
 mod repaint;
 
@@ -11,6 +14,8 @@ use std::time::Duration;
 
 use bevy::asset::AssetEventSystems;
 use bevy::camera::CameraUpdateSystems;
+use bevy::input::InputSystems;
+use bevy::picking::PickingSystems;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use bevy::ui::UiSystems;
@@ -18,6 +23,8 @@ use bevy::ui::UiSystems;
 use crate::area::MapArea;
 
 pub use background::{MapBackground, SetMapBackground};
+pub use full::{CloseFullMap, FullMapOpen, OpenFullMap, map_closed};
+pub use input::{MapClicked, MapPointer, pointer_off_map};
 pub use layers::Minimap;
 pub use repaint::{MapCamera, MapDot};
 
@@ -26,8 +33,9 @@ const PIXELS: RangeInclusive<u32> = 16..=4096;
 /// The sides a dot may have, in layer pixels.
 const DOT: RangeInclusive<u32> = 1..=16;
 
-/// A minimap in every [`Minimap`] node, showing the square `area`. Add it after
-/// `DefaultPlugins`.
+/// A minimap in every [`Minimap`] node and a full map on [`OpenFullMap`], both
+/// showing the square `area`. Add it after `DefaultPlugins`. The pointer is
+/// read through picking, so the game needs Bevy's `ui_picking` feature.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapPlugin {
     /// The world square the map shows.
@@ -138,9 +146,11 @@ impl MapPlugin {
 /// When the map's systems run.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MapSystems {
-    /// In `PreUpdate`, after the UI has found the pointer.
+    /// In `PreUpdate`, after picking has found what is under the pointer:
+    /// [`MapPointer`], clicks, the wheel and drags. While a game holds it,
+    /// [`MapPointer`] keeps its value and nothing is sent.
     Input,
-    /// In `PostUpdate`: the panels and what they show.
+    /// In `PostUpdate`: opening and closing, the panels and what they show.
     Paint,
 }
 
@@ -153,6 +163,25 @@ pub struct MapStats {
     pub paint_ms: f32,
 }
 
+/// An app with the map and what its systems read, with no window or renderer.
+#[cfg(test)]
+fn headless(plugin: MapPlugin) -> App {
+    use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine};
+    use bevy::input_focus::InputFocus;
+    use bevy::picking::hover::HoverMap;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseScroll>()
+        .init_resource::<MouseScrollPixelsPerLine>()
+        .init_resource::<HoverMap>()
+        .init_resource::<InputFocus>()
+        .add_plugins(plugin);
+    app
+}
+
 /// The validated plugin, as the systems read it.
 #[derive(Resource, Clone)]
 pub(crate) struct Config(pub MapPlugin);
@@ -163,10 +192,29 @@ impl Plugin for MapPlugin {
             panic!("MapPlugin: {error}");
         }
         app.add_message::<SetMapBackground>()
+            .add_message::<OpenFullMap>()
+            .add_message::<CloseFullMap>()
+            .add_message::<MapClicked>()
+            .init_resource::<MapPointer>()
             .insert_resource(Config(self.clone()))
             .init_resource::<MapStats>()
             .init_resource::<repaint::FullView>()
-            .configure_sets(PreUpdate, MapSystems::Input.after(UiSystems::Focus))
+            .configure_sets(
+                PreUpdate,
+                MapSystems::Input
+                    .after(InputSystems)
+                    .after(PickingSystems::Hover),
+            )
+            .add_systems(
+                PreUpdate,
+                (
+                    input::drive_full_map,
+                    input::track_pointer,
+                    input::click_minimap,
+                )
+                    .chain()
+                    .in_set(MapSystems::Input),
+            )
             .configure_sets(PostUpdate, MapSystems::Paint)
             .add_systems(Startup, layers::create_images)
             .add_systems(
@@ -174,7 +222,9 @@ impl Plugin for MapPlugin {
                 (
                     background::receive_background,
                     layers::add_minimap_panels,
+                    full::open_and_close.before(UiSystems::Layout),
                     background::show_background,
+                    full::place_sheet.before(UiSystems::Layout),
                     layers::warn_stretched_minimaps,
                 )
                     .chain()
@@ -189,6 +239,7 @@ impl Plugin for MapPlugin {
                     .after(CameraUpdateSystems)
                     .before(AssetEventSystems)
                     .after(layers::add_minimap_panels)
+                    .after(full::open_and_close)
                     .in_set(MapSystems::Paint),
             );
     }
@@ -201,7 +252,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use bevy::ui::{FocusPolicy, RelativeCursorPosition};
+    use bevy::picking::Pickable;
     use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
 
     use super::layers::{Layer, MapImages, Panel};
@@ -209,10 +260,7 @@ mod tests {
     use crate::pointer::MapPanel;
 
     fn app(plugin: MapPlugin) -> App {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<Image>()
-            .add_plugins(plugin);
+        let mut app = headless(plugin);
         app.update();
         app
     }
@@ -297,16 +345,17 @@ mod tests {
         let mut app = app(small());
         let minimap = minimap(&mut app);
         let world = app.world();
-        assert!(world.get::<RelativeCursorPosition>(minimap).is_some());
-
         let panels = children(&app, minimap);
         assert_eq!(panels.len(), 1);
         let panel = world.entity(panels[0]);
         assert_eq!(panel.get::<Panel>(), Some(&Panel(MapPanel::Minimap)));
-        assert!(panel.get::<RelativeCursorPosition>().is_some());
-        assert_eq!(panel.get::<FocusPolicy>(), Some(&FocusPolicy::Block));
+        // The panel is what picking hits: its layers let the pointer through.
+        assert!(panel.get::<Pickable>().is_none());
 
         let layers = children(&app, panels[0]);
+        for &layer in &layers {
+            assert_eq!(world.get::<Pickable>(layer), Some(&Pickable::IGNORE));
+        }
         let kinds: Vec<_> = layers
             .iter()
             .map(|&layer| *world.get::<Layer>(layer).unwrap())
