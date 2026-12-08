@@ -105,9 +105,11 @@ impl Route {
         self.legs().map(|(a, b)| self.leg_length(a, b)).sum()
     }
 
-    /// The spot `fraction` (0 to 1, by arc length) of one pass along the route,
-    /// and a cursor walking forward from there.
+    /// The spot `fraction` (0 to 1, by arc length; NaN counts as 0) of one pass
+    /// along the route, and a cursor walking forward from there.
     pub(crate) fn part_way(&self, fraction: f32) -> ([f32; 2], Cursor) {
+        // `clamp` would keep a NaN, which means the start here.
+        let fraction = if fraction.is_nan() { 0.0 } else { fraction };
         let mut left = fraction.clamp(0.0, 1.0) * self.length();
         // A route of one point has no leg: its only spot is that point.
         let mut spot = (self.points[0], Cursor::start());
@@ -307,6 +309,7 @@ mod tests {
         assert_spot(bent.part_way(1.0), [10.0, 30.0], 2);
         assert_spot(bent.part_way(1.5), [10.0, 30.0], 2);
         assert_spot(bent.part_way(-0.5), [0.0, 0.0], 1);
+        assert_spot(bent.part_way(f32::NAN), [0.0, 0.0], 1);
 
         let square = route(&SQUARE, Ends::Loop);
         assert_spot(square.part_way(0.875), [0.0, 5.0], 0);

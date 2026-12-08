@@ -175,6 +175,18 @@ mod tests {
     }
 
     #[test]
+    fn a_crossing_npc_with_me_in_its_corridor_is_head_on() {
+        // It does not head against me (the dot of the headings is 0.6), but
+        // each of the two stands in the other's corridor.
+        let other = Mover {
+            at: [0.5, 0.9],
+            ..npc(2, 0.0, [0.6, -0.8])
+        };
+
+        assert_eq!(way(&npc(1, 0.0, AHEAD), AHEAD, [other]), Way::PassRight);
+    }
+
+    #[test]
     fn head_on_does_not_depend_on_the_others_gap() {
         // It never waits, so its corridor ends where the two would touch.
         let other = Mover {

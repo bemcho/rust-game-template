@@ -55,6 +55,11 @@ impl BodyGrid {
             .fold(0.0, |widest, (_, entry)| widest.max(entry.radius));
     }
 
+    /// The largest radius filed; 0 when empty.
+    pub fn widest(&self) -> f32 {
+        self.widest
+    }
+
     /// Every body whose disc comes within `reach` metres of `at`.
     pub fn near(&self, at: [f32; 2], reach: f32) -> impl Iterator<Item = &Entry> {
         // A body filed this much farther than `reach` may still reach in.

@@ -5,8 +5,4 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { workspace = true }
-
-# Nothing uses Bevy yet. The change that adds `src/plugin.rs` removes this table.
-[lints.cargo]
-unused_dependencies = "allow"
+bevy = { workspace = true, features = ["bevy_log"] }
