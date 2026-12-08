@@ -341,6 +341,16 @@ mod tests {
     }
 
     #[test]
+    fn a_full_crowd_leaves_the_reserve() {
+        let cue = Request {
+            priority: 1,
+            ..flat(1, 1.0)
+        };
+        let (p, t) = pick(&[flat(2, 1.0), cue], None, &[], 16, &caps());
+        assert_eq!((indices(&p), t.capped), (vec![1], 1));
+    }
+
+    #[test]
     fn five_thousand_identical_requests_start_sixteen() {
         let lattice = lattice();
         let (p, t) = pick(&lattice, O, &[], 0, &caps());

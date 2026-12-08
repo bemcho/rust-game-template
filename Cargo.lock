@@ -3046,6 +3046,10 @@ dependencies = [
 [[package]]
 name = "gt_sound"
 version = "0.1.0"
+dependencies = [
+ "bevy",
+ "rodio",
+]
 
 [[package]]
 name = "gt_terrain"

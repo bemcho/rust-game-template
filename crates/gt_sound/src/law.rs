@@ -8,8 +8,8 @@ pub const CUT_SHARE: f32 = 0.3;
 /// Loudness 0..=1 of a sound heard from `distance` metres that is silent at `reach` metres.
 ///
 /// Full inside the floor, inverse distance after it, eased smoothly to 0 at the
-/// reach, so it never ends in a cliff. A negative distance counts as 0; a
-/// distance that is not finite, or a reach that is not finite and at least
+/// reach, so it never ends in a cliff. A negative distance counts as 0. A
+/// distance that is not finite is silent; a reach that is not finite, or below
 /// [`f32::MIN_POSITIVE`], is silent.
 pub fn gain(distance: f32, reach: f32) -> f32 {
     if !distance.is_finite() || !reach.is_finite() || reach < f32::MIN_POSITIVE || distance >= reach
