@@ -9,7 +9,8 @@ use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
-use crate::{Orbit, edge_direction};
+use crate::view::Shown;
+use crate::{Lag, Orbit, edge_direction};
 
 /// Radians of rotation per unit of mouse motion, tuned by feel.
 /// `AccumulatedMouseMotion` is raw device motion, so its units are not window
@@ -42,10 +43,72 @@ pub struct OrbitCameraPan;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OrbitCameraAdjust;
 
+/// The placement, inside the rig, after [`OrbitCameraAdjust`]: pending turns
+/// ease in, each [`OrbitView`] takes up its orbit, [`OrbitCameraFloor`] runs
+/// and the camera moves. Hold this set to leave the camera where it is.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrbitCameraPlace;
+
+/// Inside [`OrbitCameraPlace`]: a game writes [`OrbitView::floor`] here, under
+/// the eye this frame shows ([`OrbitView::eye`]).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrbitCameraFloor;
+
 /// Marks the camera the rig drives, and holds its orbit.
 #[derive(Component, Default)]
-#[require(OrbitControls)]
+#[require(OrbitControls, OrbitView)]
 pub struct OrbitCamera(pub Orbit);
+
+/// How one camera shows its orbit. Every [`OrbitCamera`] has one; the default
+/// puts the camera on the orbit's eye. A game changes the fields of a default
+/// one.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct OrbitView {
+    /// The shown focus and distance trail the orbit's.
+    pub lag: Option<Lag>,
+    /// Keeps the camera at least this far above `floor`.
+    pub clearance: Option<f32>,
+    /// The ground's height under the eye, as the game last gave it.
+    pub floor: f32,
+    /// How fast a pending turn eases in, per second.
+    pub turn_rate: f32,
+    /// What a lag trails from; none shows the orbit as it is.
+    shown: Option<Shown>,
+    eye: [f32; 3],
+    focus: [f32; 3],
+}
+
+impl Default for OrbitView {
+    fn default() -> Self {
+        Self {
+            lag: None,
+            clearance: None,
+            floor: 0.0,
+            turn_rate: 10.0,
+            shown: None,
+            eye: [0.0; 3],
+            focus: [0.0; 3],
+        }
+    }
+}
+
+impl OrbitView {
+    /// The next placement shows the orbit as it is, with no lag: after the game
+    /// has moved the focus somewhere else.
+    pub fn snap(&mut self) {
+        self.shown = None;
+    }
+
+    /// Where the last placement put the eye, before the floor lifted it.
+    pub fn eye(&self) -> [f32; 3] {
+        self.eye
+    }
+
+    /// What the last placement looked at.
+    pub fn focus(&self) -> [f32; 3] {
+        self.focus
+    }
+}
 
 /// How a drag with the pan button moves the focus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -181,10 +244,16 @@ impl Plugin for OrbitCameraPlugin {
             )
             .configure_sets(
                 schedule,
-                (OrbitCameraMouse, OrbitCameraPan, OrbitCameraAdjust)
+                (
+                    OrbitCameraMouse,
+                    OrbitCameraPan,
+                    OrbitCameraAdjust,
+                    OrbitCameraPlace,
+                )
                     .chain()
                     .in_set(OrbitCameraSystems),
             )
+            .configure_sets(schedule, OrbitCameraFloor.in_set(OrbitCameraPlace))
             .add_systems(
                 schedule,
                 (
@@ -193,9 +262,11 @@ impl Plugin for OrbitCameraPlugin {
                     (drag_pan_ground, pan_with_keys_and_edge)
                         .chain()
                         .in_set(OrbitCameraPan),
-                    place_orbit_cameras
-                        .after(OrbitCameraAdjust)
-                        .in_set(OrbitCameraSystems),
+                    (
+                        show_orbits.before(OrbitCameraFloor),
+                        place_orbit_cameras.after(OrbitCameraFloor),
+                    )
+                        .in_set(OrbitCameraPlace),
                     // Outside the rig, so that a held rig frees the cursor.
                     grab_cursor.after(OrbitCameraSystems),
                 ),
@@ -305,6 +376,10 @@ fn apply_mouse_input(
                 .is_some_and(|button| buttons.pressed(button))
                 || (rotating && shift));
         grab.0 |= controls.grab_cursor && rotating;
+        // A hand on the view overrides an eased turn.
+        if rotating && camera.0.pending_turn != 0.0 {
+            camera.0.cancel_turn();
+        }
         // Motion from before the grab, or caused by it, would jerk the view.
         let grabbing = controls.grab_cursor && buttons.just_pressed(controls.rotate_button);
         // Screen y points down.
@@ -351,13 +426,41 @@ fn grab_cursor(
     }
 }
 
-/// Places the camera at the orbit that input and the game have settled on.
-fn place_orbit_cameras(mut cameras: Query<(&OrbitCamera, &mut Transform)>) {
-    for (camera, mut transform) in &mut cameras {
+/// Eases pending turns in, and takes up the orbits that input and the game have
+/// settled on.
+fn show_orbits(time: Res<Time>, mut cameras: Query<(&mut OrbitCamera, &mut OrbitView)>) {
+    let dt = time.delta_secs();
+    for (mut camera, mut view) in &mut cameras {
+        // Only borrow mutably on a turn, as above.
+        if camera.0.pending_turn != 0.0 {
+            camera.0.ease_turn(view.turn_rate, dt);
+        }
         let orbit = &camera.0;
+        let shown = match (view.lag, view.shown) {
+            (Some(lag), Some(mut shown)) => {
+                shown.ease(orbit.focus, orbit.distance, &lag, dt);
+                shown
+            }
+            _ => Shown {
+                focus: orbit.focus,
+                distance: orbit.distance,
+            },
+        };
+        view.shown = Some(shown);
+        view.focus = shown.focus;
+        view.eye = orbit.eye_from(shown.focus, shown.distance);
+    }
+}
+
+/// Places each camera at its view's eye, kept clear of the floor.
+fn place_orbit_cameras(mut cameras: Query<(&OrbitView, &mut Transform), With<OrbitCamera>>) {
+    for (view, mut transform) in &mut cameras {
+        let mut eye = Vec3::from_array(view.eye);
+        if let Some(clearance) = view.clearance {
+            eye.y = eye.y.max(view.floor + clearance);
+        }
         transform.set_if_neq(
-            Transform::from_translation(Vec3::from_array(orbit.eye()))
-                .looking_at(Vec3::from_array(orbit.focus), Vec3::Y),
+            Transform::from_translation(eye).looking_at(Vec3::from_array(view.focus), Vec3::Y),
         );
     }
 }
@@ -372,6 +475,7 @@ mod tests {
     use bevy::window::{PrimaryWindow, WindowResolution};
 
     use super::*;
+    use crate::response;
 
     fn app() -> (App, Entity) {
         app_with(OrbitCameraPlugin::default())
@@ -1141,5 +1245,174 @@ mod tests {
         let eye = Vec3::from_array(orbit(&app, camera).eye());
         let seen = app.world().resource::<Seen>().0.expect("the probe ran");
         assert!(seen.abs_diff_eq(eye, 1e-4), "{seen} != {eye}");
+    }
+
+    /// The default app, with this view on its camera.
+    fn app_view(view: OrbitView) -> (App, Entity) {
+        let (mut app, camera) = app();
+        app.world_mut().entity_mut(camera).insert(view);
+        (app, camera)
+    }
+
+    fn view(app: &App, camera: Entity) -> &OrbitView {
+        app.world().get::<OrbitView>(camera).unwrap()
+    }
+
+    fn placed(app: &App, camera: Entity) -> Transform {
+        *app.world().get::<Transform>(camera).unwrap()
+    }
+
+    /// The transform of a camera on this orbit with no lag and no floor.
+    fn on_orbit(orbit: Orbit) -> Transform {
+        Transform::from_translation(Vec3::from_array(orbit.eye()))
+            .looking_at(Vec3::from_array(orbit.focus), Vec3::Y)
+    }
+
+    fn change_orbit(app: &mut App, camera: Entity, change: impl FnOnce(&mut Orbit)) {
+        change(&mut app.world_mut().get_mut::<OrbitCamera>(camera).unwrap().0);
+    }
+
+    fn still_frame(app: &mut App) {
+        frame(app, Vec2::ZERO, MouseScrollUnit::Line, 0.0);
+    }
+
+    #[test]
+    fn the_default_view_is_todays() {
+        let today = OrbitView {
+            lag: None,
+            clearance: None,
+            floor: 0.0,
+            turn_rate: 10.0,
+            shown: None,
+            eye: [0.0; 3],
+            focus: [0.0; 3],
+        };
+        assert_eq!(OrbitView::default(), today);
+        let (app, camera) = app();
+        assert_eq!(view(&app, camera), &today);
+        assert_eq!(Orbit::default().pending_turn, 0.0);
+    }
+
+    #[test]
+    fn without_lag_the_camera_is_placed_as_today() {
+        let (mut app, camera) = app();
+        for focus in [[0.0; 3], [4.0, 1.0, -2.0]] {
+            change_orbit(&mut app, camera, |orbit| orbit.focus = focus);
+            still_frame(&mut app);
+
+            let orbit = orbit(&app, camera);
+            assert_eq!(placed(&app, camera), on_orbit(orbit));
+            assert_eq!(view(&app, camera).eye(), orbit.eye());
+            assert_eq!(view(&app, camera).focus(), orbit.focus);
+        }
+    }
+
+    #[test]
+    fn a_lagging_view_places_the_camera_behind_a_moved_focus() {
+        let (mut app, camera) = app_view(OrbitView {
+            lag: Some(Lag {
+                focus_rate: [22.0; 3],
+                max_lag: 1.4,
+                distance_rate: 14.0,
+            }),
+            ..default()
+        });
+        tenth_of_a_second(&mut app);
+        let old = placed(&app, camera).translation;
+
+        change_orbit(&mut app, camera, |orbit| orbit.focus = [10.0, 0.0, 0.0]);
+        still_frame(&mut app);
+        let behind = placed(&app, camera).translation;
+        let new = Vec3::from_array(orbit(&app, camera).eye());
+        assert!(old.x < behind.x && behind.x < new.x, "{old} {behind} {new}");
+
+        app.world_mut().get_mut::<OrbitView>(camera).unwrap().snap();
+        still_frame(&mut app);
+        assert_eq!(placed(&app, camera), on_orbit(orbit(&app, camera)));
+    }
+
+    #[test]
+    fn the_floor_lifts_the_eye_by_the_clearance() {
+        let (mut app, camera) = app_view(OrbitView {
+            clearance: Some(0.5),
+            ..default()
+        });
+        app.add_systems(
+            PostUpdate,
+            (|mut views: Query<&mut OrbitView>| {
+                for mut view in &mut views {
+                    view.floor = view.eye()[1] + 50.0;
+                }
+            })
+            .in_set(OrbitCameraFloor),
+        );
+        still_frame(&mut app);
+
+        let eye = orbit(&app, camera).eye();
+        assert_eq!(view(&app, camera).eye(), eye);
+        let transform = placed(&app, camera);
+        assert_eq!(transform.translation.y, eye[1] + 50.0 + 0.5);
+        let towards_focus = -transform.translation.normalize(); // focus: origin
+        assert!(transform.forward().abs_diff_eq(towards_focus, 1e-4));
+    }
+
+    #[test]
+    fn no_clearance_ignores_the_floor() {
+        let (mut app, camera) = app_view(OrbitView {
+            floor: 1e6,
+            ..default()
+        });
+        still_frame(&mut app);
+        assert_eq!(placed(&app, camera), on_orbit(orbit(&app, camera)));
+    }
+
+    #[test]
+    fn a_pending_turn_eases_in_while_placing() {
+        let (mut app, camera) = app();
+        tenth_of_a_second(&mut app);
+        change_orbit(&mut app, camera, |orbit| orbit.add_turn(0.2));
+        still_frame(&mut app);
+
+        let turned = orbit(&app, camera);
+        let expected = Orbit::default().yaw + 0.2 * response(10.0, 0.1);
+        assert!((turned.yaw - expected).abs() < 1e-5, "{turned:?}");
+        assert_eq!(placed(&app, camera), on_orbit(turned));
+    }
+
+    #[test]
+    fn a_held_rotate_button_cancels_a_pending_turn() {
+        let (mut app, camera) = app();
+        tenth_of_a_second(&mut app);
+        change_orbit(&mut app, camera, |orbit| orbit.add_turn(0.2));
+        press_button(&mut app, MouseButton::Left);
+        still_frame(&mut app);
+
+        let held = orbit(&app, camera);
+        assert_eq!(held.pending_turn, 0.0);
+        assert_eq!(held.yaw, Orbit::default().yaw);
+    }
+
+    #[test]
+    fn holding_orbit_camera_place_leaves_the_transform_and_the_turn() {
+        #[derive(Resource)]
+        struct Live(bool);
+
+        let (mut app, camera) = app();
+        app.insert_resource(Live(true)).configure_sets(
+            PostUpdate,
+            OrbitCameraPlace.run_if(|live: Res<Live>| live.0),
+        );
+        tenth_of_a_second(&mut app);
+        let before = placed(&app, camera);
+
+        app.world_mut().resource_mut::<Live>().0 = false;
+        change_orbit(&mut app, camera, |orbit| {
+            orbit.focus = [10.0, 0.0, 0.0];
+            orbit.add_turn(0.2);
+        });
+        still_frame(&mut app);
+        assert_eq!(placed(&app, camera), before);
+        assert_eq!(orbit(&app, camera).yaw, Orbit::default().yaw);
+        assert_eq!(orbit(&app, camera).pending_turn, 0.2);
     }
 }

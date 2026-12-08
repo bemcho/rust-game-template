@@ -1,9 +1,16 @@
 //! The orbit itself: where the eye is, and how turning, zooming and panning
 //! change that.
 
+use std::f32::consts::{PI, TAU};
+
+use crate::response;
+
 /// The closest the zoom goes, whatever `min_distance` says: at zero, a zoom
 /// that scales the distance could never move out again.
 const CLOSEST: f32 = 1e-3;
+/// A turn left to ease that is too small to move a yaw. An easing never arrives
+/// by itself, so it ends here.
+const TURNED: f32 = 1e-7;
 
 /// A view orbiting `focus`. Angles are in radians; `yaw` 0 puts the eye on the
 /// +Z side, and a positive `pitch` puts it above the focus.
@@ -30,6 +37,8 @@ pub struct Orbit {
     /// The low and high `[x, z]` corners every pan keeps the focus within:
     /// low <= high, neither NaN.
     pub focus_bounds: Option<[[f32; 2]; 2]>,
+    /// Yaw still to ease in; see [`Orbit::turn_to`].
+    pub pending_turn: f32,
 }
 
 /// A pitch that follows the zoom: three `[distance, pitch]` knots, joined by
@@ -86,6 +95,7 @@ impl Default for Orbit {
             zoom_step: 0.9,
             zoom_pitch: None,
             focus_bounds: None,
+            pending_turn: 0.0,
         }
     }
 }
@@ -93,14 +103,49 @@ impl Default for Orbit {
 impl Orbit {
     /// Where the camera sits.
     pub fn eye(&self) -> [f32; 3] {
+        self.eye_from(self.focus, self.distance)
+    }
+
+    /// The eye of this view's angles around another focus and distance.
+    pub(crate) fn eye_from(&self, focus: [f32; 3], distance: f32) -> [f32; 3] {
         let back = self.back();
-        std::array::from_fn(|i| self.focus[i] + self.distance * back[i])
+        std::array::from_fn(|i| focus[i] + distance * back[i])
     }
 
     /// Turns by `dx` of yaw and `dy` of pitch, in radians.
     pub fn rotate(&mut self, dx: f32, dy: f32) {
         self.yaw += dx;
         self.pitch = (self.pitch + dy).clamp(self.min_pitch, self.max_pitch);
+    }
+
+    /// Asks for an eased turn to `yaw`, the short way round, in place of any
+    /// turn still to come.
+    pub fn turn_to(&mut self, yaw: f32) {
+        self.pending_turn = (yaw - self.yaw + PI).rem_euclid(TAU) - PI;
+    }
+
+    /// Adds `turn` radians to the eased turn.
+    pub fn add_turn(&mut self, turn: f32) {
+        self.pending_turn += turn;
+    }
+
+    /// Drops what is left of the eased turn.
+    pub fn cancel_turn(&mut self) {
+        self.pending_turn = 0.0;
+    }
+
+    /// Turns by the share of the pending turn that `rate` per second takes in
+    /// `dt` seconds. A yaw that passes ±π wraps to the other side.
+    pub fn ease_turn(&mut self, rate: f32, dt: f32) {
+        let step = self.pending_turn * response(rate, dt);
+        self.yaw += step;
+        if self.yaw.abs() > PI {
+            self.yaw = (self.yaw + PI).rem_euclid(TAU) - PI;
+        }
+        self.pending_turn -= step;
+        if self.pending_turn.abs() < TURNED {
+            self.pending_turn = 0.0;
+        }
     }
 
     /// Zooms by wheel `lines`: positive moves in, each line by `zoom_step`.
@@ -193,6 +238,7 @@ mod tests {
             zoom_step: 0.9,
             zoom_pitch: None,
             focus_bounds: None,
+            pending_turn: 0.0,
         };
         assert_eq!(Orbit::default(), today);
     }
@@ -292,6 +338,51 @@ mod tests {
         let mut on_screen = start;
         on_screen.pan(0.0, 100.0);
         assert!(within(&on_screen), "{on_screen:?}");
+    }
+
+    #[test]
+    fn turn_to_takes_the_short_arc() {
+        let mut orbit = Orbit {
+            yaw: PI - 0.1,
+            ..Orbit::default()
+        };
+        orbit.turn_to(-PI + 0.1);
+        assert!((orbit.pending_turn - 0.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn an_eased_turn_arrives_and_keeps_yaw_within_pi() {
+        let mut orbit = Orbit {
+            yaw: PI - 0.1,
+            ..Orbit::default()
+        };
+        orbit.turn_to(-PI + 0.1);
+        orbit.ease_turn(10.0, 0.02);
+        assert!(orbit.yaw > PI - 0.1 && orbit.yaw <= PI, "{}", orbit.yaw);
+        for _ in 0..50 {
+            orbit.ease_turn(10.0, 0.02);
+        }
+        assert!((orbit.yaw - (-PI + 0.1)).abs() < 0.001, "{}", orbit.yaw);
+    }
+
+    #[test]
+    fn an_eased_turn_ends() {
+        let mut orbit = Orbit::default();
+        orbit.add_turn(0.2);
+        for _ in 0..200 {
+            orbit.ease_turn(10.0, 1.0 / 60.0);
+        }
+        assert_eq!(orbit.pending_turn, 0.0);
+    }
+
+    #[test]
+    fn add_and_cancel_turn() {
+        let mut orbit = Orbit::default();
+        orbit.add_turn(0.1);
+        orbit.add_turn(0.1);
+        assert!((orbit.pending_turn - 0.2).abs() < 1e-6);
+        orbit.cancel_turn();
+        assert_eq!(orbit.pending_turn, 0.0);
     }
 
     #[test]

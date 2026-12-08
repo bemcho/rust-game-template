@@ -115,8 +115,8 @@ The doc comments there are the reference; this is the map.
 | | |
 |---|---|
 | Plugin | `OrbitCameraPlugin { turn_keys, schedule }` |
-| Component | `OrbitCamera(Orbit)`, on a camera the game spawns; `OrbitControls` on the same entity (added by default) |
-| Hooks | `Orbit`'s focus, angles, distance, their limits and zoom settings; `OrbitControls`; the `OrbitCameraSystems`, `OrbitCameraMouse`, `OrbitCameraPan` and `OrbitCameraAdjust` sets |
+| Component | `OrbitCamera(Orbit)`, on a camera the game spawns; `OrbitControls` and `OrbitView` on the same entity (added by default) |
+| Hooks | `Orbit`'s focus, angles, distance, their limits, zoom settings and turn helpers; `OrbitControls`; `OrbitView`; the `OrbitCameraSystems`, `OrbitCameraMouse`, `OrbitCameraPan`, `OrbitCameraAdjust`, `OrbitCameraPlace` and `OrbitCameraFloor` sets |
 | Flags | none |
 
 - By default left-drag rotates, middle or Shift+left drag pans, the wheel
@@ -144,9 +144,30 @@ The doc comments there are the reference; this is the map.
   | `round_pan` | `false` | The sum of keys and edge is capped to length 1. Without it each axis is capped on its own, so a diagonal is √2 times as fast |
   | `grab_cursor` | `false` | Locks and hides the primary window's cursor while the rotate button is held and ignores the drag of the press frame; a held rig frees it. With no camera asking, the rig never writes `CursorOptions` |
 
+- `OrbitView` is how one camera shows its orbit. It has private fields, so a
+  game changes a default one (`let mut view = OrbitView::default();`):
+
+  | Field | Default | Effect |
+  |---|---|---|
+  | `lag` | `None` | `Some(Lag { focus_rate, max_lag, distance_rate })`: the shown focus closes in per axis at `focus_rate`, never more than `max_lag` behind, and the shown distance at `distance_rate`. Angles do not lag |
+  | `clearance` | `None` | `Some(gap)` keeps the camera at least `gap` above `floor`; it still looks at the shown focus |
+  | `floor` | 0.0 | The ground's height under the eye. The crate knows no ground: a game writes it in `OrbitCameraFloor`, from `eye()` |
+  | `turn_rate` | 10.0 | How fast a pending turn eases in |
+
+  `snap()` makes the next placement show the orbit as it is (after a jump or a
+  cut); `eye()` (before the floor lift) and `focus()` are what the last
+  placement showed. With no lag and no clearance the camera sits on
+  `Orbit::eye()` and looks at `Orbit::focus`.
+- Eased turns: `orbit.turn_to(yaw)` takes the short way, `add_turn` adds to
+  it, `cancel_turn` drops it; the placement eases it in (`ease_turn`) and keeps
+  a wrapped yaw within ±π. Holding the rotate button drops it. `response(rate,
+  dt)` is the share of a gap an exponential approach closes, for a game's own
+  easing.
 - Order inside the rig: the A/D turn, `OrbitCameraMouse` (drag and wheel),
-  `OrbitCameraPan` (ground drag, then keys and edge), `OrbitCameraAdjust`, the
-  placement. Every pan follows the same frame's turn, by key or by mouse.
+  `OrbitCameraPan` (ground drag, then keys and edge), `OrbitCameraAdjust`, then
+  `OrbitCameraPlace` (ease turns and take up the orbit, `OrbitCameraFloor`,
+  move the camera). Every pan follows the same frame's turn, by key or by
+  mouse.
 - The rig runs in `schedule`, `PostUpdate` by default; a game that must read
   this frame's view in `Update` passes `Update.intern()` and orders its systems
   after `OrbitCameraSystems`. Hold the rig while UI, a menu or a pause wants
@@ -154,13 +175,14 @@ The doc comments there are the reference; this is the map.
   `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`. A held rig
   neither drags, zooms, nor pans, and leaves the camera transform alone. Hold
   just `OrbitCameraMouse` to stop drag and wheel without stopping key/edge pan
-  or placement, and just `OrbitCameraPan` to stop the pans alone (a
-  `DragPan::Screen` drag is part of `OrbitCameraMouse`).
-- Put game-specific orbit constraints in `OrbitCameraAdjust`: it runs after
-  all camera input and before camera placement, inside the same held-rig
-  condition. In `PostUpdate`, systems that read the placed camera's local
-  transform can run after `OrbitCameraSystems` and before transform
-  propagation.
+  or placement, just `OrbitCameraPan` to stop the pans alone (a
+  `DragPan::Screen` drag is part of `OrbitCameraMouse`), and just
+  `OrbitCameraPlace` to leave the camera and a pending turn where they are.
+- Put game-specific orbit constraints, and the focus a camera follows, in
+  `OrbitCameraAdjust`: it runs after all camera input and before camera
+  placement, inside the same held-rig condition. In `PostUpdate`, systems that
+  read the placed camera's local transform can run after `OrbitCameraSystems`
+  and before transform propagation.
 
 ### `gt_terrain`: the ground of a big map
 
