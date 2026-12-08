@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use super::{Body, BodyIndex, Follow, Npc, NpcMove, NpcState, SenseEvery, WalkRoute, usable};
 use crate::ReactionEnd;
-use crate::react::{Active, React, Reaction, Seen, choose, end};
+use crate::react::{Active, React, Reaction, Seen, choose, edge_distance, end};
 
 /// Notice bodies whose tags meet the rule, and react to them. Needs an [`Npc`],
 /// a [`Body`] and a `GlobalTransform`. The rule is fixed for the component's
@@ -20,8 +20,9 @@ pub struct Reacts {
     active: Option<Active>,
     /// Seconds of not noticing left after a reaction ended.
     calm_left: f32,
-    /// The virtual time of its next look around; `None` until its first frame.
-    next_look: Option<f32>,
+    /// Seconds of sensing left until its next look around; `None` until its
+    /// first frame.
+    look_left: Option<f32>,
 }
 
 impl Reacts {
@@ -31,7 +32,7 @@ impl Reacts {
             rule,
             active: None,
             calm_left: 0.0,
-            next_look: None,
+            look_left: None,
         }
     }
 
@@ -45,21 +46,21 @@ impl Reacts {
         self.active.is_some()
     }
 
-    /// Starts a reaction to `what`, from where it stands (`home`).
-    fn start(&mut self, what: Entity, home: [f32; 2]) {
-        self.active = Some(Active {
-            what: what.to_bits(),
-            home,
-            elapsed: 0.0,
-        });
+    /// Starts a reaction to `what`, seen from `home` with its edge `edge`
+    /// metres away. A body seen from farther than the rule's `notice` keeps its
+    /// own, farther reach; see [`Active::new`].
+    fn start(&mut self, what: Entity, home: [f32; 2], edge: f32) {
+        self.active = Some(Active::new(what.to_bits(), home, &self.rule, edge));
         self.calm_left = 0.0;
     }
 }
 
 /// A game says an NPC noticed `what` now, whatever the distance: a shot heard,
-/// a hit taken. Ignored when the NPC has no [`Reacts`], is already reacting, or
-/// `what` has no [`Body`] and `GlobalTransform`. The calm-down does not hold it
-/// back.
+/// a hit taken. The reaction reaches as far past `rule.forget` as it was
+/// noticed past `rule.notice`, so one noticed from far off still has a flight
+/// or a chase worth the name. Ignored when the NPC has no [`Reacts`], is
+/// already reacting, or `what` has no [`Body`] and `GlobalTransform`. The
+/// calm-down does not hold it back.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct Notice {
     /// The NPC that noticed.
@@ -110,7 +111,6 @@ pub(super) fn look_around(
     mut reacters: Query<Reacter>,
 ) {
     let dt = time.delta_secs();
-    let now = time.elapsed_secs();
 
     // A game's notice starts a reaction at once, whatever the distance.
     for notice in notices.read() {
@@ -126,10 +126,16 @@ pub(super) fn look_around(
         let Ok((thing, thing_transform)) = things.get(notice.what) else {
             continue;
         };
-        if thing.spot(thing_transform).is_err() {
+        let Ok(thing_at) = thing.spot(thing_transform) else {
             continue;
-        }
-        reacts.start(notice.what, at.to_array());
+        };
+        let edge = edge_distance(
+            at.to_array(),
+            body.radius,
+            thing_at.to_array(),
+            thing.radius,
+        );
+        reacts.start(notice.what, at.to_array(), edge);
         noticed.write(Noticed {
             npc: entity,
             what: notice.what,
@@ -143,6 +149,13 @@ pub(super) fn look_around(
             continue;
         };
         let rule = reacts.rule;
+        // The sensing clock runs only while the set does, so a held set or a
+        // paused clock freezes the wait. It runs on while a reaction does,
+        // though a reacting NPC has no time to look.
+        let left = reacts.look_left.unwrap_or_else(|| sense.0 * spread(entity)) - dt;
+        // The wait never runs negative, so a long reaction or calm leaves no
+        // burst of looks behind it.
+        reacts.look_left = Some(left.max(0.0));
         if reacts.reacting() || rule.validate().is_err() {
             continue;
         }
@@ -154,15 +167,12 @@ pub(super) fn look_around(
                 continue;
             }
         }
-        let due = *reacts
-            .next_look
-            .get_or_insert_with(|| now + sense.0 * spread(entity));
-        if now < due {
+        if left > 0.0 {
             continue;
         }
-        // From this look's time, so a late frame does not bring the next one
-        // closer than `sense_every`.
-        reacts.next_look = Some(now + sense.0);
+        // The overshoot carries, so a crowd of looks keeps its rate at one
+        // `sense_every` each; no frame takes a second look.
+        reacts.look_left = Some((left + sense.0).max(0.0));
         let seen = index
             .near(at, rule.notice + body.radius)
             .map(|(entity, at, radius, tags)| Seen {
@@ -171,11 +181,12 @@ pub(super) fn look_around(
                 radius,
                 tags,
             });
-        let Some(what) = choose(&rule, entity.to_bits(), at.to_array(), body.radius, seen) else {
+        let Some((what, edge)) = choose(&rule, entity.to_bits(), at.to_array(), body.radius, seen)
+        else {
             continue;
         };
         let what = Entity::from_bits(what);
-        reacts.start(what, at.to_array());
+        reacts.start(what, at.to_array(), edge);
         noticed.write(Noticed { npc: entity, what });
     }
 }
@@ -474,8 +485,17 @@ mod tests {
             .collect();
 
         // Each walks to its stand, 4.2 m from the thing edge to edge, and waits.
-        run.frames(80);
-        for &npc in &gatherers {
+        let mut noticed_at: Vec<Option<u32>> = vec![None; gatherers.len()];
+        for frame in 1..=80 {
+            run.frame();
+            for (i, &npc) in gatherers.iter().enumerate() {
+                if noticed_at[i].is_none() && !run.noticed_by(npc).is_empty() {
+                    noticed_at[i] = Some(frame);
+                }
+            }
+        }
+        for (i, &npc) in gatherers.iter().enumerate() {
+            assert!(noticed_at[i].is_some(), "{npc} noticed nothing");
             assert_eq!(run.noticed_by(npc), [thing]);
             assert_eq!(run.state(npc), NpcState::Gathering(thing));
             assert_eq!(run.velocity(npc), Vec2::ZERO);
@@ -492,15 +512,28 @@ mod tests {
             assert!((dot + 0.5).abs() < 0.01, "{dot} for {pair:?}");
         }
 
-        // A gather runs on to `max_s`: 7.5 s, past the 7 s it waited.
-        run.frames(60);
-        for &npc in &gatherers {
-            assert_eq!(run.reactions_of(npc), [], "the gather ended early");
+        // A gather runs on to `max_s`: 7.5 s, 150 frames from its own notice,
+        // and not the 7 s it had waited by then.
+        let mut ended_at: Vec<Option<u32>> = vec![None; gatherers.len()];
+        for frame in 81..=400 {
+            run.frame();
+            for (i, &npc) in gatherers.iter().enumerate() {
+                if ended_at[i].is_none() && !run.reactions_of(npc).is_empty() {
+                    ended_at[i] = Some(frame);
+                }
+            }
+            if ended_at.iter().all(Option::is_some) {
+                break;
+            }
         }
-        run.frames(30);
-        for &npc in &gatherers {
+        for (i, &npc) in gatherers.iter().enumerate() {
             assert_eq!(run.reactions_of(npc), [(thing, ReactionEnd::Expired)]);
             assert_eq!(run.state(npc), NpcState::Idle);
+            let lasted = ended_at[i].expect("an end") - noticed_at[i].expect("a notice");
+            assert!(
+                (149..=151).contains(&lasted),
+                "the gather lasted {lasted} frames"
+            );
         }
     }
 
@@ -582,6 +615,132 @@ mod tests {
         run.frame();
         assert_eq!(run.noticed_by(other), []);
         assert_eq!(run.state(other), NpcState::Idle);
+    }
+
+    #[test]
+    fn a_distant_notice_keeps_its_own_reach() {
+        let mut run = Run::new();
+        let deer = run.reacter(
+            Npc::new(1.5, 7.0),
+            Vec2::ZERO,
+            Reacts::new(Reaction::flee(THREAT)),
+        );
+        // 199 m edge to edge, where the rule notices at 23 and forgets at 31,
+        // so its own reach is 199 + 31 - 23 = 207 m.
+        let far = run.tagged(Vec2::new(200.0, 0.0), 0.5, THREAT);
+        run.app.world_mut().write_message(Notice {
+            npc: deer,
+            what: far,
+        });
+        run.frame();
+        assert_eq!(run.state(deer), NpcState::Fleeing(far));
+        assert!((run.velocity(deer).length() - 7.0).abs() < 1e-3);
+
+        // The 8 m past 199 m take 23 frames at 7 m/s: not the one frame the
+        // rule's 31 m would have given it.
+        let flight = frames_until(&mut run, 40, |run| !run.reactions_of(deer).is_empty());
+        assert!((21..=26).contains(&flight), "{flight} frames");
+        assert_eq!(run.reactions_of(deer), [(far, ReactionEnd::Safe)]);
+    }
+
+    #[test]
+    fn a_held_set_freezes_the_sensing_clock() {
+        let mut run = Run::new();
+        let npc = run.reacter(
+            Npc::new(1.5, 7.0),
+            Vec2::ZERO,
+            Reacts::new(Reaction::flee(THREAT)),
+        );
+        let left = |run: &Run| run.get::<Reacts>(npc).look_left.expect("a clock");
+
+        // The first frame starts its sensing clock.
+        run.frame();
+        let mut before = left(&run);
+        assert!(before > 0.0, "{before}");
+        let mut looked = false;
+        for _ in 0..10 {
+            run.frame();
+            let now = left(&run);
+            if now > before {
+                looked = true;
+                break;
+            }
+            before = now;
+        }
+        assert!(looked, "no look at all");
+
+        // Held just after a look, with the whole interval ahead: 2 s of a held
+        // set pass no sensing time, though virtual time runs.
+        let part_way = left(&run);
+        assert!(part_way > 0.0 && part_way < 0.25, "{part_way}");
+        run.hold(true);
+        run.frames(40);
+        assert_eq!(left(&run), part_way, "the clock ran while held");
+        run.hold(false);
+
+        // And the interval it was in is the whole one: five 50 ms frames, as
+        // if nothing had passed.
+        let mut looked_after = 0;
+        let mut before = left(&run);
+        for frame in 1..=10 {
+            run.frame();
+            let now = left(&run);
+            if now > before {
+                looked_after = frame;
+                break;
+            }
+            before = now;
+        }
+        assert_eq!(looked_after, 5);
+    }
+
+    #[test]
+    fn with_no_reaction_and_no_routine_it_stands() {
+        let mut run = Run::new();
+        // A flight a fresh rule drops: nothing else steers it, so the flight's
+        // velocity must not outlive it.
+        let npc = run.reacter(
+            Npc::new(1.5, 7.0),
+            Vec2::ZERO,
+            Reacts::new(Reaction::flee(THREAT)),
+        );
+        let far = run.tagged(Vec2::new(200.0, 0.0), 0.5, THREAT);
+        run.app.world_mut().write_message(Notice { npc, what: far });
+        run.frames(3);
+        assert_eq!(run.state(npc), NpcState::Fleeing(far));
+        assert!((run.velocity(npc).length() - 7.0).abs() < 1e-3);
+
+        run.change::<Reacts>(npc, |reacts| *reacts = Reacts::new(Reaction::flee(THREAT)));
+        run.frame();
+
+        assert_eq!(run.velocity(npc), Vec2::ZERO);
+        assert_eq!(run.get::<NpcMove>(npc).toward, None);
+        assert_eq!(run.state(npc), NpcState::Idle);
+        assert_eq!(run.reacting(), 0);
+        assert_eq!(run.reactions_of(npc), [], "a dropped reaction ended");
+
+        // A route taken away while the rule stays: no behaviour of its own is
+        // left, so it stands rather than walking on a stale velocity.
+        let line = run
+            .app
+            .world_mut()
+            .spawn((
+                Npc::new(2.0, 4.0),
+                body(0.5),
+                place(Vec2::new(0.0, 100.0)),
+                WalkRoute::new(to_x(20.0)),
+                Reacts::new(Reaction::flee(THREAT)),
+            ))
+            .id();
+        run.frames(2);
+        assert_eq!(run.state(line), NpcState::Walking);
+        assert!(run.velocity(line).x > 1.9, "{}", run.velocity(line));
+
+        run.app.world_mut().entity_mut(line).remove::<WalkRoute>();
+        run.frame();
+        assert_eq!(run.velocity(line), Vec2::ZERO);
+        assert_eq!(run.get::<NpcMove>(line).toward, None);
+        assert_eq!(run.state(line), NpcState::Idle);
     }
 
     #[test]
@@ -690,46 +849,53 @@ mod tests {
             })
             .collect();
 
-        // A frame hands every first look its due time.
+        // A frame gives every NPC its first look's wait.
         run.frame();
-        let mut due: Vec<f32> = crowd
-            .iter()
-            .map(|&npc| run.get::<Reacts>(npc).next_look.expect("a first look"))
-            .collect();
-        let mut last: Vec<Option<f32>> = vec![None; crowd.len()];
+
+        // A look is the frame the sensing clock is set back up to
+        // `sense_every`; every other frame only takes it down.
+        let clock =
+            |run: &Run, npc: Entity| run.get::<Reacts>(npc).look_left.expect("a sensing clock");
+        let mut last: Vec<f32> = crowd.iter().map(|&npc| clock(&run, npc)).collect();
+        let mut looked_at: Vec<Option<f32>> = vec![None; crowd.len()];
         let mut per_frame: Vec<usize> = Vec::new();
         for _ in 0..40 {
             run.frame();
             let now = run.app.world().resource::<Time>().elapsed_secs();
             let mut looks = 0;
             for (i, &npc) in crowd.iter().enumerate() {
-                let next = run.get::<Reacts>(npc).next_look.expect("a next look");
-                if next == due[i] {
+                let left = clock(&run, npc);
+                let looked = left > last[i];
+                last[i] = left;
+                if !looked {
                     continue;
                 }
                 looks += 1;
-                if let Some(before) = last[i] {
+                if let Some(before) = looked_at[i] {
                     assert!(
                         now - before >= 0.25 - 1e-3,
                         "{npc} looked {now} s and {before} s"
                     );
                 }
-                last[i] = Some(now);
-                due[i] = next;
+                looked_at[i] = Some(now);
             }
             per_frame.push(looks);
         }
 
-        // Every frame some look, and no frame has a third more or less than the
-        // mean, which 600 NPCs looking each 0.25 s make 120.
+        // 600 NPCs looking every 0.25 s of 50 ms frames make 120 a frame, and
+        // no frame has a third more or fewer than another.
         assert!(per_frame.iter().all(|&looks| looks > 0), "{per_frame:?}");
         let mean = per_frame.iter().sum::<usize>() as f32 / per_frame.len() as f32;
-        for &looks in &per_frame {
-            assert!(
-                ((looks as f32) - mean).abs() <= mean / 3.0,
-                "{looks} looks in a frame of {mean:.0}: {per_frame:?}"
-            );
-        }
+        assert!((mean - 120.0).abs() < 1.0, "{mean} looks a frame");
+        let (fewest, most) = per_frame
+            .iter()
+            .fold((usize::MAX, 0), |(fewest, most), &looks| {
+                (fewest.min(looks), most.max(looks))
+            });
+        assert!(
+            (most - fewest) as f32 <= mean / 3.0,
+            "{fewest} to {most} looks in a frame of {mean:.0}: {per_frame:?}"
+        );
     }
 
     #[test]

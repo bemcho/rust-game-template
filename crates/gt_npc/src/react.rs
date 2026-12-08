@@ -151,21 +151,22 @@ pub(crate) struct Seen {
     pub tags: u32,
 }
 
-/// The body `me` notices: the nearest within `rule.notice` that has a watched
-/// tag, and of two as near the one with the lower id. Never `me` itself.
+/// The body `me` notices, and how far off its edge is: the nearest within
+/// `rule.notice` that has a watched tag, and of two as near the one with the
+/// lower id. Never `me` itself.
 pub(crate) fn choose(
     rule: &Reaction,
     me: u64,
     at: [f32; 2],
     radius: f32,
     seen: impl IntoIterator<Item = Seen>,
-) -> Option<u64> {
+) -> Option<(u64, f32)> {
     seen.into_iter()
         .filter(|body| body.id != me && body.tags & rule.notices != 0)
         .map(|body| (edge_distance(at, radius, body.at, body.radius), body.id))
         .filter(|&(edge, _)| edge <= rule.notice)
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-        .map(|(_, id)| id)
+        .map(|(edge, id)| (id, edge))
 }
 
 /// A reaction under way.
@@ -175,16 +176,40 @@ pub(crate) struct Active {
     pub what: u64,
     /// Where the NPC stood when it noticed, for the leash.
     pub home: [f32; 2],
+    /// Metres, edge to edge, past which the reaction ends: the rule's
+    /// `forget`, or farther for a body noticed from farther than `notice`.
+    pub forget: f32,
     /// Seconds it has lasted.
     pub elapsed: f32,
+}
+
+impl Active {
+    /// A reaction to `what`, started at `home` with the body `edge` metres off,
+    /// edge to edge. A body noticed from beyond `rule.notice` keeps its own
+    /// reach: it ends as far past `rule.forget` as it was noticed early, so a
+    /// game's notice at any distance still gets a flight or a chase worth the
+    /// name. One noticed within `rule.notice` is unchanged.
+    pub(crate) fn new(what: u64, home: [f32; 2], rule: &Reaction, edge: f32) -> Self {
+        Active {
+            what,
+            home,
+            forget: rule.forget.max(edge + rule.forget - rule.notice),
+            elapsed: 0.0,
+        }
+    }
 }
 
 /// Metres past `contact` that still count as caught: a step may round short.
 const CONTACT_SLACK: f32 = 0.01;
 
+/// Metres within a gather's `stand` that count as standing there: a step may
+/// round short of it.
+const STAND_SLACK: f32 = 0.01;
+
 /// Why the reaction `active` of an NPC at `at` ends now, if it does; of several
-/// causes, the first of the order below. `thing`: its position, radius and tags,
-/// `None` when it is gone.
+/// causes, the first of the order below. Its reach is the reaction's own
+/// ([`Active::forget`]). `thing`: its position, radius and tags, `None` when it
+/// is gone.
 pub(crate) fn end(
     rule: &Reaction,
     active: &Active,
@@ -206,7 +231,7 @@ pub(crate) fn end(
     {
         return Some(ReactionEnd::Caught);
     }
-    if edge > rule.forget {
+    if edge > active.forget {
         return Some(match rule.react {
             React::Flee => ReactionEnd::Safe,
             React::Chase { .. } | React::Gather { .. } => ReactionEnd::Lost,
@@ -240,7 +265,17 @@ pub(crate) fn wanted(
         React::Flee => (direction(thing_at, at), run, None),
         // To touching, not to contact: stopping there would trail a retreat.
         React::Chase { .. } => (direction(at, thing_at), up_to(run, 0.0), Some(thing_at)),
-        React::Gather { stand } => (direction(at, thing_at), up_to(walk, stand), Some(thing_at)),
+        // Within a hair of its stand it stands still, so a step that rounded
+        // short of it is no creeping for ever.
+        React::Gather { stand } => (
+            direction(at, thing_at),
+            if edge <= stand + STAND_SLACK {
+                0.0
+            } else {
+                up_to(walk, stand)
+            },
+            Some(thing_at),
+        ),
     };
     // No time passes in a paused frame, so nothing is wanted of it.
     let speed = if dt == 0.0 { 0.0 } else { speed };
@@ -289,6 +324,7 @@ mod tests {
         let active = Active {
             what: 2,
             home: [home, 0.0],
+            forget: rule.forget,
             elapsed,
         };
         end(rule, &active, ORIGIN, 0.5, thing)
@@ -385,25 +421,57 @@ mod tests {
     fn the_nearest_matching_body_is_noticed() {
         let rule = Reaction::flee(WATCHED);
         let choice = |seen: &[Seen]| choose(&rule, 1, ORIGIN, 0.5, seen.iter().copied());
+        let id = |choice: Option<(u64, f32)>| choice.map(|(id, _)| id);
 
+        // Both are 0.5 m in radius, so a body `x` m along x is `x - 1` m off.
         assert_eq!(
             choice(&[seen(2, 5.0, OTHER), seen(3, 9.0, WATCHED)]),
-            Some(3)
+            Some((3, 8.0))
         );
         assert_eq!(
             choice(&[seen(2, 9.0, WATCHED), seen(3, 5.0, WATCHED | OTHER)]),
-            Some(3)
+            Some((3, 4.0))
         );
         // Itself, filed where it stands.
         assert_eq!(choice(&[seen(1, 0.0, WATCHED)]), None);
         for pair in [[4, 7], [7, 4]] {
             let [first, second] = pair;
             let tied = [seen(first, 5.0, WATCHED), seen(second, -5.0, WATCHED)];
-            assert_eq!(choice(&tied), Some(4), "{pair:?}");
+            assert_eq!(choice(&tied), Some((4, 4.0)), "{pair:?}");
         }
         // Notice is 23 m edge to edge, and both radii are 0.5 m.
-        assert_eq!(choice(&[seen(2, 23.9, WATCHED)]), Some(2));
-        assert_eq!(choice(&[seen(2, 24.1, WATCHED)]), None);
+        assert_eq!(id(choice(&[seen(2, 23.9, WATCHED)])), Some(2));
+        assert_eq!(id(choice(&[seen(2, 24.1, WATCHED)])), None);
+    }
+
+    #[test]
+    fn a_body_noticed_from_far_keeps_its_own_reach() {
+        let flee = Reaction::flee(WATCHED);
+        // Noticed 200 m off, where `notice` is 23 and `forget` 31: it ends as
+        // far past 31 as it was noticed past 23, at 208.
+        let far = Active::new(2, ORIGIN, &flee, 200.0);
+        assert_eq!(far.forget, 208.0);
+        let ends = |active: &Active, x: f32| {
+            end(&flee, active, ORIGIN, 0.5, Some(([x, 0.0], 0.5, WATCHED)))
+        };
+        assert_eq!(ends(&far, 209.0), None);
+        assert_eq!(ends(&far, 209.2), Some(ReactionEnd::Safe));
+
+        // Noticed within `notice`, it is the rule's own forget.
+        let near = Active::new(2, ORIGIN, &flee, 20.0);
+        assert_eq!(near.forget, 31.0);
+        assert_eq!(ends(&near, 32.0), None);
+        assert_eq!(ends(&near, 32.2), Some(ReactionEnd::Safe));
+
+        // A chase noticed from far off is not `Lost` at once either.
+        let chase = Reaction::chase(WATCHED);
+        let far = Active::new(2, ORIGIN, &chase, 200.0);
+        assert_eq!(far.forget, 208.0);
+        let ends = |active: &Active, x: f32| {
+            end(&chase, active, ORIGIN, 0.5, Some(([x, 0.0], 0.5, WATCHED)))
+        };
+        assert_eq!(ends(&far, 209.0), None);
+        assert_eq!(ends(&far, 209.2), Some(ReactionEnd::Lost));
     }
 
     #[test]
@@ -484,6 +552,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_gatherer_a_hair_off_its_stand_stands_still() {
+        let gather = Reaction::gather(WATCHED);
+
+        // A step rounded short by less than a centimetre: it stands, and the
+        // movement is exactly zero, not a creep.
+        let (velocity, toward) = want(&gather, [5.20001, 0.0], 0.05);
+        assert_eq!(velocity, [0.0, 0.0]);
+        assert_eq!(toward, Some([5.20001, 0.0]));
+        // Farther than the slack, it walks on at its pace.
+        let (velocity, _) = want(&gather, [5.3, 0.0], 0.05);
+        assert_near(velocity, [1.5, 0.0]);
+    }
+
     /// How a chase from x = 100 m ends, played at 60 frames a second: both are
     /// 0.4 m in radius, and the thing starts 10 m ahead, moving on at `away` m/s.
     fn chase_to_its_end(away: f32) -> ReactionEnd {
@@ -492,6 +574,7 @@ mod tests {
         let mut active = Active {
             what: 2,
             home: [100.0, 0.0],
+            forget: rule.forget,
             elapsed: 0.0,
         };
         let mut at = active.home;

@@ -357,8 +357,10 @@ fn check_npcs(
             warn!("{entity} is left out: {error}");
         }
         let follows = follow.is_some() && bad_follow.is_none();
-        let notices = reacts.is_some() && bad_rule.is_none();
-        if checked.is_err() || !(walks || follows || notices) {
+        // A rule steers only while its reaction is under way: a `Reacts`
+        // waiting for a look has nothing to want.
+        let reacting = reacts.is_some_and(Reacts::reacting);
+        if checked.is_err() || !(walks || follows || reacting) {
             *wanted = NpcMove::default();
             state.set_if_neq(NpcState::Idle);
         }
@@ -512,6 +514,12 @@ mod tests {
             for _ in 0..count {
                 self.frame();
             }
+        }
+
+        /// Holds [`NpcSystems`], or lets it run: virtual time goes on either
+        /// way.
+        pub fn hold(&mut self, held: bool) {
+            self.app.world_mut().resource_mut::<Held>().0 = held;
         }
 
         /// An NPC of radius 0.5 m at `at`, walking `route`.
@@ -894,7 +902,7 @@ mod tests {
         assert_eq!(run.reached, []);
         assert_eq!(run.get::<NpcMove>(npc).toward, mark);
         assert_eq!(run.velocity(npc), Vec2::ZERO);
-        run.app.world_mut().resource_mut::<Held>().0 = false;
+        run.hold(false);
 
         // 10 s of waiting are 200 frames, and 100 have counted.
         let more = run.frames_to_an_end(200);

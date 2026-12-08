@@ -95,6 +95,7 @@ type Recorded<'a> = (
     Option<&'a GlobalTransform>,
     &'a mut Follow,
     Has<WalkRoute>,
+    Option<&'a Reacts>,
     &'a mut NpcMove,
     &'a mut NpcState,
 );
@@ -108,7 +109,9 @@ pub(super) fn record_trails(
     mut warned: Local<HashSet<Entity>>,
     mut commands: Commands,
 ) {
-    for (entity, npc, body, transform, mut follow, walks, mut wanted, mut state) in &mut followers {
+    for (entity, npc, body, transform, mut follow, walks, reacts, mut wanted, mut state) in
+        &mut followers
+    {
         // Warned about already, and skipped.
         if follow.bad_field().is_some() {
             continue;
@@ -122,8 +125,9 @@ pub(super) fn record_trails(
                 end: FollowEnd::LeaderGone,
             });
             commands.entity(entity).try_remove::<Follow>();
-            // A walker's move is its route's.
-            if !walks {
+            // A walker's move is its route's, and a reacting NPC's is its
+            // reaction's: the follow ends without taking the wheel.
+            if !walks && !reacts.is_some_and(Reacts::reacting) {
                 *wanted = NpcMove::default();
                 state.set_if_neq(NpcState::Idle);
             }
@@ -373,6 +377,42 @@ mod tests {
         assert_stands(&run, npc);
         run.frames(5);
         assert_eq!(run.followed.len(), 1);
+    }
+
+    #[test]
+    fn a_gone_leader_leaves_the_reaction_to_steer() {
+        let mut run = Run::new();
+        let leader = run.parked(Vec2::new(0.0, -20.0), 0.5);
+        let threat = run.tagged(Vec2::new(0.0, 20.0), 0.5, THREAT);
+        let npc = run
+            .app
+            .world_mut()
+            .spawn((
+                Npc::new(1.5, 7.0),
+                body(0.5),
+                place(Vec2::ZERO),
+                Follow::new(leader, GAP),
+                Reacts::new(Reaction::flee(THREAT)),
+            ))
+            .id();
+
+        // 19 m edge to edge: the first look starts the flight.
+        run.frames(6);
+        assert_eq!(run.state(npc), NpcState::Fleeing(threat));
+        assert!((run.velocity(npc).length() - 7.0).abs() < 1e-3);
+
+        // Its leader goes: the follow ends, and the flight keeps the wheel.
+        run.app.world_mut().despawn(leader);
+        run.frame();
+
+        assert_eq!(run.followed, [(npc, FollowEnd::LeaderGone)]);
+        assert!(!following(&run, npc));
+        assert_eq!(run.state(npc), NpcState::Fleeing(threat));
+        assert!(
+            (run.velocity(npc).length() - 7.0).abs() < 1e-3,
+            "{}",
+            run.velocity(npc)
+        );
     }
 
     #[test]
