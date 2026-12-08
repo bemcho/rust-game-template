@@ -274,9 +274,12 @@ The doc comments there are the reference; this is the map.
   screen blocks the pointer from what is behind it.
 - **It covers the window, so it holds the keys.** Opening puts `InputFocus` on
   its root; closing (whatever despawns the root) gives it back to the earlier
-  entity if that still exists, and clears it otherwise. A press inside keeps it
-  (the root has `TabIndex(-1)`), and a focus left to nobody (none, the window, a
-  despawned entity) is taken back.
+  entity if that still exists, and clears it otherwise. It moves the focus only
+  when that focus is its own to move: held by the root or a node under it, or by
+  nobody (none, the window, a despawned entity). A focus another live entity took
+  meanwhile, a dialog opened above the screen, stays with it. A press inside
+  keeps it (the root has `TabIndex(-1)`), and a focus left to nobody while it is
+  open is taken back.
 - A layer of yours over the screen takes the keys by taking `InputFocus`; the
   screen ignores them until the focus is given back or that entity is gone.
   Whatever takes the focus while the screen is open owns the keys, a node under

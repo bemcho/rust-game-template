@@ -509,8 +509,9 @@ fn carry_out<A: Copy + Send + Sync + 'static>(
 fn close_screen<A: Send + Sync + 'static>(
     gone: On<Remove<SettingsScreen>>,
     screens: Query<&SettingsScreen>,
+    // Every entity still in the world, and whether it is the window.
+    (present, parents): (Query<Option<&Window>>, Query<&ChildOf>),
     focus: Option<ResMut<InputFocus>>,
-    entities: &Entities,
     mut closed: MessageWriter<SettingsClosed>,
     mut commands: Commands,
 ) {
@@ -520,13 +521,42 @@ fn close_screen<A: Send + Sync + 'static>(
     let (Some(mut focus), Ok(screen)) = (focus, screens.get(gone.entity)) else {
         return;
     };
-    match screen
-        .previous_focus
-        .filter(|&it| entities.contains_spawned(it))
+    // A dialog opened above the screen, or anything else live that took the
+    // focus meanwhile, keeps it: the screen gives back only its own.
+    if let Some(holder) = focus.get()
+        && !takes_focus_with_it(gone.entity, holder, &present, &parents)
     {
+        return;
+    }
+    match screen.previous_focus.filter(|&it| present.get(it).is_ok()) {
         Some(previous) => focus.set(previous, FocusCause::Navigated),
         None => focus.clear(),
     }
+}
+
+/// Whether the focus goes with the screen as it closes: it is on the screen or a
+/// node under it, or on nobody (the window, an entity that is gone). Another
+/// live entity holds a layer's focus, which the screen leaving must not take.
+fn takes_focus_with_it(
+    root: Entity,
+    holder: Entity,
+    present: &Query<Option<&Window>>,
+    parents: &Query<&ChildOf>,
+) -> bool {
+    let Ok(window) = present.get(holder) else {
+        // Gone: nobody holds the focus anymore.
+        return true;
+    };
+    if window.is_some() {
+        // The window: the focus nobody took.
+        return true;
+    }
+    // The screen itself, or a node inside it. Any other live entity is above
+    // the screen, and keeps what it took.
+    holder == root
+        || parents
+            .iter_ancestors::<ChildOf>(holder)
+            .any(|it| it == root)
 }
 
 /// Updates the line under the rows each frame, and draws the tabs and rows
@@ -1547,6 +1577,25 @@ mod tests {
         assert_eq!(focused(&app), Some(earlier));
         open(&mut app);
         assert!(is_open(&mut app));
+    }
+
+    /// A dialog the game opened above the screen took the focus; the screen
+    /// going away is not its to give back.
+    #[test]
+    fn a_higher_layer_keeps_the_focus_when_the_screen_is_despawned() {
+        let scratch = Scratch::new("a_higher_layer_keeps_the_focus_when_the_screen_is_despawned");
+        let mut app = focus_app(&scratch);
+        let earlier = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, earlier);
+        open(&mut app);
+        let dialog = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, dialog);
+        let screen = root(&mut app);
+        app.world_mut().despawn(screen);
+        app.update();
+        assert!(!is_open(&mut app));
+        assert_eq!(closed(&app), 1);
+        assert_eq!(focused(&app), Some(dialog), "the dialog keeps the keys");
     }
 
     #[test]
