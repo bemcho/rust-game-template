@@ -19,7 +19,8 @@ pub fn wanted_step(direction: [f32; 2], speed: f32, dt: f32, separation: [f32; 2
 /// pieces of at most half its `radius`, so that a long frame does not jump over
 /// a wall. A piece that would enter blocked ground slides along it or is not
 /// taken, and after every piece `push_out` moves the unit out of the solids.
-/// A unit already in blocked ground is not held back.
+/// A unit already in blocked ground is not held back. A step that is not finite
+/// is not taken.
 pub fn advance(
     at: [f32; 2],
     step: [f32; 2],
@@ -27,6 +28,10 @@ pub fn advance(
     blocked: impl Fn([f32; 2]) -> bool,
     push_out: impl Fn([f32; 2]) -> [f32; 2],
 ) -> [f32; 2] {
+    // An endless step would be cut into billions of pieces.
+    if !step.iter().all(|c| c.is_finite()) {
+        return push_out(at);
+    }
     let longest = (radius / 2.0).max(MIN_PIECE);
     let pieces = (step[0].hypot(step[1]) / longest).ceil().max(1.0);
     let piece = step.map(|c| c / pieces);
@@ -171,6 +176,26 @@ mod tests {
         let push_out = |p: [f32; 2]| [p[0].min(4.5), p[1]];
         let end = advance([4.9, 0.0], [0.3, 0.0], 0.5, wall_at_x(5.0), push_out);
         assert_eq!(end, [4.5, 0.0]);
+    }
+
+    #[test]
+    fn a_step_that_is_not_finite_is_not_taken() {
+        let push_out = |p: [f32; 2]| [p[0].min(4.5), p[1]];
+        for step in [
+            [f32::INFINITY, 0.0],
+            [0.0, f32::NEG_INFINITY],
+            [f32::NAN; 2],
+        ] {
+            let asked = std::cell::Cell::new(0);
+            let blocked = |_| {
+                asked.set(asked.get() + 1);
+                // So that a failure ends, rather than stepping billions of times.
+                assert!(asked.get() < 10, "{step:?} is being stepped");
+                false
+            };
+            let end = advance([4.9, 0.0], step, 0.5, blocked, push_out);
+            assert_eq!(end, [4.5, 0.0], "{step:?}");
+        }
     }
 
     #[test]
