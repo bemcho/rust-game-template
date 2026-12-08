@@ -178,6 +178,7 @@ mod tests {
         let (mut app, notice) = app();
         write(&mut app, notice, "A");
         app.update();
+        assert_eq!(visibility(&app, notice), Visibility::Inherited);
         write(&mut app, notice, "");
         app.update();
         assert_eq!(visibility(&app, notice), Visibility::Hidden);

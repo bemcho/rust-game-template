@@ -3,9 +3,9 @@
 /// `held`: one entry per mouse button with a press in progress, true when that
 /// press began on the world. A press stays where it began; with none held, the
 /// hover decides.
-pub(crate) fn pointer_is_worlds(held: &[bool], window_hovered: bool) -> bool {
+pub(crate) fn pointer_is_worlds(held: &[bool], world_hovered: bool) -> bool {
     if held.is_empty() {
-        window_hovered
+        world_hovered
     } else {
         held.contains(&true)
     }

@@ -20,7 +20,8 @@ pub use notice::Notice;
 /// Keeps [`WorldInput`] up to date and times the [`Notice`]s. It needs Bevy's
 /// picking, with window picking, for the pointer and input focus for the keys;
 /// without them the world has both. With picking's hover switched off at runtime
-/// (`PickingSettings`) the pointer answer freezes.
+/// (`PickingSettings`) the pointer answer freezes. The pointer counts as the UI's
+/// until the mouse first moves.
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
@@ -82,16 +83,22 @@ pub enum HudSystems {
     Notices,
 }
 
-/// The world is the primary window to picking: window picking puts it behind
-/// every other hit.
+/// What picking hits of the UI: its nodes, and text spans, which have no `Node`.
+type IsUi = Or<(With<Node>, With<TextSpan>)>;
+
+/// The world is every hit that is not UI: the primary window, which window
+/// picking puts behind every other hit, and the sprites and meshes of other
+/// picking backends.
 fn read_pointer(
     mut input: ResMut<WorldInput>,
     hover: Option<Res<HoverMap>>,
     presses: Option<Res<PointerState>>,
-    windows: Query<Entity, With<PrimaryWindow>>,
+    windows: Query<(), With<PrimaryWindow>>,
+    ui: Query<(), IsUi>,
+    entities: &Entities,
     mut warned: Local<bool>,
 ) {
-    let (Some(hover), Some(presses), Ok(window)) = (hover, presses, windows.single()) else {
+    let (Some(hover), Some(presses), Ok(())) = (hover, presses, windows.single()) else {
         if !*warned {
             warn!(
                 "The world always has the pointer: no `HoverMap` or `PointerState` \
@@ -102,15 +109,18 @@ fn read_pointer(
         input.pointer = true;
         return;
     };
+    // A despawned press target is not the world's: a layer that closes on a
+    // press does not hand that press down.
+    let is_world = |entity: &Entity| entities.contains(*entity) && !ui.contains(*entity);
     let held: Vec<bool> = PointerButton::iter()
         .filter_map(|button| presses.get(PointerId::Mouse, button))
         .filter(|state| !state.pressing.is_empty())
-        .map(|state| state.pressing.contains_key(&window))
+        .map(|state| state.pressing.keys().any(is_world))
         .collect();
-    let window_hovered = hover
+    let world_hovered = hover
         .get(&PointerId::Mouse)
-        .is_some_and(|hits| hits.contains_key(&window));
-    input.pointer = pointer_is_worlds(&held, window_hovered);
+        .is_some_and(|hits| hits.keys().any(is_world));
+    input.pointer = pointer_is_worlds(&held, world_hovered);
 }
 
 /// A despawned focus counts as none, as Bevy's dispatch treats it.
@@ -236,6 +246,49 @@ mod tests {
         hover(&mut app, &[panel]);
         assert!(!pointer_ran(&mut app));
         hover(&mut app, &[]); // the cursor is outside the window
+        assert!(!pointer_ran(&mut app));
+    }
+
+    /// A sprite or a mesh that a picking backend hit.
+    #[test]
+    fn a_hovered_world_entity_is_the_worlds() {
+        let (mut app, _, panel) = app();
+        let unit = app.world_mut().spawn_empty().id();
+        hover(&mut app, &[unit]);
+        assert!(pointer_ran(&mut app));
+
+        press(&mut app, PointerButton::Primary, unit);
+        hover(&mut app, &[panel]);
+        assert!(pointer_ran(&mut app));
+    }
+
+    #[test]
+    fn a_hovered_node_covers_a_world_entity() {
+        let (mut app, _, panel) = app();
+        let unit = app.world_mut().spawn_empty().id();
+        hover(&mut app, &[panel]);
+        assert!(!pointer_ran(&mut app));
+
+        press(&mut app, PointerButton::Primary, panel);
+        hover(&mut app, &[unit]);
+        assert!(!pointer_ran(&mut app));
+    }
+
+    /// UI picking reports the span under the pointer, not the span's node.
+    #[test]
+    fn a_hovered_text_span_covers_the_world() {
+        let (mut app, _, _) = app();
+        let span = app.world_mut().spawn(TextSpan::default()).id();
+        hover(&mut app, &[span]);
+        assert!(!pointer_ran(&mut app));
+    }
+
+    #[test]
+    fn a_press_on_a_despawned_node_stays_off_the_world() {
+        let (mut app, window, panel) = app();
+        press(&mut app, PointerButton::Primary, panel);
+        app.world_mut().despawn(panel);
+        hover(&mut app, &[window]);
         assert!(!pointer_ran(&mut app));
     }
 

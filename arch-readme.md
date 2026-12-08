@@ -437,15 +437,16 @@ The doc comments there are the reference; this is the map.
   under the pointer gets it, and the world is below every area; a press stays
   where it began until the button is released; keys have no area, so a layer
   that covers the window holds them.
-- Bevy runs that stack: picking for the pointer, where the primary window is the
-  world; its `PointerState` for the press; `InputFocus` for the keys. Observers
+- Bevy runs that stack: picking for the pointer, where the world is the primary
+  window and everything that is not UI (the sprites and meshes picking hits);
+  its `PointerState` for the press; `InputFocus` for the keys. Observers
   and `bevy_ui_widgets` are on it already. `gt_hud` answers only the systems
   that **poll** `ButtonInput` or the mouse: put `.run_if(pointer_on_world())` or
   `.run_if(keys_on_world())` on them.
 - It needs the `picking` feature (part of `3d`) with window picking on, and
   `InputFocusPlugin` (in `DefaultPlugins`, as the crate turns on
-  `bevy_input_focus`). Without the UI picking backend of `picking`, no panel
-  covers the world and nothing warns.
+  `bevy_input_focus`). The crate turns on `ui_picking` itself: without that
+  backend no panel would cover the world, and nothing would warn.
 - Every layout-only node needs `Pickable::IGNORE`, or it covers the world.
 - `keys` is read in `PreUpdate`, before Bevy dispatches the key events: a layer
   that closes on this frame's Escape does not hand that Escape to the world, and
