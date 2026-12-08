@@ -14,7 +14,7 @@ use gt_sound::SoundStats;
 use gt_terrain::{TerrainHeights, TerrainStats, TerrainSystems};
 
 use crate::nav::{RefillStats, millis_since};
-use crate::units::{MoveStats, move_units};
+use crate::units::{MoveStats, UnitKind, move_units};
 use crate::{AppState, BeforePathPlanning};
 
 /// The `--trace-frames` columns, in the order they are written: the frame and
@@ -196,7 +196,7 @@ fn fill_trace_columns(
     map: Option<Res<MapStats>>,
     sound: Option<Res<SoundStats>>,
     npcs: Res<NpcStats>,
-    ordered: Query<(), With<NavOrder>>,
+    ordered: Query<(), (With<UnitKind>, With<NavOrder>)>,
     spans: Res<Spans>,
     mut columns: ResMut<TraceColumns>,
     mut planned: Local<u64>,
@@ -281,13 +281,13 @@ mod tests {
     use bevy::state::app::StatesPlugin;
     use bevy::transform::TransformPlugin;
     use gt_collision::CollisionPlugin;
-    use gt_path::PathPlugin;
+    use gt_path::{MoveOrder, NavAgent, PathPlugin};
     use gt_playtest::FrameTracePlugin;
     use gt_terrain::{Heightfield, Layout};
 
     use super::*;
     use crate::tests::Scratch;
-    use crate::units::add_units;
+    use crate::units::{add_units, unit_bundle};
 
     /// A headless app that traces [`COLUMNS`] to a scratch file while playing,
     /// with the resources the columns read. `flags` are the command line that
@@ -325,6 +325,21 @@ mod tests {
             .resource_mut::<NextState<AppState>>()
             .set(AppState::Playing);
         (app, path)
+    }
+
+    /// Adds the units and what they move by, on a flat map of 128 m.
+    fn with_paths_and_units(app: &mut App) {
+        let map = Layout {
+            size: 128.0,
+            ..Layout::default()
+        };
+        app.add_plugins((
+            TransformPlugin,
+            CollisionPlugin::new(),
+            PathPlugin::new(map.min_corner(), map.size),
+        ))
+        .insert_resource(TerrainHeights(Heightfield::build(map, &|_| 0.0)));
+        add_units(app);
     }
 
     /// The traced rows, each a cell per [`COLUMNS`] entry.
@@ -382,6 +397,35 @@ mod tests {
                 "npcs_reacting",
             ]
         );
+    }
+
+    #[test]
+    fn moving_counts_only_units() {
+        let scratch = Scratch::new("moving-units");
+        let (mut app, path) = trace_app(&scratch, &[], with_paths_and_units);
+        let unit = app
+            .world_mut()
+            .spawn(unit_bundle(UnitKind::Small, Vec3::ZERO))
+            .id();
+        let walker = app
+            .world_mut()
+            .spawn((
+                NavAgent { radius: 0.5 },
+                Transform::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        app.world_mut().write_message(MoveOrder {
+            units: vec![unit, walker],
+            to: Vec2::new(10.0, 0.0),
+        });
+        // An order is in the frame it is read; its plan is looked at later.
+        app.update();
+
+        for ordered in [unit, walker] {
+            assert!(app.world().get::<NavOrder>(ordered).is_some());
+        }
+        assert_eq!(cell(&rows(&path)[0], "moving"), "1");
     }
 
     #[test]
@@ -483,19 +527,7 @@ mod tests {
     #[test]
     fn the_spans_are_filled_each_frame() {
         let scratch = Scratch::new("spans");
-        let map = Layout {
-            size: 128.0,
-            ..Layout::default()
-        };
-        let (mut app, path) = trace_app(&scratch, &[], |app| {
-            app.add_plugins((
-                TransformPlugin,
-                CollisionPlugin::new(),
-                PathPlugin::new(map.min_corner(), map.size),
-            ))
-            .insert_resource(TerrainHeights(Heightfield::build(map, &|_| 0.0)));
-            add_units(app);
-        });
+        let (mut app, path) = trace_app(&scratch, &[], with_paths_and_units);
         for _ in 0..3 {
             app.update();
         }

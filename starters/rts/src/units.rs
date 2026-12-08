@@ -340,22 +340,27 @@ pub(crate) fn move_body(
     }
 }
 
-/// Counts how the orders end, and says when no unit is under way any more.
+/// Counts how the units' orders end, and says when no unit is under way any
+/// more. Others the paths steer, as the caravan's leader, are not counted.
 fn note_arrivals(
     mut arrived: MessageReader<Arrived>,
     mut failed: MessageReader<PathFailed>,
-    ordered: Query<(), With<NavOrder>>,
+    units: Query<(), With<UnitKind>>,
+    ordered: Query<(), (With<UnitKind>, With<NavOrder>)>,
     mut arrivals: ResMut<Arrivals>,
     mut under_way: Local<bool>,
 ) {
-    for order in arrived.read() {
+    for order in arrived.read().filter(|order| units.contains(order.unit)) {
         if order.held_back {
             arrivals.held_back += 1;
         } else {
             arrivals.arrived += 1;
         }
     }
-    arrivals.failed += failed.read().count() as u32;
+    arrivals.failed += failed
+        .read()
+        .filter(|order| units.contains(order.unit))
+        .count() as u32;
     let still_under_way = !ordered.is_empty();
     if *under_way && !still_under_way {
         info!(
@@ -665,7 +670,7 @@ mod tests {
             .add_message::<PathFailed>()
             .init_resource::<Arrivals>()
             .add_systems(Update, note_arrivals);
-        let unit = app.world_mut().spawn_empty().id();
+        let unit = app.world_mut().spawn(UnitKind::Small).id();
         for held_back in [false, true, false] {
             app.world_mut().write_message(Arrived { unit, held_back });
         }

@@ -40,12 +40,14 @@ const WOLF_STARTS: [f32; 2] = [0.0, 0.5];
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct Cast(pub NpcKind);
 
-/// The route an NPC was given, for turning it back when its walk is blocked.
-///
-/// Read where a blocked walk is turned back, and kept the way round it walks
-/// last.
+/// What turning a blocked walk back takes.
 #[derive(Component, Clone, Debug)]
-pub(crate) struct HomeRoute(pub Route);
+pub(crate) struct HomeRoute {
+    /// The route it walks, the way round it walks it now.
+    pub route: Route,
+    /// The index in the route of the point it came from.
+    pub came_from: usize,
+}
 
 /// The caravan's leader: its long legs go through `gt_path`.
 #[derive(Component)]
@@ -155,7 +157,8 @@ impl Placement<'_> {
     }
 
     /// An NPC walking `route` from `partway` of its first pass along it, or from
-    /// its first point; it keeps the route, for turning back.
+    /// its first point; it keeps the route and the point behind it, for turning
+    /// back.
     fn walker(
         &self,
         commands: &mut Commands,
@@ -168,7 +171,12 @@ impl Placement<'_> {
             None => (WalkRoute::new(route.clone()), route.points()[0]),
         };
         let npc = self.npc(commands, kind, at)?;
-        commands.entity(npc).insert((walk, HomeRoute(route)));
+        // The walk starts forward, so the point behind is the one before.
+        let points = route.points().len();
+        let came_from = (walk.next_point() + points - 1) % points;
+        commands
+            .entity(npc)
+            .insert((walk, HomeRoute { route, came_from }));
         Some(npc)
     }
 
@@ -414,14 +422,20 @@ fn walking_point(state: &NpcState, wanted: &NpcMove) -> Option<Vec2> {
     }
 }
 
-/// Turns a walk whose way was blocked back along the route it was given:
-/// `gt_npc` has taken the `WalkRoute` away, so it is put on again, the route
-/// reversed, and the NPC keeps that way round for the next turn.
+/// Turns a walk whose way was blocked back to the point it came from, which
+/// the points it reaches keep up to date: `gt_npc` has taken the `WalkRoute`
+/// away, so it is put on again, the other way round.
 fn turn_back(
     mut commands: Commands,
+    mut reached: MessageReader<PointReached>,
     mut ended: MessageReader<RouteEnded>,
     mut homes: Query<&mut HomeRoute>,
 ) {
+    for point in reached.read() {
+        if let Ok(mut home) = homes.get_mut(point.npc) {
+            home.came_from = point.index;
+        }
+    }
     for report in ended.read() {
         if report.end != RouteEnd::Blocked {
             continue;
@@ -429,9 +443,12 @@ fn turn_back(
         let Ok(mut home) = homes.get_mut(report.npc) else {
             continue;
         };
-        let back = home.0.reversed();
-        home.0 = back.clone();
-        commands.entity(report.npc).try_insert(WalkRoute::new(back));
+        home.route = npcs::turned_back(&home.route, home.came_from);
+        // It now comes from where it was heading: the new route's last point.
+        home.came_from = home.route.points().len() - 1;
+        commands
+            .entity(report.npc)
+            .try_insert(WalkRoute::new(home.route.clone()));
     }
 }
 
@@ -608,14 +625,14 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use gt_collision::{CollisionPlugin, Footprint, Shape, Solid};
     use gt_npc::{FollowEnd, NpcPlugin, NpcSystems, ReactionEnd};
-    use gt_path::{MoveOrder, PathPlugin};
+    use gt_path::{Arrived, MoveOrder, NavStats, PathFailed, PathPlugin};
     use gt_terrain::Layout;
 
     use super::*;
     use crate::buildings::{Building, add_buildings};
     use crate::nav::fill_rect;
     use crate::play;
-    use crate::units::{UnitKind, unit_bundle};
+    use crate::units::{Arrivals, UnitKind, add_units, unit_bundle};
     use crate::walk::Rect;
     use crate::{BeforePathPlanning, land};
 
@@ -627,6 +644,8 @@ mod tests {
     const GAP: f32 = 1.2;
     /// Two laps of a small loop of three points, and room to spare, frames.
     const LAPS_UPDATES: usize = 1200;
+    /// Enough updates for 400 frames and the plans between them.
+    const PLANNING_UPDATES: usize = 100_000;
     /// The 120 s the caravan's first leg has, frames.
     const CARAVAN_UPDATES: usize = 2400;
 
@@ -811,7 +830,7 @@ mod tests {
         let homes: Vec<usize> = world
             .query::<&HomeRoute>()
             .iter(world)
-            .map(|home| home.0.points().len())
+            .map(|home| home.route.points().len())
             .collect();
         assert_eq!(homes.len(), 25);
         assert!(homes.iter().all(|&points| points >= 2), "{homes:?}");
@@ -1294,65 +1313,69 @@ mod tests {
         assert!(app.world().get::<SentLeg>(leader).is_none(), "a leg kept");
     }
 
-    #[test]
-    fn a_blocked_walker_turns_back() {
-        let mut app = app(256.0);
-        fill_whole_grid(&mut app);
-        let street =
-            Route::new(vec![[-10.0, 0.0], [10.0, 0.0]], Ends::BackAndForth).expect("a street");
-        let npc = walker(&mut app, NpcKind::Townsperson, street.clone(), None)
-            .expect("room for the walker");
+    /// A street of 20 m across the origin, walked there and back.
+    fn short_street() -> Route {
+        Route::new(vec![[-10.0, 0.0], [10.0, 0.0]], Ends::BackAndForth).expect("a street")
+    }
 
-        // Out to the far end, and turned: the body is put in its way back.
-        let mut reached = 0;
-        for _ in 0..MAX_UPDATES {
-            let leg = step(&mut app, npc);
-            reached += leg.reached;
-            if reached == 2 {
-                break;
-            }
-        }
-        assert_eq!(reached, 2, "it never reached the far end");
-        park(&mut app, [0.0, 0.0], 0.5);
-
-        // It waits 10 s there, and one end, `Blocked`, says so.
+    /// Steps until a walk ends, which must be `npc`'s and `Blocked`, then 3 s
+    /// more: it must head for `behind`, the end it came from, keeping the route
+    /// it walks, and get away from the body at the origin.
+    fn assert_turns_back(app: &mut App, npc: Entity, behind: [f32; 2]) {
         let mut ends = Vec::new();
         for _ in 0..MAX_UPDATES {
-            let leg = step(&mut app, npc);
-            ends.extend(leg.ends.iter().copied());
+            ends = step(app, npc).ends;
             if !ends.is_empty() {
                 break;
             }
         }
         assert_eq!(ends, [(npc, RouteEnd::Blocked)], "{ends:?}");
 
-        // The walk is on again, the route reversed both ways, and it walks
-        // away from the body.
-        let back = app
-            .world()
-            .get::<WalkRoute>(npc)
-            .expect("no walk")
-            .route()
-            .clone();
-        assert_eq!(back.points(), street.reversed().points());
-        assert_eq!(
-            app.world()
-                .get::<HomeRoute>(npc)
-                .expect("no route kept")
-                .0
-                .points(),
-            back.points(),
-            "the route it keeps is not the one it walks"
-        );
+        let walk = app.world().get::<WalkRoute>(npc).expect("no walk");
+        assert_eq!(walk.route().points()[walk.next_point()], behind);
+        let kept = app.world().get::<HomeRoute>(npc).expect("no route kept");
+        assert_eq!(&kept.route, walk.route());
 
-        let body = Vec2::from_array([0.0, 0.0]);
-        let before = Vec2::from_array(at(&app, npc));
+        let before = Vec2::from_array(at(app, npc)).length();
         for _ in 0..60 {
-            step(&mut app, npc);
+            step(app, npc);
         }
-        let after = Vec2::from_array(at(&app, npc));
-        let away = after.distance(body) - before.distance(body);
+        let away = Vec2::from_array(at(app, npc)).length() - before;
         assert!(away > 1.0, "not away from the body: {away} m");
+    }
+
+    #[test]
+    fn a_blocked_walker_turns_back() {
+        // On the way out, part-way along its first leg as the demo's street
+        // walkers start, so that it has reached no point yet.
+        let mut app_out = app(256.0);
+        fill_whole_grid(&mut app_out);
+        let npc = walker(
+            &mut app_out,
+            NpcKind::Townsperson,
+            short_street(),
+            Some(0.25),
+        )
+        .expect("room for the walker");
+        park(&mut app_out, [0.0, 0.0], 0.5);
+        assert_turns_back(&mut app_out, npc, [-10.0, 0.0]);
+
+        // On the way home: out to the far end first, then the body is put in
+        // its way back.
+        let mut app = app(256.0);
+        fill_whole_grid(&mut app);
+        let npc = walker(&mut app, NpcKind::Townsperson, short_street(), None)
+            .expect("room for the walker");
+        let mut reached = 0;
+        for _ in 0..MAX_UPDATES {
+            reached += step(&mut app, npc).reached;
+            if reached == 2 {
+                break;
+            }
+        }
+        assert_eq!(reached, 2, "it never reached the far end");
+        park(&mut app, [0.0, 0.0], 0.5);
+        assert_turns_back(&mut app, npc, [10.0, 0.0]);
 
         let mut state = SystemState::<Kinds>::new(app.world_mut());
         let kinds = state.get_mut(app.world_mut()).expect("the log's queries");
@@ -1436,6 +1459,69 @@ mod tests {
             format!("NPC {deer} (deer) follow ended: LeaderGone")
         );
         assert!(!kinds.leads(townsperson), "a walker is a caravan leader");
+    }
+
+    #[test]
+    fn the_cast_does_not_hold_back_the_units_arrival_line() {
+        let mut app = demo_app(true);
+        add_units(&mut app);
+        play_to_playing(&mut app);
+        let leader = {
+            let world = app.world_mut();
+            world
+                .query_filtered::<Entity, With<Pathed>>()
+                .single(world)
+                .expect("one pathed leader")
+        };
+        let unit = app
+            .world_mut()
+            .spawn(unit_bundle(UnitKind::Small, Vec3::new(0.0, 0.0, -100.0)))
+            .id();
+        app.world_mut().write_message(MoveOrder {
+            units: vec![unit],
+            to: Vec2::new(6.0, -100.0),
+        });
+
+        // No time passes while paths are being planned, so that nothing here
+        // depends on how long that takes.
+        let mut frames = 0;
+        for _ in 0..PLANNING_UPDATES {
+            let stats = app.world().resource::<NavStats>();
+            let planning = stats.queued + stats.running > 0;
+            let frame = if planning {
+                std::thread::yield_now();
+                Duration::ZERO
+            } else {
+                frames += 1;
+                FRAME
+            };
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+            app.update();
+            if app.world().resource::<Arrivals>().announced > 0 || frames == 400 {
+                break;
+            }
+        }
+        // The caravan's leader is on its way as the line is said.
+        assert!(app.world().get::<NavOrder>(leader).is_some(), "no order");
+        let counts = |app: &App| {
+            let arrivals = app.world().resource::<Arrivals>();
+            (
+                arrivals.arrived,
+                arrivals.held_back,
+                arrivals.failed,
+                arrivals.announced,
+            )
+        };
+        assert_eq!(counts(&app), (1, 0, 0, 1));
+
+        // Nor is the end of the leader's own order a unit's.
+        app.world_mut().write_message(Arrived {
+            unit: leader,
+            held_back: false,
+        });
+        app.world_mut().write_message(PathFailed { unit: leader });
+        app.update();
+        assert_eq!(counts(&app), (1, 0, 0, 1));
     }
 
     #[test]

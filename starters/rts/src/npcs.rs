@@ -3,7 +3,7 @@
 //!
 //! Positions are `[x, z]` in metres. [`crate::npc`] puts these on the ground.
 
-use gt_npc::{React, Reaction};
+use gt_npc::{Ends, React, Reaction, Route};
 
 /// What a player unit's body is.
 pub const PLAYER: u32 = 1;
@@ -138,6 +138,26 @@ impl NpcKind {
             Self::CaravanLeader | Self::Caravan => None,
         }
     }
+}
+
+/// `route` as a walker takes it to go back to its point `came_from`: the same
+/// legs, heading for that point first. A walker turned again on the way comes
+/// from the last point of the result.
+///
+/// A route that does not loop is walked from one of its ends, so this goes back
+/// to the point only when that is an end, as on the demo's two-point street.
+pub fn turned_back(route: &Route, came_from: usize) -> Route {
+    if route.ends() != Ends::Loop {
+        return if came_from == 0 {
+            route.clone()
+        } else {
+            route.reversed()
+        };
+    }
+    let mut points = route.points().to_vec();
+    points.rotate_left(came_from + 1);
+    points.reverse();
+    Route::new(points, Ends::Loop).expect("the same legs, walked the other way")
 }
 
 /// The loop the town's walkers go round: 6 m outside the houses.
@@ -373,6 +393,23 @@ mod tests {
             }
             bounds.push((min, max));
         }
+    }
+
+    #[test]
+    fn turning_back_heads_for_the_point_it_came_from() {
+        let [a, b, c, d] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let square = Route::new(vec![a, b, c, d], Ends::Loop).expect("a loop");
+        // From b to c, and so back to b, then on round the other way.
+        assert_eq!(turned_back(&square, 1).points(), [b, a, d, c]);
+        // On the closing leg and the first: the ends of the points' order.
+        assert_eq!(turned_back(&square, 3).points(), [d, c, b, a]);
+        assert_eq!(turned_back(&square, 0).points(), [a, d, c, b]);
+
+        let street = Route::new(vec![a, b], Ends::BackAndForth)
+            .and_then(|route| route.resting(3.0))
+            .expect("a street");
+        assert_eq!(turned_back(&street, 0), street);
+        assert_eq!(turned_back(&street, 1), street.reversed());
     }
 
     #[test]
