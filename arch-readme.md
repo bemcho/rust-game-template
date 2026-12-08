@@ -393,11 +393,11 @@ The doc comments there are the reference; this is the map.
 
 | | |
 |---|---|
-| Plugin | `PathPlugin::new(low, size)`: grid origin (x, z) and side in metres; fields `cell` (1 m), `max_radius` (3 m), `max_tasks` (automatic), `limits` (`Limits`: `snap_radius` 64 m, `max_expansions` 2,000,000, `heuristic_weight` 1.5, `gap` 0.2 m) |
+| Plugin | `PathPlugin::new(low, size)`: grid origin (x, z) and side in metres; fields `cell` (1 m), `max_radius` (3 m), `max_tasks` (automatic), `limits` (`Limits`: `snap_radius` 64 m, `max_expansions` 2,000,000, `heuristic_weight` 1.5, `gap` 0.2 m), `held_back_s` (3 s; `f32::INFINITY` is off) |
 | Resources | `NavGrid` (derefs to `Grid`, initially `OPEN`); `NavStats` (`queued`, `running`, `planned`, `fields`, `field_bytes`, `last_plan_ms`, `steer_ms`) |
-| Components | Game adds `NavAgent { radius }` and a transform (position read from `GlobalTransform`); plugin owns `NavOrder` (`target()`, `goal()`, `slot()`, `path()`; remove it to stop the unit) and `NavDirection` |
+| Components | Game adds `NavAgent { radius }` and a transform (position read from `GlobalTransform`); plugin owns `NavOrder` (`target()`, `goal()`, `slot()`, `path()`, `field()`; remove it to stop the unit) and `NavDirection` |
 | Send | `MoveOrder { units: Vec<Entity>, to: Vec2 }` |
-| Receive | `Arrived { unit }`, `PathFailed { unit }` |
+| Receive | `Arrived { unit, held_back }`, `PathFailed { unit }` |
 | Set | `PathSystems` in `Update` |
 | Flags | none |
 
@@ -443,14 +443,21 @@ The doc comments there are the reference; this is the map.
 - **Goals** inside a solid snap to the nearest passable cell within
   `snap_radius`; if none exists, affected units report `PathFailed`.
   An unreachable goal (or a search that hits its expansion cap) sends units
-  as close as the search got, spreading slots there. Units arrive within
-  half their radius of the slot, or within four radii after one second
-  without getting closer, or wherever they are after three seconds without
-  moving their radius (a crowd the grid does not hold, such as units settled
-  in a narrow street before a slot past them), only if the slot still fits the
-  unit on the current grid. So every order ends. A refresh of the same slot
-  preserves settling progress. On arrival
-  the plugin removes the order and zeros direction.
+  as close as the search got, spreading slots there.
+- **Arrival:** units arrive within half their radius of the slot, or within
+  four radii after one second without getting closer. One that does neither
+  but stays within its radius of one place for `held_back_s` gives up there,
+  and its `Arrived` has `held_back` set: **check it before acting as if the
+  unit were at its destination**. That covers a crowd, a lost unit walled in,
+  a unit slower than its radius in `held_back_s`, and a motor the game stops
+  while `PathSystems` keeps running and time passes (gate it with the motor, or
+  pause `Time<Virtual>`). All three rules wait while the slot does not fit the unit
+  on the current grid. A refresh of the same slot keeps their progress. On
+  arrival the plugin removes the order and zeros direction.
+- **An order does not always end:** not while its unit keeps moving farther
+  than its radius within every `held_back_s` without getting there (drifting,
+  circling, shoved to and fro), nor, with the rule off, while its unit cannot
+  get near its slot.
 - **Where C can fail:** see the section of that name in the
   `2026-12-07-gt-path-design.md` spec for the measured triggers for HPA*,
   component labels, and other extensions. The corridor approach trades

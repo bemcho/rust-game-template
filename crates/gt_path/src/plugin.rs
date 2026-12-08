@@ -21,6 +21,10 @@ pub struct PathPlugin {
     /// None leaves one thread of the async compute pool free (at least one task).
     pub max_tasks: Option<usize>,
     pub limits: Limits,
+    /// How long a unit with a plan may stay within its radius of one place before its order
+    /// ends there, with [`Arrived::held_back`] set, in seconds. [`f32::INFINITY`] turns this
+    /// off: then the order of a unit that cannot get near its slot never ends.
+    pub held_back_s: f32,
 }
 
 impl PathPlugin {
@@ -32,6 +36,7 @@ impl PathPlugin {
             max_radius: 3.0,
             max_tasks: None,
             limits: Limits::default(),
+            held_back_s: 3.0,
         }
     }
 }
@@ -49,6 +54,7 @@ impl Plugin for PathPlugin {
             max_tasks: self.max_tasks,
             max_radius: self.max_radius,
             limits: self.limits,
+            held_back_s: self.held_back_s,
             next_id: 0,
             queued: VecDeque::new(),
             running: Vec::new(),
@@ -97,10 +103,6 @@ pub struct NavStats {
     pub steer_ms: f32,
 }
 
-/// How long a unit may move less than its radius before its order ends where it stands, in
-/// seconds. Other units, which the grid does not hold, can keep it from its slot for good.
-const HELD_BACK_S: f32 = 3.0;
-
 /// A radius as it is planned and steered: none below 0, none above the plugin's `max_radius`.
 fn bounded(radius: f32, max_radius: f32) -> f32 {
     radius.max(0.0).min(max_radius)
@@ -145,6 +147,12 @@ impl NavOrder {
         self.plan.as_ref().map(|(_, field)| field.path())
     }
 
+    /// The field the unit steers by, once its plan is in. [`Field::direction`] says where it
+    /// leads from a place, or that it knows no way from there.
+    pub fn field(&self) -> Option<&Field> {
+        self.plan.as_ref().map(|(_, field)| field.as_ref())
+    }
+
     pub fn target(&self) -> Vec2 {
         self.target
     }
@@ -162,11 +170,24 @@ pub struct MoveOrder {
     pub to: Vec2,
 }
 
-/// A unit's order ended where it stands: at its slot, settled near it in a crowd, or held back
-/// by other units for three seconds.
+/// A unit's order ended, and the unit stays where it is. The order and its slot are gone.
 #[derive(Message)]
 pub struct Arrived {
     pub unit: Entity,
+    /// `false`: the unit got to its slot, within half its radius, or settled near it, within
+    /// four radii after a second without getting closer.
+    ///
+    /// `true`: it did neither, but stayed within its radius of one place for
+    /// [`PathPlugin::held_back_s`], and may be far from where it was sent. The cause is not
+    /// told apart:
+    /// - other units, which the grid does not hold, are in its way;
+    /// - its field knows no way from where it is, and heading straight for the slot runs it
+    ///   into ground its motor refuses;
+    /// - it is slower than its radius in `held_back_s` seconds, anywhere on its way (a slow
+    ///   kind of unit, or costly ground);
+    /// - the game stopped moving it while [`PathSystems`] kept running and time passed. A
+    ///   paused `Time<Virtual>` passes none.
+    pub held_back: bool,
 }
 
 #[derive(Message)]
@@ -187,6 +208,7 @@ struct Orders {
     max_tasks: Option<usize>,
     max_radius: f32,
     limits: Limits,
+    held_back_s: f32,
     next_id: u64,
     queued: VecDeque<QueuedOrder>,
     running: Vec<RunningOrder>,
@@ -403,6 +425,7 @@ fn steer(
     let started = now();
     let dt = time.delta_secs();
     let max_radius = orders.max_radius;
+    let held_back_s = orders.held_back_s;
     units
         .par_iter_mut()
         .for_each(|(unit, mut direction, moving)| {
@@ -440,8 +463,11 @@ fn steer(
             } else {
                 order.since_best += dt;
             }
-            // A crowd can hold a unit farther than four radii from its slot: a jam, or a slot
-            // past units that have settled in a narrow street.
+            // A unit may be unable to get within four radii of its slot: a crowd the grid
+            // does not hold is in the way, or it is lost and walled in, heading straight at a
+            // slot behind a wall. One that stays in place for `held_back_s` gives up. That
+            // does not end every order: not that of a unit that keeps moving farther than
+            // its radius and never gets there.
             match order.anchor {
                 Some(anchor) if anchor.distance(at) <= radius => order.since_moved += dt,
                 _ => {
@@ -449,17 +475,16 @@ fn steer(
                     order.since_moved = 0.0;
                 }
             }
-            let held_back = order.since_moved >= HELD_BACK_S;
-            let close_or_settled = distance <= 0.5 * radius
-                || (distance <= 4.0 * radius && order.since_best >= 1.0)
-                || held_back;
+            let close_or_settled =
+                distance <= 0.5 * radius || (distance <= 4.0 * radius && order.since_best >= 1.0);
+            let held_back = !close_or_settled && order.since_moved >= held_back_s;
             // A live plan or a newly polled snapshot may have an invalid slot
             // while the grid-change refresh is still pending.
-            if close_or_settled && grid.passable(slot.to_array(), radius) {
+            if (close_or_settled || held_back) && grid.passable(slot.to_array(), radius) {
                 direction.0 = Vec2::ZERO;
                 commands.command_scope(|mut commands| {
                     commands.entity(unit).remove::<NavOrder>();
-                    commands.write_message(Arrived { unit });
+                    commands.write_message(Arrived { unit, held_back });
                 });
             } else {
                 direction.0 = wanted;
@@ -503,6 +528,8 @@ mod tests {
     pub(super) struct Walk {
         pub(super) app: App,
         pub(super) arrived: Vec<Entity>,
+        /// Those of `arrived` whose message said they were held back.
+        held_back: Vec<Entity>,
         failed: Vec<Entity>,
         slots: HashMap<Entity, Vec2>,
     }
@@ -522,6 +549,7 @@ mod tests {
             Self {
                 app,
                 arrived: Vec::new(),
+                held_back: Vec::new(),
                 failed: Vec::new(),
                 slots: HashMap::new(),
             }
@@ -584,12 +612,12 @@ mod tests {
         pub(super) fn step(&mut self) {
             self.app.update();
             let world = self.app.world_mut();
-            self.arrived.extend(
-                world
-                    .resource_mut::<Messages<Arrived>>()
-                    .drain()
-                    .map(|m| m.unit),
-            );
+            for message in world.resource_mut::<Messages<Arrived>>().drain() {
+                self.arrived.push(message.unit);
+                if message.held_back {
+                    self.held_back.push(message.unit);
+                }
+            }
             self.failed.extend(
                 world
                     .resource_mut::<Messages<PathFailed>>()
@@ -732,6 +760,7 @@ mod tests {
         walk.step();
         walk.order(&units, Vec2::new(20.5, 0.5));
         walk.assert_arrived(&units);
+        assert!(walk.held_back.is_empty(), "{:?}", walk.held_back);
         for unit in units {
             assert!(walk.position(unit).x > 15.0);
             // There is no crowding in this motor, so all can reach the tighter threshold.
@@ -789,9 +818,12 @@ mod tests {
     }
 
     /// Orders a unit 41 m along x and, after each frame, puts it where `at` says for that
-    /// frame, as a crowd would hold it. Returns the frame it arrived in, if within 60.
-    fn arrival_when_held(at: impl Fn(u32) -> Vec2) -> Option<u32> {
-        let mut walk = Walk::new();
+    /// frame, as a crowd would hold it, with the plugin's `held_back_s` as given. Returns the
+    /// frame it arrived in, held back, if that was within 60.
+    fn arrival_when_held(held_back_s: f32, at: impl Fn(u32) -> Vec2) -> Option<u32> {
+        let mut plugin = PathPlugin::new([-64.0, -64.0], 128.0);
+        plugin.held_back_s = held_back_s;
+        let mut walk = Walk::with_plugin(plugin);
         let unit = walk.spawn(at(0).x, at(0).y);
         walk.step();
         walk.order(&[unit], Vec2::new(20.5, 0.5));
@@ -799,6 +831,7 @@ mod tests {
             walk.step_after_tasks();
             if !walk.arrived.is_empty() {
                 assert_eq!(walk.arrived, vec![unit]);
+                assert_eq!(walk.held_back, vec![unit]);
                 assert!(walk.failed.is_empty());
                 assert!(walk.app.world().get::<NavOrder>(unit).is_none());
                 assert_eq!(walk.direction(unit), Vec2::ZERO);
@@ -809,19 +842,36 @@ mod tests {
         None
     }
 
+    /// 41 m short of the slot of [`arrival_when_held`], every frame.
+    fn standing(_frame: u32) -> Vec2 {
+        Vec2::new(-20.5, 0.5)
+    }
+
     #[test]
     fn a_unit_held_back_far_from_its_slot_stops_where_it_is() {
-        let frame = arrival_when_held(|_| Vec2::new(-20.5, 0.5));
+        let default = PathPlugin::new([-64.0; 2], 128.0).held_back_s;
+        assert_eq!(default, 3.0);
         // Frames of 100 ms: the plan lands in the second, then three seconds pass.
-        let frame = frame.expect("the order never ended");
+        let frame = arrival_when_held(default, standing).expect("the order never ended");
         assert!((30..=35).contains(&frame), "arrived in frame {frame}");
+    }
+
+    #[test]
+    fn the_plugin_says_how_long_a_unit_may_be_held_back() {
+        let frame = arrival_when_held(1.0, standing).expect("the order never ended");
+        assert!((10..=15).contains(&frame), "arrived in frame {frame}");
+    }
+
+    #[test]
+    fn an_endless_held_back_time_turns_the_rule_off() {
+        assert_eq!(arrival_when_held(f32::INFINITY, standing), None);
     }
 
     #[test]
     fn a_unit_that_creeps_on_keeps_its_order() {
         // 0.6 m every 3 s, more than its radius of 0.5 m.
         let creeping = |frame: u32| Vec2::new(-20.5 + 0.02 * frame as f32, 0.5);
-        assert_eq!(arrival_when_held(creeping), None);
+        assert_eq!(arrival_when_held(3.0, creeping), None);
     }
 
     #[test]
