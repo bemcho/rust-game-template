@@ -87,7 +87,8 @@ pub enum Action {
 
 /// The starter's own work that runs before `gt_path` plans a frame: the walk
 /// grid's refill, the script's events and the player's input. The trace's path
-/// span starts after all of it, so `path_ms` holds `gt_path`'s work alone.
+/// span starts after all of it and ends before anything moves, so `path_ms` is
+/// an elapsed scheduling interval, not planning's isolated CPU time.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct BeforePathPlanning;
 

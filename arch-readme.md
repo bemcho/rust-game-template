@@ -340,10 +340,10 @@ The doc comments there are the reference; this is the map.
   game's, while loading: walk the map in tiles, one `in_rect` list per tile.
   Ask for the tile grown by a cell, as a solid just outside it can still block
   an edge cell.
-- **Keeps the grid current.** On `SolidsChanged`, merge the rectangles that
-  meet, never one box over far-apart ones, grow each by one grid cell and
-  re-fill there. Read the message in every frame the set runs: Bevy drops it
-  after two.
+- **Keeps the grid current.** On `SolidsChanged`, grow each rectangle by one
+  grid cell first, then merge the ones that meet, never one box over far-apart
+  ones, and re-fill there. Read the message in every frame the set runs: Bevy
+  drops it after two.
 
 **Behaviour**
 
