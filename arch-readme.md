@@ -211,7 +211,7 @@ The doc comments there are the reference; this is the map.
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
 | Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder` |
-| Feature | `screen` (on by default): the built-in settings screen |
+| Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
 **What the game supplies**
@@ -238,6 +238,13 @@ The doc comments there are the reference; this is the map.
   plugins of `DefaultPlugins`. The built-in screen also needs UI rendering (the
   `bevy_ui_render` feature, which the `3d` profile lacks) and a font (Bevy's
   `default_font`, or `ScreenStyle::font`).
+- The screen's clicks are picking's. The crate adds no plugin for them: with
+  `screen` on, `DefaultPlugins` has `DefaultPickingPlugins`, and its `UiPlugin`
+  the UI picking backend. A game without `DefaultPlugins` adds `UiPlugin` and
+  `DefaultPickingPlugins` itself (without them the screen takes keys only).
+- Input focus comes the same way: with `screen` on, `DefaultPlugins` has
+  `InputFocusPlugin` and `InputDispatchPlugin`. A game without them gets the
+  same screen, which then takes no focus and reads every key.
 - `bevy_audio`, so on Linux the build needs the ALSA development package and
   the game `libasound.so.2`.
 
@@ -262,6 +269,28 @@ The doc comments there are the reference; this is the map.
 - On the screen: arrows, Tab and Shift+Tab, Enter, Delete (an action's default
   key), Esc and the mouse, none of them rebindable. Changes take effect on
   Apply; volumes are heard at once, and Back puts back what was not applied.
+- A click is the primary button (or a touch) pressed and released on the same
+  part of a button (its text, or its bare area), and acts on the release. The
+  screen blocks the pointer from what is behind it.
+- **It covers the window, so it holds the keys.** Opening puts `InputFocus` on
+  its root; closing (whatever despawns the root) gives it back to the earlier
+  entity if that still exists, and clears it otherwise. It moves the focus only
+  when that focus is its own to move: held by the root or a node under it, or by
+  nobody (none, the window, a despawned entity). A focus another live entity took
+  meanwhile, a dialog opened above the screen, stays with it. A press inside
+  keeps it (the root has `TabIndex(-1)`), and a focus left to nobody while it is
+  open is taken back.
+- A layer of yours over the screen takes the keys by taking `InputFocus`; the
+  screen ignores them until the focus is given back or that entity is gone.
+  Whatever takes the focus while the screen is open owns the keys, a node under
+  the screen's root as much as a layer over it.
+- Keys stop at the screen: `FocusedInput<KeyboardInput>` observers on the window
+  (Bevy's Tab navigation among them) hear none while it is open. An observer
+  added to the whole app (`add_observer`) still hears them: have it check
+  `SettingsOpen`.
+- Pointer presses, releases, clicks, drags and wheel turns stop at the root as
+  they bubble up, so a game watching the window for them never acts on one made
+  inside the screen.
 - **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
   `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
   by writing `BaseVolume`, not the sink.
@@ -424,6 +453,131 @@ The doc comments there are the reference; this is the map.
   exhaustive coverage for planning time and memory; measure before adding
   complexity.
 
+### `gt_hud`: the input stack and a notice line
+
+| | |
+|---|---|
+| Plugin | `HudPlugin` |
+| Read | `WorldInput { pointer, keys }` |
+| Hooks | `pointer_on_world()`, `keys_on_world()`, `HudSystems::{Input, Notices}` |
+| Components | `Notice { hold, fade }` (3 s and 0.5 s) |
+| Flags | none |
+
+- **The rule** ([UI layers and input](#ui-layers-and-input)): the top-most area
+  under the pointer gets it, and the world is below every area; a press stays
+  where it began until the button is released; keys have no area, so a layer
+  that covers the window holds them.
+- Bevy runs that stack: picking for the pointer, where the world is the primary
+  window and everything that is not UI (the sprites and meshes picking hits);
+  its `PointerState` for the press; `InputFocus` for the keys. Observers
+  and `bevy_ui_widgets` are on it already. `gt_hud` answers only the systems
+  that **poll** `ButtonInput` or the mouse: put `.run_if(pointer_on_world())` or
+  `.run_if(keys_on_world())` on them.
+- It needs the `picking` feature (part of `3d`) with window picking on, and
+  `InputFocusPlugin` (in `DefaultPlugins`, as the crate turns on
+  `bevy_input_focus`). The crate turns on `ui_picking` itself: without that
+  backend no panel would cover the world, and nothing would warn.
+- Every layout-only node needs `Pickable::IGNORE`, or it covers the world.
+- `keys` is read in `PreUpdate`, before Bevy dispatches the key events: a layer
+  that closes on this frame's Escape does not hand that Escape to the world, and
+  a focus set later counts from the next frame.
+- A `Notice` is a text node of the game's. It shows when its text is written
+  (`text.0 = ..`; `set_if_neq` does not show the same text again), fades and
+  hides, at the alpha its `TextColor` was spawned with. It lets the pointer
+  through. Empty text hides it at once.
+
+### `gt_sound`: one distance law and a voice budget
+
+| | |
+|---|---|
+| Plugin | `SoundPlugin { voices, reserve, merge_radius, merge_window, voice_life }` (`new()`: 24, 8, 16 m, 100 ms, 3 s) |
+| Send | `PlaySound` (`flat`, `at`) |
+| Components | `Voice` (on every voice the crate spawns), `Loudness` |
+| Read | `SoundStats` |
+| Hooks | the `SoundSystems` set (`Update`), `ears(gap)` |
+| Also | `gain(distance, reach)` |
+| Flags | none |
+
+- **The law** of every positional sound: full volume inside reach / 8, inverse
+  distance after it, a smooth cut over the last 30 % of the reach, silent at
+  and past it (`gain(r / 2, r)` = 0.25, `gain(0.7 r, r)` = 1 / 5.6,
+  `gain(0.99 r, r)` < 0.01). Each positional voice gets a `SpatialScale` of
+  1 / reach, which keeps rodio's own falloff at 1 inside the reach: rodio only
+  pans. The loudness is fixed when the voice starts.
+- **The budget**, each frame: cull what is out of reach or malformed; merge
+  the same clip in the same 16 m cell (flat sounds: the same clip) into the
+  loudest, or into a voice of theirs started within the 100 ms window; sort by
+  priority, then distance; start while voices are free. Priority 0 gets at
+  most `voices - reserve`, so a crowd cannot starve a cue. The merge ignores
+  priority: a cue that keeps its reserve uses its own clip.
+- **Order and pause:** send `.before(SoundSystems)`; a later `PlaySound` plays
+  next frame. Hold the set to pause
+  (`configure_sets(Update, SoundSystems.run_if(..))`): held, nothing is read,
+  spawned or expired, and playing voices finish. Voices expire at `voice_life`
+  on real time, also with no audio device.
+- **The listener** is one `SpatialListener`, put where the game hears from and
+  built with `ears(gap)`, because rodio 0.22 swaps the channels. With none, or
+  several, positional sounds are culled.
+- **The game supplies** the clips (`AudioSource` plays only with a codec
+  feature such as `wav`; the `3d` profile has none), reaches, priorities and
+  volumes.
+- **With `gt_settings`**, which overwrites `PlaybackSettings::volume` of a
+  pending sound, the game copies each voice's `Loudness` to `BaseVolume`:
+
+  ```rust
+  app.add_observer(|add: On<Add<Loudness>>, loud: Query<&Loudness>, mut commands: Commands| {
+      let Ok(l) = loud.get(add.entity) else { return };
+      commands.entity(add.entity).insert((BaseVolume(l.0), VolumeChannel("effects".into())));
+  });
+  ```
+
+### `gt_map`: minimap and full map
+
+| | |
+|---|---|
+| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style }`, built with `MapPlugin::new(area)` |
+| Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }` |
+| Send | `OpenFullMap`, `CloseFullMap`, `SetMapBackground` |
+| Receive | `MapClicked { at, button, panel, drag }` |
+| Resources | `FullMapOpen`, `MapPointer`, `MapStats { dots, paint_ms }` |
+| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Paint}` sets |
+| Also | `MapArea`, `MapPanel`, `Layers`, `MapStyle`, `MapBackground` |
+| Flags | none |
+
+- **One conversion.** The map shows a square of the world, +X to the right and
+  -Z up. `MapClicked::at` and `MapPointer::at` are (world x, world z).
+- **The game places it.** Spawn a square UI node with `Minimap`; the crate
+  fills it and adds no layout (a node that is not square stretches the map).
+  The keys are yours: send `OpenFullMap` and `CloseFullMap`; of both in one
+  frame, closing wins.
+- **Clicks.** The minimap answers on the press, and again with `drag: true` as
+  the held pointer moves. The full map answers on the release; there a left
+  drag pans and the wheel zooms. Both maps follow one button at a time, ignoring
+  additional presses during a gesture and preferring Left for simultaneous
+  presses. The view is kept between openings.
+- **Hold your input.** Put `map_closed()` on what the full map covers and
+  `pointer_off_map()` on your mouse readers (selection, the camera's drag and
+  wheel). A press keeps the pointer where it began until released, so a
+  selection box dragged over the minimap stays yours. In a game with `gt_hud`,
+  gate world input on its world conditions; `pointer_off_map()` is for a game
+  using `gt_map` alone.
+- **The pointer is read through picking:** a layer of yours that covers the
+  minimap takes the pointer from it, and a hidden minimap has none. Hold
+  `MapSystems::Input` only to silence the map for another reason; held,
+  `MapPointer` keeps its value and nothing is sent.
+- **Keys.** The open full map takes `InputFocus` and gives it back on closing
+  only if it still has focus (including its descendants). The caller must not
+  open a lower layer while a higher layer has focus. All focused keyboard events
+  stop at the map; only Escape closes it. `ButtonInput<KeyCode>` still reports
+  raw keys, so an Escape action of your own needs `map_closed()`.
+- **Painting.** Dots repaint every 100 ms (`repaint_every`), the camera's
+  outline when it moves; `MapStats` is for your trace. The background arrives
+  by message, as an image or as a colour function painted off-thread.
+- The full map sits at `GlobalZIndex(900)`, under `gt_settings`' screen.
+- **What it needs:** `DefaultPlugins` with Bevy's `ui_picking` feature (the
+  `3d` profile has it), and `multi_threaded` for off-thread colour background
+  painting. To be seen, `bevy_ui_render` and a UI camera.
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings and the load test, built on `gt_terrain`,
@@ -561,8 +715,49 @@ update the `keep` pattern.
   presets and the system acting on `PresetChanged`, the first run's `Defaults`,
   your `game.*` values, the screen's `ScreenStyle`, what sends `OpenSettings`
   and what is held by `settings_closed()`.
+- Your sounds: the clips, reaches, priorities and volumes, where the listener
+  sits, and the `Loudness` observer with its volume channel.
 - The camera you spawn, and when the rig is held.
+- The minimap's node, the dots' colours, the background's colour function and
+  what a `MapClicked` does.
 - Your own plugins, content and menus.
+
+## UI layers and input
+
+UI is one stack, and the top gets the input, over its own area only:
+
+1. **The world**, at the bottom.
+2. **Partial layers**: HUD panels, a minimap. They take the pointer over their
+   area and let the keys through.
+3. **Covering layers**: a settings screen, a full map. Their area is the window,
+   and they hold the keys. There is no modal flag: covering the window is being
+   modal.
+
+What a layer does, through Bevy's types only, so that crates need not know each
+other:
+
+- **Area.** Its root and panels carry no `Pickable`, so they block what is below.
+  Layout-only nodes, a full-window HUD root and a selection box among them,
+  carry `Pickable::IGNORE`.
+- **A covering layer** remembers `InputFocus` on opening and sets it to its
+  root; on closing it restores it, if that entity is still alive. It closes on
+  Escape, through an `On<FocusedInput<KeyboardInput>>` observer on the root or by
+  reading the keys while it is focused. Its root needs a `TabIndex`:
+  `bevy_ui_widgets` (in `DefaultPlugins` where the feature is on) clears the
+  focus on a click that finds none on the way up.
+- **A partial layer** takes no focus and gives its buttons no `TabIndex`, or a
+  clicked button would take the keys. A text input is the exception: it holds
+  them while focused.
+- **No layer consumes input** (no clearing or resetting `ButtonInput`). A layer
+  that polls asks `WorldInput` or its own picking hit.
+
+| Layer | Pointer | Keys | Today |
+|---|---|---|---|
+| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | Not wired: no starter uses `gt_hud`; they hold their input with `settings_closed()` |
+| Game HUD | Its nodes block; buttons are `bevy_ui_widgets` | Pass down | No starter has one |
+| `gt_map` minimap | Its panel blocks | Pass down | Not in the workspace |
+| `gt_map` full map | Covers the window | Takes focus, Escape closes | Not in the workspace |
+| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Blocks the pointer, but takes no focus: `keys_on_world()` stays true under it, so keep `settings_closed()` on world input |
 
 ## How to add a stock crate
 
@@ -619,7 +814,9 @@ the new version. The workspace is shaped for this:
    so the next one is faster.
 
 Besides that: move `wgpu-types` in the root `Cargo.toml` to the wgpu version the
-new Bevy uses (and `gt_settings`' `rodio` dev-dependency to its rodio version),
+new Bevy uses (and the `rodio` dev-dependencies of `gt_settings` and `gt_sound`
+to its rodio version; `gt_sound`'s test `rodio_swaps_the_channels` tells whether
+`ears` must still swap them),
 and `gt_terrain`'s offline shader check (`crates/gt_terrain/tests/ground_shader.rs`,
 which compiles `ground.wesl` with Bevy's own modules from the cargo registry):
 set its `BEVY` constant to the new version (the test
@@ -630,15 +827,13 @@ Where Bevy renamed a shader import or a shader def, fix `ground.wesl` and the
 `FLAGS` and `VALUES` lists in the test; run it with
 `cargo test -p gt_terrain --test ground_shader`,
 and expect the starters (which are Bevy code throughout) and the `src/plugin/`
-files of `gt_gpu` and `gt_settings` to change too. Two known spots in
-`gt_settings`:
+files of `gt_gpu` and `gt_settings` to change too. One known spot in
+`gt_settings`: the settings file holds `KeyCode` names. A renamed variant fails
+the test `every_key_name_is_pinned`; keep reading the old name, or players lose
+that binding.
 
-- Its screen reads clicks through `Interaction`, deprecated in 0.20. Once that
-  is gone, clicks move to picking and `bevy_ui_widgets`, which need more Bevy
-  features.
-- The settings file holds `KeyCode` names. A renamed variant fails the test
-  `every_key_name_is_pinned`; keep reading the old name, or players lose that
-  binding.
+`gt_hud` reads `HoverMap`, `PointerState` and `InputFocus`; a rename fails its
+tests.
 
 `gt_collision`'s overlay is behind its `gizmos` feature, which the gate does not
 turn on. Check it too:
