@@ -146,7 +146,7 @@ pub(super) fn spawn_full_map(mut commands: Commands, images: Res<MapImages>, con
             framed.insert(RelativeCursorPosition::default());
         }
         framed.with_children(|frame| {
-            spawn_panel(frame, MapPanel::Full, &images, style);
+            spawn_panel(frame, MapPanel::Full, &images, &config.0);
         });
         root.spawn(slot(FullMapChrome::Bottom));
     });

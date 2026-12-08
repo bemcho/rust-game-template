@@ -761,13 +761,13 @@ The doc comments there are the reference; this is the map.
 
 | | |
 |---|---|
-| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style, full, open_schedule, hit }`, built with `MapPlugin::new(area)` |
+| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style, full, open_schedule, hit, fog }`, built with `MapPlugin::new(area)` |
 | Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }`, `MapAnchor(world)` |
 | Send | `OpenFullMap`, `CloseFullMap`, `SetMapBackground` |
 | Receive | `MapClicked { at, button, panel, drag }` |
-| Resources | `FullMapOpen`, `FullMapView`, `MapPointer`, `MapStats { dots, paint_ms }` |
+| Resources | `FullMapOpen`, `FullMapView`, `MapSurvey` (yours to insert), `MapPointer`, `MapStats { dots, paint_ms }` |
 | Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Open, Slide, Paint}` sets; `FullMapFrame`, `FullMapChrome::{Top, Bottom}` and `SheetLayer::{UnderFog, OverFog}` for your nodes |
-| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `MapHit`, `Layers`, `MapStyle`, `MapBackground` |
+| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `MapHit`, `Survey`, `FogStyle`, `Layers`, `MapStyle`, `MapBackground` |
 | Flags | none |
 
 - **One conversion.** The map shows a square of the world, +X to the right and
@@ -813,6 +813,14 @@ The doc comments there are the reference; this is the map.
   grow and move with the view, under the dots and the outline: put your nodes in
   one (later children draw on top), after `Startup`. `MapAnchor` holds an
   absolute node of a layer at a world point (x, z) while its size stays yours.
+- **Fog of war.** Set `fog: Some(FogStyle { dark, light, seed })`, then insert
+  `MapSurvey(Survey::new(min, cell, cells)?)`, a square grid over the world.
+  Reveal with `reveal_around(at, range)`, `reveal_cell` or `reveal_all`: the
+  crate never reveals by itself. Save it with `cells`, load it with
+  `with_cells`; `contains` and `hides` answer your own rules. The fog
+  (`MapFogLayer`, between your two layers) is smoke over every unseen cell of
+  the full map, repainted when it opens or the survey changes; dots, the outline
+  and the minimap are not under it.
 - **Open and slide.** `KeySlide` (`KeySlide::arrows()`) slides the open map
   while its keys are held. `MapSystems::Open` then `Slide` run in
   `open_schedule` (`PostUpdate`); to have the frame your key opens the map count

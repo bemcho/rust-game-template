@@ -2,9 +2,10 @@
 //! The images and panels are in `layers`, the background in `background`, the
 //! dots and the camera's outline in `repaint`, the pointer and clicks in
 //! `input`, the full map, its opening and its key slide in `full`, the game's
-//! nodes on it in `sheet`.
+//! nodes on it in `sheet`, its fog of war in `fog`.
 
 mod background;
+mod fog;
 mod full;
 mod input;
 mod layers;
@@ -24,9 +25,12 @@ use bevy::transform::TransformSystems;
 use bevy::ui::UiSystems;
 
 use crate::area::MapArea;
+use crate::fog::FogStyle;
+use crate::survey::Survey;
 use crate::view::MapView;
 
 pub use background::{MapBackground, SetMapBackground};
+pub use fog::MapFogLayer;
 pub use full::{CloseFullMap, FullMapChrome, FullMapFrame, FullMapOpen, OpenFullMap, map_closed};
 pub use input::{MapClicked, MapPointer, pointer_off_map};
 pub use layers::Minimap;
@@ -67,7 +71,15 @@ pub struct MapPlugin {
     pub open_schedule: InternedScheduleLabel,
     /// How the map under the pointer is found.
     pub hit: MapHit,
+    /// A fog of war over the full map, painted from [`MapSurvey`]; `None` has
+    /// none.
+    pub fog: Option<FogStyle>,
 }
+
+/// What has been seen, for the fog of war. The game inserts it and reveals; the
+/// map only reads it.
+#[derive(Resource, Clone, Debug, PartialEq, Deref, DerefMut)]
+pub struct MapSurvey(pub Survey);
 
 /// How the map under the pointer is found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -228,6 +240,7 @@ impl MapPlugin {
             full: FullMap::default(),
             open_schedule: PostUpdate.intern(),
             hit: MapHit::Picking,
+            fog: None,
         }
     }
 
@@ -442,6 +455,12 @@ impl Plugin for MapPlugin {
                     .after(CameraUpdateSystems)
                     .before(AssetEventSystems)
                     .after(layers::add_minimap_panels)
+                    .in_set(MapSystems::Paint),
+            )
+            .add_systems(
+                PostUpdate,
+                fog::paint_fog_layer
+                    .before(AssetEventSystems)
                     .in_set(MapSystems::Paint),
             );
     }
@@ -739,6 +758,7 @@ mod tests {
         assert_eq!(plugin.full, todays);
         assert_eq!(plugin.open_schedule, PostUpdate.intern());
         assert_eq!(plugin.hit, MapHit::Picking);
+        assert_eq!(plugin.fog, None);
     }
 
     #[test]
