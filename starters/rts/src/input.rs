@@ -359,6 +359,22 @@ mod tests {
         };
     }
 
+    /// Moves the pointer to another screen position, leaving its ground point.
+    fn drag_to(app: &mut App, screen: Vec2) {
+        app.world_mut().resource_mut::<Pointer>().screen = Some(screen);
+    }
+
+    /// Whether the dragged selection rectangle is on screen.
+    fn drag_box_visible(app: &mut App) -> bool {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&Node, With<DragBox>>()
+            .single(world)
+            .expect("one drag box")
+            .display
+            != Display::None
+    }
+
     fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
         app.world_mut().write_message(MouseButtonInput {
             button,
@@ -474,17 +490,25 @@ mod tests {
         point(&mut app, Some(Vec2::new(20.0, 20.0)));
         mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
         frame(&mut app);
+        assert!(!drag_box_visible(&mut app));
+        // Past the drag threshold the rectangle is on screen.
+        drag_to(&mut app, Vec2::new(140.0, 80.0));
+        frame(&mut app);
+        assert!(drag_box_visible(&mut app));
 
         app.world_mut().insert_resource(gt_settings::SettingsOpen);
         mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
         key(&mut app, KeyCode::KeyB, ButtonState::Pressed);
         assert!(frame(&mut app).is_empty());
+        // The interrupted drag takes its rectangle with it.
+        assert!(!drag_box_visible(&mut app));
         let world = app.world_mut();
         assert_eq!(world.query::<&Building>().iter(world).count(), 0);
         world.remove_resource::<gt_settings::SettingsOpen>();
 
         mouse(&mut app, MouseButton::Left, ButtonState::Released);
         assert!(frame(&mut app).is_empty());
+        assert!(!drag_box_visible(&mut app));
         assert_eq!(selected(&mut app), [a]);
     }
 
