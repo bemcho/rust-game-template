@@ -11,9 +11,9 @@ use gt_path::{NavOrder, NavStats, PathSystems};
 use gt_playtest::{FrameTraceSystems, TraceColumns};
 use gt_terrain::{TerrainHeights, TerrainStats, TerrainSystems};
 
-use crate::BeforePathPlanning;
 use crate::nav::{RefillStats, millis_since};
 use crate::units::{MoveStats, move_units};
+use crate::{AppState, BeforePathPlanning};
 
 /// The `--trace-frames` columns, in the order they are written: the frame and
 /// the GPU first, then what the world held, then what the CPU spent, then what
@@ -90,7 +90,7 @@ pub(crate) struct Spans {
 }
 
 /// Adds the trace columns, their stamps and, with `--show-paths`, the paths
-/// drawn on the ground.
+/// drawn on the ground while playing: until then there may be no ground.
 ///
 /// The stamps are ordered so that each span brackets one pass: the path span
 /// starts after [`BeforePathPlanning`], where the starter's grid refill, script
@@ -115,7 +115,12 @@ pub(crate) fn add_show(app: &mut App, args: &[String]) {
         .add_systems(Last, end_main.before(FrameTraceSystems));
     if paths_shown(args) {
         // After the end stamp, so that drawing is not charged to `path_ms`.
-        app.add_systems(Update, draw_paths.after(end_path));
+        app.add_systems(
+            Update,
+            draw_paths
+                .after(end_path)
+                .run_if(in_state(AppState::Playing)),
+        );
     }
 }
 
@@ -249,6 +254,8 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use bevy::gizmos::GizmoPlugin;
+    use bevy::mesh::MeshPlugin;
     use bevy::state::app::StatesPlugin;
     use bevy::transform::TransformPlugin;
     use gt_collision::CollisionPlugin;
@@ -257,12 +264,17 @@ mod tests {
     use gt_terrain::{Heightfield, Layout};
 
     use super::*;
+    use crate::tests::Scratch;
     use crate::units::add_units;
-    use crate::{AppState, tests::Scratch};
 
     /// A headless app that traces [`COLUMNS`] to a scratch file while playing,
-    /// with the resources the columns read; `extra` adds what the test needs.
-    fn trace_app(scratch: &Scratch, extra: impl FnOnce(&mut App)) -> (App, PathBuf) {
+    /// with the resources the columns read. `flags` are the command line that
+    /// [`add_show`] gets; `extra` adds what the test needs.
+    fn trace_app(
+        scratch: &Scratch,
+        flags: &[&str],
+        extra: impl FnOnce(&mut App),
+    ) -> (App, PathBuf) {
         let path = scratch.0.join("trace.csv");
         let args = ["rts", "--trace-frames", path.to_str().expect("UTF-8")];
         let mut app = App::new();
@@ -284,7 +296,8 @@ mod tests {
             .init_resource::<MoveStats>()
             .insert_resource(RefillStats::default());
         extra(&mut app);
-        add_show(&mut app, &[]);
+        let flags: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
+        add_show(&mut app, &flags);
         app.world_mut()
             .resource_mut::<NextState<AppState>>()
             .set(AppState::Playing);
@@ -345,7 +358,7 @@ mod tests {
     #[test]
     fn map_columns_report_painting_and_the_no_map_baseline() {
         let scratch = Scratch::new("map-columns");
-        let (mut app, path) = trace_app(&scratch, |_| {});
+        let (mut app, path) = trace_app(&scratch, &[], |_| {});
         app.update();
         app.insert_resource(MapStats {
             dots: 42,
@@ -362,7 +375,7 @@ mod tests {
     #[test]
     fn plan_ms_is_set_only_on_a_frame_with_a_new_plan() {
         let scratch = Scratch::new("plan-ms");
-        let (mut app, path) = trace_app(&scratch, |_| {});
+        let (mut app, path) = trace_app(&scratch, &[], |_| {});
         app.world_mut().insert_resource(NavStats {
             planned: 3,
             last_plan_ms: 12.5,
@@ -380,7 +393,7 @@ mod tests {
     #[test]
     fn field_mb_is_in_mebibytes() {
         let scratch = Scratch::new("field-mb");
-        let (mut app, path) = trace_app(&scratch, |_| {});
+        let (mut app, path) = trace_app(&scratch, &[], |_| {});
         app.world_mut().insert_resource(NavStats {
             field_bytes: 2 * 1024 * 1024,
             ..default()
@@ -398,7 +411,7 @@ mod tests {
             size: 128.0,
             ..Layout::default()
         };
-        let (mut app, path) = trace_app(&scratch, |app| {
+        let (mut app, path) = trace_app(&scratch, &[], |app| {
             app.add_plugins((
                 TransformPlugin,
                 CollisionPlugin::new(),
@@ -433,6 +446,26 @@ mod tests {
                 row.join(",")
             );
         }
+    }
+
+    /// The window opens before the terrain is built.
+    #[test]
+    fn show_paths_waits_for_the_ground() {
+        let scratch = Scratch::new("paths-loading");
+        let (mut app, _) = trace_app(&scratch, &[SHOW_PATHS], |app| {
+            // What `Gizmos` needs.
+            app.add_plugins((
+                TransformPlugin,
+                AssetPlugin::default(),
+                MeshPlugin,
+                GizmoPlugin,
+            ));
+        });
+        // Stays in `Loading`, with no `TerrainHeights`.
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .reset();
+        app.update();
     }
 
     #[test]
