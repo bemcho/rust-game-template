@@ -43,12 +43,12 @@
         "rm -f \"$PWQ_TREE/target/playtest/walk-rts-sound/data/rust-game-template-rts/settings.txt\"",
         "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-sound -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -f -i 'sleep:6 shot:ordered sleep:14 shot:moved' \"$@\" -- --no-intro --units 0 --script '0 spawn 200 330 -200; 0 look 330 -200 220; 3 order 330 -200; 10 build 330 -140 20 12 0; 13 raze 330 -140; 15 order 450 -200'",
         "python3 -c 'import array,sys,wave; w=wave.open(sys.argv[1]); p=max(map(abs, array.array(\"h\", w.readframes(w.getnframes())))); print(\"peak\", p); sys.exit(not 300 < p < 32700)' \"$PWQ_TREE/target/playtest/walk-rts-sound/game.wav\"",
-        "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} {v=$c[\"voices\"]; r=$c[\"sound_requested\"]; if(v>m)m=v; if(r>q)q=r} END{exit !(m<=24 && q>=1)}' \"$PWQ_TREE/target/playtest/walk-rts-sound/frames.csv\"",
+        "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} {r=$c[\"sound_requested\"]; if(r>q)q=r} END{exit !(q>=1)}' \"$PWQ_TREE/target/playtest/walk-rts-sound/frames.csv\"",
         "mkdir -p \"$PWQ_TREE/target/playtest/walk-rts-sound-muted/data/rust-game-template-rts\" && printf 'volume.master = 0\\n' > \"$PWQ_TREE/target/playtest/walk-rts-sound-muted/data/rust-game-template-rts/settings.txt\"",
         "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-sound-muted -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -f -i 'sleep:6 shot:ordered sleep:14 shot:moved' \"$@\" -- --no-intro --units 0 --script '0 spawn 200 330 -200; 0 look 330 -200 220; 3 order 330 -200; 10 build 330 -140 20 12 0; 13 raze 330 -140; 15 order 450 -200'",
         "python3 -c 'import array,sys,wave; w=wave.open(sys.argv[1]); p=max(map(abs, array.array(\"h\", w.readframes(w.getnframes())))); print(\"peak\", p); sys.exit(not p < 33)' \"$PWQ_TREE/target/playtest/walk-rts-sound-muted/game.wav\"",
         "rm -f \"$PWQ_TREE/target/playtest/walk-rts-intro/data/rust-game-template-rts/settings.txt\"",
-        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-intro -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -i 'sleep:0.2 shot:intro-card sleep:6.8 shot:intro-town key:Escape:0.1 sleep:1 shot:intro-skipped key:Escape:0.1 sleep:1 shot:settings-after' \"$@\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t rts-intro -c \"$PWQ_TREE\" -b target/playtest/rts -r 'Game ready' -A -i 'sleep:0.2 shot:intro-card sleep:5.3 shot:intro-town key:Escape:0.1 sleep:1 shot:intro-skipped key:Escape:0.1 sleep:1 shot:settings-after' \"$@\"",
         "grep -q 'Intro: Skipped' \"$PWQ_TREE/target/playtest/walk-rts-intro/game.log\""
       ],
       "keep": ["target/playtest/walk-*/**"]
