@@ -1,0 +1,15 @@
+//! Whether the world is on top of the UI stack, for systems that poll input.
+//!
+//! - Pointer: the top-most area under it gets it; the world is below every area.
+//! - A press stays where it began until the button is released.
+//! - Keys: a layer that covers the window holds them, by taking `InputFocus`.
+//!
+//! The stack itself is Bevy's: UI picking and input focus.
+//!
+//! Also [`Notice`], a line of text that shows when written and fades away.
+
+mod notice;
+mod plugin;
+mod stack;
+
+pub use plugin::{HudPlugin, HudSystems, Notice, WorldInput, keys_on_world, pointer_on_world};
