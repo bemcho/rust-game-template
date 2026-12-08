@@ -82,7 +82,7 @@ From a clean, committed worktree, with
 | `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
 | `gate` | fmt, clippy, all tests, then the two `gt_collision` lines above |
 | `build` | `cargo build --profile playtest -p dataviz`, then `-p rts` |
-| `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `ordered`, `building`, `around`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`) and rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`). The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`; rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; and the stack's `frames.csv` columns. The phase needs 12 GiB free RAM |
+| `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `hud`, `ordered`, `stopped`, `building`, `around`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`) and rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`). The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection (one `Selected` line only: the click on Stop did not reach the world), the stop, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`; rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; and the stack's `frames.csv` columns. The phase needs 12 GiB free RAM |
 
 ## Agent playtest contract
 
@@ -157,7 +157,7 @@ it and moves the world view. The coordinates assume 1280 x 720.
 
 The other five rts walks drive the game with the mouse and the keys or with the
 script flag, and are in `pwq.json` only: `rts-orders` (box selection, a
-right-click order, B and X), `rts-route` (mixed sizes ordered across the map, a
+right-click order, the HUD's Stop button and the order again, B and X), `rts-route` (mixed sizes ordered across the map, a
 building dropped across their route and removed), `rts-town` (60 large units
 ordered into the town's streets), `rts-compound` (an order into the walled
 compound) and `rts-stack` (200 units on one point opening into a disc, then a

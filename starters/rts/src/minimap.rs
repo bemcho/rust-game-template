@@ -8,13 +8,14 @@ use bevy::prelude::*;
 use gt_camera::{OrbitCamera, OrbitCameraSystems};
 use gt_map::{
     CloseFullMap, FullMapOpen, MapArea, MapBackground, MapClicked, MapDot, MapPanel, MapPlugin,
-    MapPointer, MapSystems, Minimap, OpenFullMap, SetMapBackground, map_closed, pointer_off_map,
+    MapPointer, MapSystems, Minimap, OpenFullMap, SetMapBackground,
 };
 use gt_path::{MoveOrder, PathSystems};
 use gt_settings::{Actions, settings_closed};
 use gt_terrain::{Ground, Layout, TerrainHeights};
 
 use crate::buildings::Building;
+use crate::hud::HudNote;
 use crate::input::{Selected, send_order};
 use crate::units::UnitKind;
 use crate::{Action, AppState, BeforePathPlanning};
@@ -44,11 +45,6 @@ pub fn map_colour(height: f32, slope: f32) -> [u8; 4] {
 /// takes it.
 #[derive(Resource, Default)]
 pub(crate) struct ClickedFocus(pub Option<Vec2>);
-
-/// The no-map comparison and headless input tests have no map pointer.
-pub(crate) fn world_pointer() -> impl SystemCondition<()> {
-    map_closed().and_then(not(resource_exists::<MapPointer>).or_else(pointer_off_map()))
-}
 
 /// Install the map and its starter wiring unless the comparison flag omits it.
 pub(crate) fn add_minimap(app: &mut App, args: &[String]) {
@@ -140,6 +136,7 @@ fn map_clicks(
     mut cameras: Query<&mut OrbitCamera>,
     selected: Query<Entity, (With<UnitKind>, With<Selected>)>,
     mut orders: MessageWriter<MoveOrder>,
+    mut notes: MessageWriter<HudNote>,
     mut close: MessageWriter<CloseFullMap>,
     mut clicked: ResMut<ClickedFocus>,
 ) {
@@ -159,7 +156,9 @@ fn map_clicks(
                     close.write(CloseFullMap);
                 }
             }
-            MouseButton::Right if !click.drag => send_order(click.at, &selected, &mut orders),
+            MouseButton::Right if !click.drag => {
+                send_order(click.at, &selected, &mut orders, &mut notes);
+            }
             _ => {}
         }
     }
@@ -238,6 +237,7 @@ mod tests {
             file.to_str().unwrap().into(),
         ]))
         .add_message::<MoveOrder>()
+        .add_message::<HudNote>()
         .add_systems(
             PreUpdate,
             dispatch_focused_input::<KeyboardInput>.after(bevy::input::InputSystems),
