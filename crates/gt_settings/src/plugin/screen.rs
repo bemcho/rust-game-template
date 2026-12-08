@@ -727,7 +727,7 @@ fn spawn_tabs(body: &mut ChildSpawnerCommands, tabs: &[Tab], shown: Tab, style: 
 }
 
 /// A row: its label, and on the right a value between arrows, or a binding
-/// with its Reset. A header is a label alone, and no button.
+/// with its Reset. Standalone buttons are centred; headers are labels alone.
 fn spawn_row(
     body: &mut ChildSpawnerCommands,
     index: usize,
@@ -745,7 +745,11 @@ fn spawn_row(
         (style.text, Color::NONE)
     };
     let line = Node {
-        justify_content: JustifyContent::SpaceBetween,
+        justify_content: if row.kind == RowKind::Button {
+            JustifyContent::Center
+        } else {
+            JustifyContent::SpaceBetween
+        },
         ..default()
     };
     let right = Node {
@@ -1458,6 +1462,45 @@ mod tests {
             .collect();
         tabs.sort_by_key(|&tab| tab as usize);
         assert_eq!(tabs, [Tab::Display, Tab::Audio, Tab::Graphics]);
+    }
+
+    #[test]
+    fn standalone_buttons_are_centred_but_settings_keep_their_columns() {
+        let scratch = Scratch::new("standalone_buttons_are_centred");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let alignment = |app: &mut App, row| {
+            let entity = button(app, Target::Row(row));
+            app.world().get::<Node>(entity).unwrap().justify_content
+        };
+        // Display settings, then Apply and Back.
+        for row in 0..3 {
+            assert_eq!(alignment(&mut app, row), JustifyContent::SpaceBetween);
+        }
+        for row in 3..5 {
+            assert_eq!(alignment(&mut app, row), JustifyContent::Center);
+        }
+        click(&mut app, Target::Tab(Tab::Controls));
+        // Bindings (row 2 is a group header), then Reset all, Apply and Back.
+        for row in [0, 1, 3] {
+            assert_eq!(alignment(&mut app, row), JustifyContent::SpaceBetween);
+        }
+        for row in 4..7 {
+            assert_eq!(alignment(&mut app, row), JustifyContent::Center);
+        }
+
+        send(
+            &mut app,
+            SetDisplay(DisplaySettings {
+                mode: DisplayMode::Borderless,
+                ..default()
+            }),
+        );
+        app.update();
+        // Keep and Revert.
+        for row in 0..2 {
+            assert_eq!(alignment(&mut app, row), JustifyContent::Center);
+        }
     }
 
     /// The rows with a band behind them, each in the band's colour.
