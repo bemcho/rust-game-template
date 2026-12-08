@@ -1,0 +1,324 @@
+//! The Bevy side: `WorldInput`, filled in `PreUpdate` from picking and input focus.
+
+use bevy::ecs::entity::Entities;
+use bevy::input::InputSystems;
+use bevy::input_focus::{InputFocus, InputFocusSystems};
+use bevy::picking::PickingSystems;
+use bevy::picking::events::PointerState;
+use bevy::picking::hover::HoverMap;
+use bevy::picking::pointer::{PointerButton, PointerId};
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+
+use crate::stack::pointer_is_worlds;
+
+/// Keeps [`WorldInput`] up to date. It needs Bevy's picking, with window
+/// picking, for the pointer and input focus for the keys; without them the world
+/// has both.
+pub struct HudPlugin;
+
+impl Plugin for HudPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<WorldInput>().add_systems(
+            PreUpdate,
+            (
+                read_pointer.after(PickingSystems::Hover),
+                // Before dispatch, so a layer that closes on this frame's key
+                // does not hand the same key to the world.
+                read_keys
+                    .after(InputSystems)
+                    .before(InputFocusSystems::Dispatch),
+            )
+                .in_set(HudSystems::Input),
+        );
+    }
+}
+
+/// Whether the world, below every UI layer, gets the input this frame. For
+/// systems that poll `ButtonInput` or the mouse, which every layer sees.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldInput {
+    /// No UI area is on top under the mouse pointer, or a held press began on
+    /// the world.
+    pub pointer: bool,
+    /// No layer holds `InputFocus`.
+    pub keys: bool,
+}
+
+impl Default for WorldInput {
+    fn default() -> Self {
+        Self {
+            pointer: true,
+            keys: true,
+        }
+    }
+}
+
+/// Run condition: [`WorldInput::pointer`].
+pub fn pointer_on_world() -> impl SystemCondition<()> {
+    IntoSystem::into_system(|input: Res<WorldInput>| input.pointer)
+}
+
+/// Run condition: [`WorldInput::keys`].
+pub fn keys_on_world() -> impl SystemCondition<()> {
+    IntoSystem::into_system(|input: Res<WorldInput>| input.keys)
+}
+
+/// The plugin's system sets.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HudSystems {
+    /// Fills [`WorldInput`], in `PreUpdate`.
+    Input,
+    /// Times the notices.
+    Notices,
+}
+
+/// The world is the primary window to picking: window picking puts it behind
+/// every other hit.
+fn read_pointer(
+    mut input: ResMut<WorldInput>,
+    hover: Option<Res<HoverMap>>,
+    presses: Option<Res<PointerState>>,
+    windows: Query<Entity, With<PrimaryWindow>>,
+    mut warned: Local<bool>,
+) {
+    let (Some(hover), Some(presses), Ok(window)) = (hover, presses, windows.single()) else {
+        if !*warned {
+            warn!(
+                "No picking data or primary window: the world always has the pointer. \
+                 Is Bevy's `picking` feature on?"
+            );
+            *warned = true;
+        }
+        input.pointer = true;
+        return;
+    };
+    let held: Vec<bool> = PointerButton::iter()
+        .filter_map(|button| presses.get(PointerId::Mouse, button))
+        .filter(|state| !state.pressing.is_empty())
+        .map(|state| state.pressing.contains_key(&window))
+        .collect();
+    let window_hovered = hover
+        .get(&PointerId::Mouse)
+        .is_some_and(|hits| hits.contains_key(&window));
+    input.pointer = pointer_is_worlds(&held, window_hovered);
+}
+
+/// A despawned focus counts as none, as Bevy's dispatch treats it.
+fn read_keys(
+    mut input: ResMut<WorldInput>,
+    focus: Option<Res<InputFocus>>,
+    windows: Query<(), With<PrimaryWindow>>,
+    entities: &Entities,
+) {
+    input.keys = focus
+        .and_then(|focus| focus.get())
+        .is_none_or(|entity| windows.contains(entity) || !entities.contains(entity));
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::camera::NormalizedRenderTarget;
+    use bevy::picking::backend::HitData;
+    use bevy::picking::pointer::Location;
+    use bevy::platform::time::Instant;
+    use bevy::window::WindowRef;
+
+    use super::*;
+
+    #[derive(Resource, Default)]
+    struct PointerRuns(u32);
+
+    #[derive(Resource, Default)]
+    struct KeysRuns(u32);
+
+    /// The two counting systems.
+    #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+    struct Counting;
+
+    /// The plugin with a primary window, and counters on the two conditions.
+    fn bare_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, HudPlugin))
+            .init_resource::<PointerRuns>()
+            .init_resource::<KeysRuns>()
+            .add_systems(
+                Update,
+                (
+                    (|mut runs: ResMut<PointerRuns>| runs.0 += 1).run_if(pointer_on_world()),
+                    (|mut runs: ResMut<KeysRuns>| runs.0 += 1).run_if(keys_on_world()),
+                )
+                    .in_set(Counting),
+            );
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        (app, window)
+    }
+
+    /// As `bare_app`, with picking's and focus' data, and a UI node.
+    fn app() -> (App, Entity, Entity) {
+        let (mut app, window) = bare_app();
+        app.init_resource::<HoverMap>()
+            .init_resource::<PointerState>()
+            .init_resource::<InputFocus>();
+        let panel = app.world_mut().spawn(Node::default()).id();
+        (app, window, panel)
+    }
+
+    fn hit() -> HitData {
+        HitData::new(Entity::PLACEHOLDER, 0.0, None, None)
+    }
+
+    fn hover(app: &mut App, entities: &[Entity]) {
+        let hits = entities.iter().map(|&entity| (entity, hit())).collect();
+        app.world_mut()
+            .resource_mut::<HoverMap>()
+            .insert(PointerId::Mouse, hits);
+    }
+
+    fn press(app: &mut App, button: PointerButton, entity: Entity) {
+        let window = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(app.world())
+            .unwrap();
+        let location = Location {
+            target: NormalizedRenderTarget::Window(
+                WindowRef::Entity(window).normalize(None).unwrap(),
+            ),
+            position: Vec2::ZERO,
+        };
+        app.world_mut()
+            .resource_mut::<PointerState>()
+            .get_mut(PointerId::Mouse, button)
+            .pressing
+            .insert(entity, (location, Instant::now(), hit()));
+    }
+
+    fn release(app: &mut App, button: PointerButton) {
+        app.world_mut()
+            .resource_mut::<PointerState>()
+            .get_mut(PointerId::Mouse, button)
+            .pressing
+            .clear();
+    }
+
+    /// One frame: did the `pointer_on_world()` system run?
+    fn pointer_ran(app: &mut App) -> bool {
+        let before = app.world().resource::<PointerRuns>().0;
+        app.update();
+        app.world().resource::<PointerRuns>().0 > before
+    }
+
+    /// One frame: did the `keys_on_world()` system run?
+    fn keys_ran(app: &mut App) -> bool {
+        let before = app.world().resource::<KeysRuns>().0;
+        app.update();
+        app.world().resource::<KeysRuns>().0 > before
+    }
+
+    #[test]
+    fn the_world_has_the_pointer_only_when_the_window_is_on_top() {
+        let (mut app, window, panel) = app();
+        hover(&mut app, &[window]);
+        assert!(pointer_ran(&mut app));
+        hover(&mut app, &[panel]);
+        assert!(!pointer_ran(&mut app));
+        hover(&mut app, &[]); // the cursor is outside the window
+        assert!(!pointer_ran(&mut app));
+    }
+
+    #[test]
+    fn a_press_keeps_the_pointer_where_it_began() {
+        let (mut app, window, panel) = app();
+        press(&mut app, PointerButton::Primary, window);
+        hover(&mut app, &[panel]);
+        assert!(pointer_ran(&mut app));
+        release(&mut app, PointerButton::Primary);
+        hover(&mut app, &[panel]);
+        assert!(!pointer_ran(&mut app));
+
+        press(&mut app, PointerButton::Primary, panel);
+        hover(&mut app, &[window]);
+        assert!(!pointer_ran(&mut app));
+        release(&mut app, PointerButton::Primary);
+        hover(&mut app, &[window]);
+        assert!(pointer_ran(&mut app));
+    }
+
+    #[test]
+    fn a_press_and_release_in_one_frame_follows_the_hover() {
+        let (mut app, window, panel) = app();
+        press(&mut app, PointerButton::Primary, window);
+        release(&mut app, PointerButton::Primary);
+        hover(&mut app, &[panel]);
+        assert!(!pointer_ran(&mut app));
+
+        press(&mut app, PointerButton::Primary, panel);
+        release(&mut app, PointerButton::Primary);
+        hover(&mut app, &[window]);
+        assert!(pointer_ran(&mut app));
+    }
+
+    #[test]
+    fn without_picking_the_world_has_the_pointer() {
+        let (mut app, _) = bare_app();
+        for _ in 0..3 {
+            assert!(pointer_ran(&mut app));
+        }
+        // Without input focus nothing holds the keys either.
+        assert!(keys_ran(&mut app));
+    }
+
+    #[test]
+    fn a_focused_entity_holds_the_keys() {
+        let (mut app, window, panel) = app();
+        app.insert_resource(InputFocus::from_entity(panel));
+        assert!(!keys_ran(&mut app));
+        app.insert_resource(InputFocus::from_entity(window));
+        assert!(keys_ran(&mut app));
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        assert!(keys_ran(&mut app));
+    }
+
+    #[test]
+    fn a_focus_change_this_frame_does_not_change_the_keys() {
+        let (mut app, _, panel) = app();
+        app.add_systems(
+            Update,
+            (move |mut focus: ResMut<InputFocus>, mut done: Local<bool>| {
+                if !*done {
+                    *focus = InputFocus::from_entity(panel);
+                    *done = true;
+                }
+            })
+            .before(Counting),
+        );
+        assert!(keys_ran(&mut app));
+        assert!(!keys_ran(&mut app));
+    }
+
+    #[test]
+    fn a_layer_closing_on_a_dispatched_key_keeps_the_keys_for_that_frame() {
+        let (mut app, _, panel) = app();
+        app.insert_resource(InputFocus::from_entity(panel));
+        // Where a covering layer's `FocusedInput` observer runs.
+        app.add_systems(
+            PreUpdate,
+            (|mut focus: ResMut<InputFocus>| focus.clear()).in_set(InputFocusSystems::Dispatch),
+        );
+        assert!(!keys_ran(&mut app));
+        assert!(keys_ran(&mut app));
+    }
+
+    #[test]
+    fn a_despawned_focus_gives_the_keys_back() {
+        let (mut app, _, panel) = app();
+        app.insert_resource(InputFocus::from_entity(panel));
+        assert!(!keys_ran(&mut app));
+        app.world_mut().despawn(panel);
+        assert!(keys_ran(&mut app));
+    }
+}

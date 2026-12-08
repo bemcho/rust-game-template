@@ -1,0 +1,8 @@
+[package]
+name = "gt_hud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_input_focus", "bevy_log", "bevy_picking", "bevy_ui", "bevy_window"] }
