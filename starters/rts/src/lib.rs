@@ -3,7 +3,9 @@
 
 mod buildings;
 mod land;
+mod nav;
 pub mod sites;
+mod walk;
 
 pub use land::height;
 
@@ -19,16 +21,18 @@ use gt_gpu::{
     DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuFrameTime, GpuGovernorPlugin, GpuQuality,
     QualityCeiling,
 };
-// A dependency already, for the walk grid that is not wired in yet.
-use gt_path as _;
+use gt_path::PathPlugin;
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin, TraceColumns};
 use gt_settings::{
     Actions, Binding, Defaults, DisplayMode, DisplaySettings, OpenSettings, PixelSize,
     PresetChanged, SettingsPlugin, settings_closed,
 };
-use gt_terrain::{TerrainFocus, TerrainHeights, TerrainPlugin, TerrainStats, TerrainSystems};
+use gt_terrain::{
+    Layout, TerrainFocus, TerrainHeights, TerrainPlugin, TerrainStats, TerrainSystems,
+};
 
 use crate::buildings::add_buildings;
+use crate::nav::{GridReady, add_nav};
 
 /// Names the data folder: `<data>/<GAME_ID>/`, with `settings.txt`.
 pub const GAME_ID: &str = "rust-game-template-rts";
@@ -52,7 +56,7 @@ const FAR_PLANE: f32 = 20_000.0;
 /// What the app is doing: it loads the land, then plays it.
 #[derive(States, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum AppState {
-    /// The land's heights are still being built; nothing moves yet.
+    /// The land and the walk grid are still being built; nothing moves yet.
     #[default]
     Loading,
     /// The land is ready: the camera flies over it and the keys act.
@@ -104,6 +108,8 @@ impl Plugin for RtsPlugin {
     fn build(&self, app: &mut App) {
         let args = &self.args;
         let playing = AppState::Playing;
+        // The terrain's map, which the walk grid covers.
+        let map = Layout::default();
         app.init_state::<AppState>()
             .insert_resource(CameraControls(controls(args)))
             .add_plugins((
@@ -123,6 +129,7 @@ impl Plugin for RtsPlugin {
                 GpuGovernorPlugin::from_args(args.clone(), playing),
                 OrbitCameraPlugin::default(),
                 CollisionPlugin::from_args(args),
+                PathPlugin::new(map.min_corner(), map.size),
                 settings_plugin(args.clone()),
                 TerrainPlugin::new(land::height),
             ))
@@ -135,6 +142,7 @@ impl Plugin for RtsPlugin {
         add_view_systems(app);
         add_loading(app);
         add_buildings(app);
+        add_nav(app);
         // The settings screen takes the mouse and keys, so the camera takes none.
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
     }
@@ -192,13 +200,14 @@ fn add_view_systems(app: &mut App) {
     );
 }
 
-/// Waits in `Loading` until the terrain's heights exist.
+/// Waits in `Loading` until the walk grid is filled, which needs the terrain's
+/// heights and the sites on them.
 fn add_loading(app: &mut App) {
     app.add_systems(
         PreUpdate,
         (|mut next: ResMut<NextState<AppState>>| next.set(AppState::Playing))
             .run_if(in_state(AppState::Loading))
-            .run_if(resource_exists::<TerrainHeights>),
+            .run_if(resource_exists::<GridReady>),
     );
 }
 
@@ -567,22 +576,6 @@ mod tests {
         app.update();
         let expected = Vec3::new(256.0, plane([256.0, 0.0]), 0.0);
         assert!(at(&app).abs_diff_eq(expected, 1e-4), "{}", at(&app));
-    }
-
-    #[test]
-    fn loading_waits_for_terrain_heights() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, StatesPlugin))
-            .init_state::<AppState>();
-        add_loading(&mut app);
-        let state = |app: &App| *app.world().resource::<State<AppState>>().get();
-        for _ in 0..5 {
-            app.update();
-            assert_eq!(state(&app), AppState::Loading);
-        }
-        app.insert_resource(plane_heights());
-        app.update();
-        assert_eq!(state(&app), AppState::Playing);
     }
 
     /// A settings file of the test's own, removed when the test ends.

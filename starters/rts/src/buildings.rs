@@ -23,13 +23,7 @@ pub(crate) struct BuildingLook(pub Handle<StandardMaterial>);
 
 /// Inserted once the demo sites are spawned: how many there are.
 #[derive(Resource)]
-pub(crate) struct SitesBuilt(
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the walk grid will wait for them")
-    )]
-    pub usize,
-);
+pub(crate) struct SitesBuilt(pub usize);
 
 /// Builds the demo sites while loading, as soon as there is ground.
 pub(crate) fn add_buildings(app: &mut App) {
@@ -37,10 +31,8 @@ pub(crate) fn add_buildings(app: &mut App) {
         Startup,
         make_look.run_if(resource_exists::<Assets<StandardMaterial>>),
     )
-    // In `PreUpdate`: the heights appear in an `Update`, and the next frame
-    // leaves `Loading` right after `PreUpdate`.
     .add_systems(
-        PreUpdate,
+        Update,
         build_sites
             .run_if(in_state(AppState::Loading))
             .run_if(resource_exists::<TerrainHeights>)
@@ -122,7 +114,7 @@ mod tests {
 
     use super::*;
     use crate::sites::TOWN_CENTRE;
-    use crate::{AppState, add_loading, land};
+    use crate::{AppState, land};
 
     fn app() -> App {
         let mut app = App::new();
@@ -171,18 +163,6 @@ mod tests {
         assert!(app.world().get::<Building>(found).is_some());
 
         app.update();
-        assert_eq!(buildings(&mut app), 10);
-    }
-
-    #[test]
-    fn the_sites_are_built_before_the_loading_state_is_left() {
-        let mut app = app();
-        add_loading(&mut app);
-        app.update();
-        with_land(&mut app);
-        app.update();
-        let state = *app.world().resource::<State<AppState>>().get();
-        assert_eq!(state, AppState::Playing);
         assert_eq!(buildings(&mut app), 10);
     }
 
