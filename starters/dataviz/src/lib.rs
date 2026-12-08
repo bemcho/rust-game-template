@@ -137,7 +137,10 @@ impl Plugin for DatavizPlugin {
                 ),
                 GpuCheckPlugin::from_args(args.clone()),
                 GpuGovernorPlugin::from_args(args.clone(), viewing),
-                OrbitCameraPlugin { turn_keys: true },
+                OrbitCameraPlugin {
+                    turn_keys: true,
+                    ..default()
+                },
                 save,
                 settings_plugin(args.clone()),
             ))
@@ -632,7 +635,10 @@ mod tests {
         app.add_plugins((
             MinimalPlugins,
             InputPlugin,
-            OrbitCameraPlugin { turn_keys: true },
+            OrbitCameraPlugin {
+                turn_keys: true,
+                ..default()
+            },
         ));
         hold_camera_under_settings(&mut app);
         let camera = app.world_mut().spawn(OrbitCamera::default()).id();

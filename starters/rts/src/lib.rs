@@ -284,6 +284,7 @@ fn controls(args: &[String]) -> OrbitControls {
         pan_button: None,
         pan_keys: Some(PanKeys::default()),
         edge_pan: (!agent_playtest).then_some(EDGE_PAN_MARGIN),
+        ..default()
     }
 }
 
@@ -299,6 +300,7 @@ fn start_orbit() -> Orbit {
         max_distance: 6000.0,
         min_pitch: 0.6,
         max_pitch: 1.45,
+        ..default()
     }
 }
 
