@@ -610,6 +610,7 @@ The doc comments there are the reference; this is the map.
 | Also | `Cutscene`, `Shot`, `Mark`, `Outcome`, `CutsceneStyle`, `Words` |
 | Flags | none |
 
+- The [RTS starter](#startersrts-the-starter-game) plays one as its intro.
 - Ported from Roadside's engine: a shot eases the eye and look between two
   marks with smoothstep. A mark is a point or an entity plus an offset, read
   from the last propagation.
@@ -675,9 +676,10 @@ The doc comments there are the reference; this is the map.
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings and the load test, built on `gt_terrain`,
-`gt_collision`, `gt_path`, `gt_camera` and `gt_map`. The map is a 4 km square of rolling
-hills, a mesa with a 60 m cliff, a 230 m ridge with a walkable pass through it at
-z = -400 (so the land west of the ridge can be crossed to), and a level pad at
+`gt_collision`, `gt_path`, `gt_camera`, `gt_map`, `gt_hud`, `gt_sound` and
+`gt_cutscene`. The map is a 4 km square of rolling hills, a mesa with a 60 m
+cliff, a 230 m ridge with a walkable pass through it at z = -400 (so the land
+west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
 with the default units beside it and the town to the side.
 
@@ -725,6 +727,11 @@ with the default units beside it and the town to the side.
   drawing is not charged to `path_ms`.
 - `--show-collision`: `gt_collision`'s overlay of solids and unit discs.
 - `--no-map`: omits the map plugin, panels and marker tagging for comparison.
+- `--no-sound`: omits `gt_sound`, the clips and the ears for comparison; the game
+  still asks for its cues, and nothing reads them.
+- `--no-intro`: no flyover on entering `Playing`
+  ([scene.rs](starters/rts/src/scene.rs)), for walks and load tests, whose script
+  and keys it would otherwise hold off the view.
 
 **Keys.** W, A, S, D or the window's edge pan, the middle button turns, the
 wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames
@@ -733,24 +740,53 @@ the whole map centred and nearly top-down and again restores the view before it
 toggles the full map, and Esc closes the full map first or opens settings.
 Left-click picks a unit, left-drag boxes any on screen, Shift adds to the
 selection, right-click orders the selected units to the ground under the pointer,
-B places a 20 m x 12 m building at it and X removes the building under it. A
+H stops the selected units, B places a 20 m x 12 m building at the pointer and X
+removes the building under it. A
 building is never moved: it is razed and built, or the solid index would report
 the move as one rectangle over both places.
+
+**HUD** ([hud.rs](starters/rts/src/hud.rs)): `Units <n>   Selected <m>` at the
+top left; a panel at the bottom centre with the selection by kind and the
+buttons Stop, Deselect and Settings (`bevy_ui_widgets`, no `TabIndex`); above
+it a `Notice` saying what was just done (a `HudNote` message from the player's
+actions; the script's events send none). World input is gated on `gt_hud`'s
+conditions. The selection drag is the exception: `select` asks `WorldInput` at
+the press only, so a box begun on the world ends over a panel or the minimap too.
+
+**Intro** ([scene.rs](starters/rts/src/scene.rs),
+[intro.rs](starters/rts/src/intro.rs)): on first entering `Playing`, a title card
+and then a flight over the town and the compound back to the start view. The
+settings key skips it; the next press opens the settings. While it plays the HUD,
+the notice line and the minimap are hidden (they are marked `GameUi`), no key,
+click, map or HUD command acts (`cutscene_idle()`; a new input or notice system
+needs it too), and the fine tiles follow the scene's view.
 
 **Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
 12 px from the bottom-right edges, coloured from the ground height and slope,
 with blue small units, orange large units, grey buildings and the camera
 outline at the orbit focus height. The minimap jumps on left press or drag;
 the full map jumps and closes on left click, pans on drag and zooms on wheel.
-Right click on either orders the selection. Map pointer ownership holds world
-selection, orders, building and camera mouse input. The full map and settings
-hold the entire orbit rig; settings also hold map input.
+Right click on either orders the selection. Over the minimap, as over a HUD
+panel, selection, orders, building and camera mouse input are held. The full map
+and settings hold the entire orbit rig; settings also hold map input.
+
+**Sound** ([sound.rs](starters/rts/src/sound.rs),
+[cues.rs](starters/rts/src/cues.rs)): the ears (`ears(4.0)`) are at the orbit's
+focus, turned as the camera is, so left and right are the screen's. Six clips are
+synthesized and WAV-encoded in memory (no audio files); Bevy's `wav` feature is
+what makes them playable. The game asks with a `Cue` message: select, order,
+refused, build and raze answer the player (mouse, keys, maps and `--script`
+alike), flat and at priority 2; each unit's `Arrived` sounds where the unit
+stands, at priority 0, silent 400 m from the ears. So a wander's many orders are
+one order cue, and thousands of arrivals are at most 16 voices. An observer on
+`Add<Loudness>` puts every voice on the `effects` volume channel.
 
 **The `--trace-frames` columns** ([show.rs](starters/rts/src/show.rs), in this
 order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
 `pair_tests`, `max_overlap`, `plans_queued`, `plan_ms`, `field_mb`, `steer_ms`,
 `main_ms`, `sim_ms`, `collision_ms`, `path_ms`, `move_ms`, `refill_ms`, `moving`,
-`in_blocked`, `stuck`, `map_ms`, `map_dots`.
+`in_blocked`, `stuck`, `map_ms`, `map_dots`, `sound_ms`, `sound_requested`,
+`voices`.
 
 - `main_ms` is the whole main-world update, `First` to `Last`, wall time: the
   render world and its wait for presentation are **not** in it, while any wait
@@ -773,6 +809,9 @@ order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
   repaint's dot count. Both are zero with `--no-map`. Compare p99 `main_ms`
   at 5,000 units against that baseline: at most 1 ms for minimap, 2 ms with
   full map open; report mean and max `map_ms` too.
+- `sound_ms` is `gt_sound`'s pick of the frame's voices, `sound_requested` the
+  requests it read and `voices` those alive. All three are empty with
+  `--no-sound`.
 
 ## The shape of a game
 
@@ -866,11 +905,11 @@ other:
 
 | Layer | Pointer | Keys | Today |
 |---|---|---|---|
-| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | RTS holds world input with map and settings conditions; neither starter uses `gt_hud` |
-| Game HUD | Its nodes block; buttons are `bevy_ui_widgets` | Pass down | No starter has one |
+| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | Wired in RTS; its map key is read without `keys_on_world()` |
+| Game HUD | Its nodes block; buttons are `bevy_ui_widgets` | Pass down | The RTS starter has one |
 | `gt_map` minimap | Its panel blocks | Pass down | Wired in RTS |
 | `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
-| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS keeps `settings_closed()` on world and map input |
+| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS also keeps `settings_closed()` on world and map input |
 
 ## How to add a stock crate
 

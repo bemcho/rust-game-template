@@ -21,6 +21,17 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
   the movement rule, so it needs the controller's ruling first. Or, in gt_path, have `rejoin` from a closed cell
   take the nearest reached cell instead of the one of least distance; that changes the spec's rejoin rule.
 
+## starters/rts: one town unit in 60 sometimes gives up
+
+- **What:** in the rts-town walk, one unit of 60 is sometimes held back for 10 s and ends its order short of its slot.
+- **Shows:** 2 of 4 walk runs of 2026-12-08 ended "59 arrived, 1 held back"; the other 2 and two earlier runs ended
+  with all 60. The walk accepts at most 1 held back until this is fixed. The headless town test (fixed frame time)
+  still allows none.
+- **Where:** `pwq.json` (rts-town log check); likely cause the two entries here about the motor and giving way.
+- **Found:** 2026-12-08, verifying the RTS HUD, sound and intro.
+- **Suggested fix:** run `town_diagnostic` with varying frame times to catch the unit, then fix its cause and restore
+  `0 held back` in the walk.
+
 ## gt_path: nothing gives way between units
 
 - **What:** units do not avoid each other; only the game's separation push keeps them apart. Units whose ways cross
@@ -55,3 +66,44 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Found:** 2026-12-08, the RTS starter's frame-trace runs.
 - **Suggested fix:** zero the three counts when the first order of a new batch starts (`under_way` going from false
   to true), keeping `announced`.
+
+## gt_hud: the pointer follows the hover in the frame a button is released
+
+- **What:** the spec says a held press owns the pointer through its release frame. Bevy's `pointer_events` empties
+  `PointerState` in that frame before `gt_hud` reads it (`HudSystems::Input` is after `PickingSystems::Hover`), so
+  `WorldInput::pointer` is decided by what is hovered then.
+- **Shows:** a system gated on `pointer_on_world()` that acts on `just_released` misses a press begun on the world and
+  let go over a panel. The RTS `select` asks at the press only because of this. The crate's tests empty `PointerState`
+  by hand and expect the hover to decide, so they do not show it.
+- **Where:** `crates/gt_hud/src/plugin.rs` (`read_pointer`).
+- **Found:** 2026-12-08, the RTS starter's HUD (read in the Bevy 0.20.1 source, not seen in a run).
+- **Suggested fix:** keep the held presses of the frame before, and let them decide the frame they all end; or change
+  the spec and the doc comment to "until the release frame".
+
+## starters/rts: stopping every unit logs "Every unit has arrived"
+
+- **What:** `note_arrivals` announces whenever no unit has an order left, also when the player's Stop removed them.
+- **Shows:** the `rts-orders` walk's log has "Every unit has arrived: 0 arrived, 0 held back, 0 failed" after Stop.
+- **Where:** `starters/rts/src/units.rs` (`note_arrivals`), `starters/rts/src/hud.rs` (`stop`).
+- **Found:** 2026-12-08, the RTS starter's HUD (by reading).
+- **Suggested fix:** announce only when an `Arrived` or `PathFailed` was read since the last announcement.
+
+## starters/rts: keys and clicks still act in the intro's first frame
+
+- **What:** `play_intro` runs in `Update` and `CutscenePlaying` only appears in `PostUpdate`, so the first `Playing`
+  frame is not held. Escape there opens the settings with the intro starting under them, and `--script` events at
+  time 0 run before the scene overrides them.
+- **Shows:** rare, only with input in that one frame; no case seen in a run.
+- **Where:** `starters/rts/src/scene.rs` (`add_intro`, `play_intro`).
+- **Found:** 2026-12-08, the final review of the RTS polish (by reading).
+- **Suggested fix:** start the scene in `OnEnter(Playing)`, after the camera is spawned.
+
+## starters/rts: Stop and the panel's Deselect have no sound
+
+- **What:** every other command has a cue. Stop is silent from H and from its button, and the Deselect button is
+  silent, though clearing the selection with a click on empty ground plays the Select cue.
+- **Shows:** order units, press H: only the notice answers.
+- **Where:** `starters/rts/src/hud.rs` (`stop`, `run_command`), `starters/rts/src/cues.rs` (`CueKind`).
+- **Found:** 2026-12-08, the final review of the RTS polish.
+- **Suggested fix:** write `Cue::flat` from both: `Select` when Deselect empties a selection, and a stop cue (or
+  `Order`) when Stop took at least one order.
