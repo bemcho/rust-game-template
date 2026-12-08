@@ -439,16 +439,30 @@ The doc comments there are the reference; this is the map.
 - Ported from Roadside's engine: a shot eases the eye and look between two
   marks with smoothstep. A mark is a point or an entity plus an offset, read
   from the last propagation.
-- Hold `gt_camera`'s rig with `cutscene_idle()`. No end moves the camera; the rig
-  takes it back the next frame, so end the last shot on `orbit.eye()` and
-  `orbit.focus` for a seamless finish.
+- Hold `gt_camera`'s rig while a scene plays, and order it before `Control`:
+
+  ```rust
+  app.configure_sets(
+      PostUpdate,
+      OrbitCameraSystems
+          .run_if(cutscene_idle())
+          .before(CutsceneSystems::Control),
+  );
+  ```
+
+  No end moves the camera; the rig takes it back the next frame, so end the last
+  shot on `orbit.eye()` and `orbit.focus` for a seamless finish. Without the
+  order it may take it back in the end frame.
+- A `CutsceneCamera` has no transformed parent: the pose goes to its
+  `Transform`.
 - The crate reads no keys: gate your input on `cutscene_idle()` and send
   `SkipCutscene` from your one Escape owner.
 - One frame's control messages apply as stop, then play, then skip: a stop and
   a play in one frame end the old scene `Stopped` and play the new one, and a
   skip in that frame ends the new one at once.
-- Pause by holding `CutsceneSystems::Roll` or with `Time<Virtual>`; never hold
-  `Control`.
+- Pause by holding `CutsceneSystems::Roll` or by pausing `Time<Virtual>`: the
+  clock, the camera and the overlay stay, and a scene can still be played,
+  skipped and stopped. Never hold `Control`.
 - Exactly one `CutsceneEnded` per `PlayCutscene`: do the state that must follow
   a scene there.
 - Per-shot looks of your own (grading, interiors, ground clearance) go in a
@@ -462,9 +476,27 @@ The doc comments there are the reference; this is the map.
   `chapter1 epilogue`).
 - Spawn a mark's entity at least a frame before its scene starts.
 - The overlay is full-window at `style.z` (950 by default: over `gt_map`'s full
-  map, under `gt_settings`' screen). Picking sees it unless you add
-  `Pickable::IGNORE` in an `On<Add, CutsceneOverlay>` observer. It needs
-  `bevy_ui_render` and a font to be seen.
+  map, under `gt_settings`' screen). It needs `bevy_ui_render` and a font to be
+  seen.
+- Picking stops at the overlay. For it to see through, put `Pickable::IGNORE` on
+  the whole subtree; the root alone is not enough, and its children do not exist
+  yet when it is added:
+
+  ```rust
+  fn see_through_the_overlay(
+      mut commands: Commands,
+      overlays: Query<Entity, Added<CutsceneOverlay>>,
+      children: Query<&Children>,
+  ) {
+      for overlay in &overlays {
+          for entity in std::iter::once(overlay).chain(children.iter_descendants(overlay)) {
+              commands.entity(entity).insert(Pickable::IGNORE);
+          }
+      }
+  }
+
+  app.add_systems(PostUpdate, see_through_the_overlay.after(CutsceneSystems::Roll));
+  ```
 
 ## The shape of a game
 

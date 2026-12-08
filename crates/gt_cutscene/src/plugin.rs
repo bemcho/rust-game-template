@@ -5,7 +5,9 @@ mod overlay;
 use std::collections::HashMap;
 
 use bevy::prelude::*;
+use bevy::time::common_conditions::paused;
 use bevy::transform::TransformSystems;
+use bevy::ui::UiSystems;
 
 pub use overlay::CutsceneOverlay;
 use overlay::{show_overlay, spawn_overlay};
@@ -51,7 +53,11 @@ impl Plugin for CutscenePlugin {
                 PostUpdate,
                 (CutsceneSystems::Control, CutsceneSystems::Roll)
                     .chain()
-                    .before(TransformSystems::Propagate),
+                    .before(TransformSystems::Propagate)
+                    // So that a new overlay or caption is laid out this frame.
+                    // Without a `UiPlugin` these sets are empty.
+                    .before(UiSystems::Prepare)
+                    .before(UiSystems::Stack),
             )
             .add_systems(
                 PostUpdate,
@@ -60,7 +66,9 @@ impl Plugin for CutscenePlugin {
                     // plays, a play starts the new scene, and a skip ends it.
                     (stop, play, skip).chain().in_set(CutsceneSystems::Control),
                     // The overlay shows the pose `roll` just placed.
-                    (roll, show_overlay).chain().in_set(CutsceneSystems::Roll),
+                    (roll.run_if(not(paused)), show_overlay)
+                        .chain()
+                        .in_set(CutsceneSystems::Roll),
                 ),
             );
     }
@@ -154,7 +162,8 @@ impl CutsceneStyle {
     }
 }
 
-/// Marks a camera a cut scene moves.
+/// Marks a camera a cut scene moves. The pose is written to its `Transform`, so
+/// the camera must have no transformed parent.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct CutsceneCamera;
 
@@ -325,10 +334,11 @@ pub fn cutscene_playing() -> impl SystemCondition<()> {
     not(cutscene_idle())
 }
 
-/// The plugin's system sets, in `PostUpdate` before transform propagation.
-/// `Control` reads the messages and places a scene's first pose; `Roll` moves
-/// the camera along it. Hold `Roll`, or pause `Time<Virtual>`, to pause a
-/// scene.
+/// The plugin's system sets, in `PostUpdate` before transform propagation and
+/// before the UI is laid out. `Control` reads the messages and places a scene's
+/// first pose; `Roll` moves the camera along it. Hold `Roll`, or pause
+/// `Time<Virtual>`, to pause a scene: `Control` goes on playing, skipping and
+/// stopping.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CutsceneSystems {
     /// Plays, skips and stops the scenes the messages ask for.
@@ -1445,6 +1455,149 @@ mod tests {
         assert_eq!(playing(&app).elapsed, 0.375, "on again");
     }
 
+    /// One five-second shot that looks at an actor, a caption under it.
+    fn watching(actor: Entity) -> Cutscene {
+        Cutscene {
+            name: "watching".to_string(),
+            shots: vec![Shot::held(5.0, at(0.0, 10.0, 10.0), Mark::on(actor, Vec3::Y)).saying("a")],
+        }
+    }
+
+    fn pause(app: &mut App) {
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    }
+
+    #[test]
+    fn paused_virtual_time_holds_the_camera_and_the_overlay() {
+        let mut app = app();
+        let camera = camera(&mut app);
+        let actor = app.world_mut().spawn(Transform::default()).id();
+        play(&mut app, watching(actor));
+        let subtitle = one::<Subtitle>(&mut app);
+        let frozen = (pose_of(&app, camera), playing(&app));
+
+        pause(&mut app);
+        app.world_mut()
+            .entity_mut(actor)
+            .insert(Transform::from_xyz(5.0, 0.0, 0.0));
+        run(&mut app, 5);
+        assert!(
+            close(&pose_of(&app, camera), &frozen.0),
+            "the camera stays: {:?}",
+            pose_of(&app, camera)
+        );
+        assert_eq!(playing(&app), frozen.1);
+        assert_eq!(text_of(&app, subtitle), "a");
+        assert!((text_alpha_of(&app, subtitle) - 0.25).abs() < 1e-5);
+
+        app.world_mut().resource_mut::<Time<Virtual>>().unpause();
+        app.update();
+        let want = Vec3::new(5.0, 1.0, 0.0);
+        assert!(
+            playing(&app).look.distance(want) < 1e-4,
+            "on after the actor: {:?}",
+            playing(&app)
+        );
+    }
+
+    #[test]
+    fn a_paused_clock_still_plays_skips_and_stops() {
+        let mut app = app();
+        camera(&mut app);
+        pause(&mut app);
+        // A zero-length first shot is not passed while the clock is paused.
+        let mut scene = two();
+        scene.shots[0].seconds = 0.0;
+        play(&mut app, scene);
+        run(&mut app, 3);
+        assert_eq!((playing(&app).shot, playing(&app).elapsed), (0, 0.0));
+        assert_eq!(started(&app), [0]);
+
+        app.world_mut().write_message(SkipCutscene);
+        app.update();
+        assert_eq!(ended(&app), [end_of("two", Outcome::Skipped)]);
+        overlay_gone(&mut app);
+
+        play(&mut app, two());
+        app.world_mut().write_message(StopCutscene);
+        app.update();
+        assert_eq!(ended(&app)[1..].to_vec(), [end_of("two", Outcome::Stopped)]);
+        overlay_gone(&mut app);
+    }
+
+    /// The set of a stand-in for the game's camera rig.
+    #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct Rig;
+
+    /// The rig keeps the camera here.
+    const HOME: Vec3 = Vec3::new(-7.0, 3.0, 2.0);
+
+    fn rig(mut cameras: Query<&mut Transform, With<CutsceneCamera>>) {
+        for mut camera in &mut cameras {
+            camera.translation = HOME;
+        }
+    }
+
+    /// The camera recipe of arch-readme.md: the rig takes the camera back in the
+    /// frame after the scene's last, however the scene ends.
+    #[test]
+    fn a_rig_before_control_takes_the_camera_back_the_next_frame() {
+        for skip in [false, true] {
+            let mut app = app();
+            let camera = camera(&mut app);
+            app.configure_sets(
+                PostUpdate,
+                Rig.run_if(cutscene_idle()).before(CutsceneSystems::Control),
+            )
+            .add_systems(PostUpdate, rig.in_set(Rig));
+            play(&mut app, two());
+            let mut last = pose_of(&app, camera).translation;
+            assert_ne!(last, HOME, "the scene has the camera from its first frame");
+            if skip {
+                app.world_mut().write_message(SkipCutscene);
+            }
+            let mut frames = 0;
+            while ended(&app).is_empty() {
+                last = pose_of(&app, camera).translation;
+                app.update();
+                frames += 1;
+                assert!(frames < 30, "the scene ends");
+            }
+            assert_eq!(
+                pose_of(&app, camera).translation,
+                last,
+                "the end frame keeps the scene's pose, skip: {skip}"
+            );
+            app.update();
+            assert_eq!(pose_of(&app, camera).translation, HOME, "skip: {skip}");
+        }
+    }
+
+    /// What a system of Bevy's UI finds of the overlay: the subtitle's words.
+    #[derive(Resource, Default)]
+    struct Laid(Option<String>);
+
+    fn lay(mut laid: ResMut<Laid>, subtitles: Query<&Text, With<Subtitle>>) {
+        laid.0 = subtitles.iter().next().map(|text| text.0.clone());
+    }
+
+    /// The headless app has no `UiPlugin`, so a probe stands in its sets.
+    #[test]
+    fn the_overlay_is_ready_for_the_ui_in_the_same_frame() {
+        for set in [UiSystems::Prepare, UiSystems::Stack] {
+            let mut app = app();
+            camera(&mut app);
+            app.init_resource::<Laid>()
+                .add_systems(PostUpdate, lay.in_set(set.clone()));
+            play(&mut app, two_saying("a", "b"));
+            let laid = |app: &App| app.world().resource::<Laid>().0.clone();
+            assert_eq!(laid(&app).as_deref(), Some("a"), "spawned, in {set:?}");
+            run(&mut app, 7);
+            assert_eq!(started(&app), [0, 1]);
+            assert_eq!(laid(&app).as_deref(), Some("b"), "changed, in {set:?}");
+        }
+    }
+
     #[test]
     fn the_conditions_around_the_first_and_last_frame() {
         #[derive(Resource, Default)]
@@ -1742,6 +1895,37 @@ mod tests {
         assert_eq!(text_of(&app, subtitle), "b");
         assert!((text_alpha_of(&app, subtitle) - 0.25).abs() < 1e-5);
         assert_eq!(text_of(&app, card_text), "");
+    }
+
+    #[test]
+    fn an_unchanged_overlay_is_not_marked_changed() {
+        let mut app = app();
+        camera(&mut app);
+        play(&mut app, two_saying("a", "b"));
+        let subtitle = one::<Subtitle>(&mut app);
+        let card_text = one::<CardText>(&mut app);
+        let card = one::<Card>(&mut app);
+        let ticks = |app: &App| {
+            let world = app.world();
+            let words = [subtitle, card_text].map(|entity| {
+                let entity = world.entity(entity);
+                [
+                    entity.get_ref::<Text>().expect("text").last_changed(),
+                    entity
+                        .get_ref::<TextColor>()
+                        .expect("colour")
+                        .last_changed(),
+                ]
+            });
+            let card = world.entity(card).get_ref::<BackgroundColor>();
+            (words, card.expect("a background").last_changed())
+        };
+
+        // 0.75 s: the caption has faded in and the shot goes on.
+        run(&mut app, 5);
+        let before = ticks(&app);
+        app.update();
+        assert_eq!(ticks(&app), before);
     }
 
     #[test]

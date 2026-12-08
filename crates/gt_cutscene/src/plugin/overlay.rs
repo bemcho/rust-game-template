@@ -7,9 +7,11 @@ use crate::fade::caption_alpha;
 
 use super::{Active, CutsceneStyle, Style, Words};
 
-/// The letterbox the plugin draws over a playing scene. The game adds
-/// `Pickable::IGNORE` to it in an `On<Add, CutsceneOverlay>` observer if
-/// picking must see through it.
+/// The root of the letterbox the plugin draws over a playing scene. If picking
+/// must see through it, the game adds `Pickable::IGNORE` to the root and to
+/// every entity under it, in a system after
+/// [`CutsceneSystems::Roll`](super::CutsceneSystems::Roll): the children do not
+/// exist yet when the root is added.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct CutsceneOverlay;
 
@@ -123,25 +125,26 @@ pub(crate) fn show_overlay(
     let style = &style.0;
     let shown = caption_alpha(run.reel.age(), style.caption_fade);
     for mut card in &mut cards {
-        card.0 = Color::BLACK.with_alpha(run.reel.card());
+        card.set_if_neq(BackgroundColor(Color::BLACK.with_alpha(run.reel.card())));
     }
     let (on_card, under) = if shot.card {
         (shot.caption.as_str(), "")
     } else {
         ("", shot.caption.as_str())
     };
-    for (mut text, mut colour) in &mut subtitles {
-        set_caption(&mut text, under);
-        colour.0 = faded(style.caption.colour, shown);
+    for (text, mut colour) in &mut subtitles {
+        set_caption(text, under);
+        colour.set_if_neq(TextColor(faded(style.caption.colour, shown)));
     }
-    for (mut text, mut colour) in &mut card_texts {
-        set_caption(&mut text, on_card);
-        colour.0 = faded(style.card_text.colour, shown);
+    for (text, mut colour) in &mut card_texts {
+        set_caption(text, on_card);
+        colour.set_if_neq(TextColor(faded(style.card_text.colour, shown)));
     }
 }
 
-/// Writes the caption, leaving the text alone when it is already there.
-fn set_caption(text: &mut Text, caption: &str) {
+/// Writes the caption, leaving the text unchanged, for change detection too,
+/// when it is already there.
+fn set_caption(mut text: Mut<Text>, caption: &str) {
     if text.0 != caption {
         caption.clone_into(&mut text.0);
     }
