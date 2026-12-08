@@ -17,6 +17,7 @@ no `gt_*` crate depends on another.
 | [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, and a timed notice line |
 | [`gt_sound`](crates/gt_sound) | One distance law for positional sounds and a voice budget for one-shots: thousands of events play as a few voices |
 | [`gt_map`](crates/gt_map) | A minimap and a full map: background, unit dots, the camera's view, clicks as world positions |
+| [`gt_cutscene`](crates/gt_cutscene) | Cut scenes: eased camera shots that can follow actors, a letterbox with captions and a card, skip, and one end message |
 | [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using five of them; copy it to start a game |
 | [`starters/rts`](starters/rts) | A 4 km map of hills, a mesa and a ridge with a walkable pass, under a top-down camera: units of two sizes, box selection and group orders, buildings placed and removed, and a load test for thousands of units; copy it to start a strategy game |
 
