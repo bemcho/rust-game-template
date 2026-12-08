@@ -23,10 +23,6 @@ pub(crate) enum Tab {
 impl Tab {
     /// In the order of the enum, which indexes it.
     pub(crate) const ALL: [Tab; 4] = [Tab::Display, Tab::Audio, Tab::Graphics, Tab::Controls];
-
-    fn step(self, forward: bool) -> Tab {
-        Self::ALL[wrap(self as usize, Self::ALL.len(), forward)]
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -228,6 +224,13 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         self.tab
     }
 
+    /// The tabs offered: Controls only when the game declares an action.
+    pub(crate) fn tabs(&self) -> Vec<Tab> {
+        let has_actions = !self.staged.table.defs().is_empty();
+        let offered = |&tab: &Tab| tab != Tab::Controls || has_actions;
+        Tab::ALL.into_iter().filter(offered).collect()
+    }
+
     /// An index into `rows()`.
     pub(crate) fn selected(&self) -> usize {
         self.confirm.unwrap_or(self.row)
@@ -256,8 +259,8 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             MenuInput::Down => self.move_selection(true),
             MenuInput::Left => return self.change(false),
             MenuInput::Right => return self.change(true),
-            MenuInput::NextTab => self.show(self.tab.step(true)),
-            MenuInput::PrevTab => self.show(self.tab.step(false)),
+            MenuInput::NextTab => self.step_tab(true),
+            MenuInput::PrevTab => self.step_tab(false),
             MenuInput::Tab(tab) => self.show(tab),
             MenuInput::Enter => return self.enter(),
             MenuInput::Delete => self.reset_selected(),
@@ -410,7 +413,18 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         }
     }
 
+    /// To the next or previous tab offered, wrapping.
+    fn step_tab(&mut self, forward: bool) {
+        let tabs = self.tabs();
+        // Only the last tab can be left out, so a tab's place is its place in the enum.
+        self.show(tabs[wrap(self.tab as usize, tabs.len(), forward)]);
+    }
+
+    /// A tab that is not offered is not shown.
     fn show(&mut self, tab: Tab) {
+        if !self.tabs().contains(&tab) {
+            return;
+        }
         self.tab = tab;
         let items = self.items();
         let first = items
