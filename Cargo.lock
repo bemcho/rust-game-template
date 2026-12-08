@@ -3007,6 +3007,9 @@ dependencies = [
 [[package]]
 name = "gt_cutscene"
 version = "0.1.0"
+dependencies = [
+ "bevy",
+]
 
 [[package]]
 name = "gt_gpu"
