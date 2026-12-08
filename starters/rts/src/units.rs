@@ -678,6 +678,14 @@ mod tests {
                 }
                 _ => "no plan",
             };
+            // Where the field leads, and the point the unit heads for now.
+            let to_goal = order
+                .field()
+                .map(|field| at.distance(Vec2::from_array(field.goal())));
+            let target = order
+                .field()
+                .zip(slot)
+                .and_then(|(field, slot)| field.target(grid, at.to_array(), slot.to_array()));
             for (state, holds) in [
                 ("in a BLOCKED cell", in_blocked),
                 ("in a cell closed to its class", closed),
@@ -692,7 +700,8 @@ mod tests {
             lines.push(format!(
                 "{unit} {kind:?} (radius {radius} m) at {at}, slot {slot:?}, {off:?} m off, \
                  cell BLOCKED: {in_blocked}, closed to its class: {closed}, \
-                 steering: {steering}, direction {}, push {}",
+                 steering: {steering}, {to_goal:?} m from the goal, target {target:?}, \
+                 direction {}, push {}",
                 direction.0, push.0
             ));
         }
