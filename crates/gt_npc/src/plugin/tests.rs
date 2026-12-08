@@ -6,6 +6,8 @@ use super::*;
 use crate::{Ends, FollowEnd, Reaction, ReactionEnd, Route, RouteEnd};
 
 const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+/// Two legs, 10 m and 30 m.
+const BENT: [[f32; 2]; 3] = [[0.0, 0.0], [10.0, 0.0], [10.0, 30.0]];
 
 /// The time one frame of a test passes, 50 ms.
 const FRAME: Duration = Duration::from_millis(50);
@@ -226,6 +228,26 @@ impl Run {
         runs
     }
 
+    /// Each unbroken run of `Resting` frames of the only walker, in `count`
+    /// frames: (the point reached last when it began, frames).
+    fn rests(&mut self, npc: Entity, count: u32) -> Vec<(usize, u32)> {
+        let mut rests: Vec<(usize, u32)> = Vec::new();
+        let mut resting = false;
+        for _ in 0..count {
+            self.frame();
+            let was_resting = resting;
+            resting = self.state(npc) == NpcState::Resting;
+            if !resting {
+                continue;
+            }
+            match rests.last_mut() {
+                Some((_, frames)) if was_resting => *frames += 1,
+                _ => rests.push((self.reached.last().expect("a point").1, 1)),
+            }
+        }
+        rests
+    }
+
     /// Steps until a route ends, at most `limit` frames: the frames it took.
     fn frames_to_an_end(&mut self, limit: u32) -> u32 {
         let before = self.ended.len();
@@ -329,6 +351,110 @@ fn back_and_forth_rests_at_the_ends() {
     }
     for (i, &reached) in run.reached.iter().enumerate() {
         assert_eq!(reached, (npc, i % 2));
+    }
+    assert_eq!(run.ended, []);
+}
+
+#[test]
+fn a_loop_rests_at_the_points_given() {
+    let mut run = Run::new();
+    let round = route(&SQUARE, Ends::Loop).with_rest_at(2, 1.0).unwrap();
+    let npc = run.walker(walker(), Vec2::ZERO, round);
+
+    // Once round and a little more: point 2 is reached once.
+    let rests = run.rests(npc, 500);
+
+    let reached: Vec<usize> = run.reached.iter().map(|&(_, index)| index).collect();
+    assert!(reached.starts_with(&[0, 1, 2, 3, 0]), "{reached:?}");
+    // 1 s are 20 frames, and the frame that reached the point stands too.
+    assert!(matches!(rests[..], [(2, 20..=22)]), "{rests:?}");
+}
+
+#[test]
+fn back_and_forth_rests_differ_by_end() {
+    let mut run = Run::new();
+    let beat = route(&[[0.0, 0.0], [6.0, 0.0]], Ends::BackAndForth)
+        .with_rest_at(0, 1.0)
+        .and_then(|beat| beat.with_rest_at(1, 2.0))
+        .unwrap();
+    let npc = run.walker(walker(), Vec2::ZERO, beat);
+
+    // The rest at the start, the way out and the rest at the far end.
+    let rests = run.rests(npc, 150);
+
+    let [(0, first), (1, second)] = rests[..] else {
+        panic!("{rests:?}");
+    };
+    assert!(second.abs_diff(2 * first) <= 1, "{rests:?}");
+}
+
+#[test]
+fn a_stop_routes_last_rest_is_never_stood() {
+    let mut run = Run::new();
+    let once = route(&BENT, Ends::Stop)
+        .with_rest_at(1, 1.0)
+        .and_then(|once| once.with_rest_at(2, 1.0))
+        .unwrap();
+    let npc = run.walker(walker(), Vec2::ZERO, once);
+
+    let rests = run.rests(npc, 500);
+
+    assert!(matches!(rests[..], [(1, _)]), "{rests:?}");
+    assert_eq!(run.reached, [(npc, 0), (npc, 1), (npc, 2)]);
+    assert_eq!(run.ended, [(npc, RouteEnd::Finished)]);
+    assert_eq!(run.state(npc), NpcState::Idle);
+}
+
+#[test]
+fn arrival_sets_how_near_a_point_counts() {
+    // Where a walker of radius 0.17 m is when its walk to x = 10 is over.
+    let finished_at = |arrival: Option<f32>| {
+        let mut run = Run::new();
+        let npc = Npc {
+            arrival,
+            ..walker()
+        };
+        let walk = (
+            npc,
+            body(0.17),
+            place(Vec2::ZERO),
+            WalkRoute::new(to_x(10.0)),
+        );
+        let npc = run.app.world_mut().spawn(walk).id();
+        run.frames_to_an_end(200);
+        assert_eq!(run.ended, [(npc, RouteEnd::Finished)]);
+        run.at(npc).distance(Vec2::new(10.0, 0.0))
+    };
+
+    // The radius or 0.5 m, and steps of 0.1 m.
+    let short = finished_at(None);
+    assert!((0.39..=0.51).contains(&short), "{short}");
+    let near = finished_at(Some(0.005));
+    assert!(near <= 0.005, "{near}");
+}
+
+#[test]
+fn a_bad_arrival_is_refused() {
+    let mut run = Run::new();
+    let (_, transform) = place(Vec2::ZERO);
+    for (i, arrival) in [0.0, -1.0, f32::NAN, f32::INFINITY].into_iter().enumerate() {
+        let bad = Npc {
+            arrival: Some(arrival),
+            ..walker()
+        };
+        assert_eq!(
+            usable(&bad, Some(&body(0.5)), Some(&transform)),
+            Err("Npc.arrival")
+        );
+        let z = 10.0 * i as f32;
+        let to = route(&[[20.0, z]], Ends::Stop);
+        let npc = run.walker(bad, Vec2::new(0.0, z), to);
+
+        run.frames(2);
+
+        assert_eq!(run.state(npc), NpcState::Idle, "{arrival}");
+        assert_eq!(run.velocity(npc), Vec2::ZERO, "{arrival}");
+        assert!(run.app.world().get::<Warned>(npc).is_some(), "{arrival}");
     }
     assert_eq!(run.ended, []);
 }

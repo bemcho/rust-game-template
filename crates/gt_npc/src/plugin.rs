@@ -127,10 +127,14 @@ pub struct Npc {
     /// before following ends [`FollowEnd::Stuck`](crate::FollowEnd::Stuck),
     /// seconds: finite and above 0.
     pub stuck_s: f32,
+    /// How near a point of its route counts as reached, metres: finite and
+    /// above 0. `None` is its [`Body::radius`], or 0.5 m when that is more.
+    pub arrival: Option<f32>,
 }
 
 impl Npc {
-    /// A `stop_gap` of 1.2 m, a `wait_s` of 10 and a `stuck_s` of 15.
+    /// A `stop_gap` of 1.2 m, a `wait_s` of 10, a `stuck_s` of 15 and no
+    /// `arrival` of its own.
     pub fn new(walk: f32, run: f32) -> Self {
         Npc {
             walk,
@@ -138,6 +142,7 @@ impl Npc {
             stop_gap: 1.2,
             wait_s: 10.0,
             stuck_s: 15.0,
+            arrival: None,
         }
     }
 
@@ -153,6 +158,7 @@ impl Npc {
             ),
             ("Npc.wait_s", above_zero(self.wait_s)),
             ("Npc.stuck_s", above_zero(self.stuck_s)),
+            ("Npc.arrival", self.arrival.is_none_or(above_zero)),
         ]
         .into_iter()
         .find_map(|(field, good)| (!good).then_some(field))

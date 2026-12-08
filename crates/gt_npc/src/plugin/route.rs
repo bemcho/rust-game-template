@@ -11,8 +11,8 @@ use crate::route::{Arrival, Cursor};
 use crate::way::{Mover, Way, pass_right, way};
 use crate::{Route, RouteEnd};
 
-/// A walker reaches a point within this many metres, or within its radius when
-/// that is more.
+/// A walker whose [`Npc::arrival`] is `None` reaches a point within this many
+/// metres, or within its radius when that is more.
 const ARRIVAL: f32 = 0.5;
 
 /// Walk a route. A walker waits for a body in its way, and passes on the right
@@ -95,8 +95,9 @@ impl WalkRoute {
             return Step::standing(NpcState::Resting);
         }
         let mut reached = None;
+        let arrival = npc.arrival.unwrap_or(me.radius.max(ARRIVAL));
         // A paused frame takes no point, and starts no leg's clocks.
-        if dt > 0.0 && Vec2::from_array(me.at).distance(self.target()) <= me.radius.max(ARRIVAL) {
+        if dt > 0.0 && Vec2::from_array(me.at).distance(self.target()) <= arrival {
             self.leg = None;
             match self.cursor.arrive(&self.route) {
                 Arrival::Finished { reached } => {
@@ -106,13 +107,11 @@ impl WalkRoute {
                         ..Step::standing(NpcState::Idle)
                     };
                 }
-                Arrival::Next {
-                    reached: index,
-                    rest,
-                } => {
+                Arrival::Next { reached: index } => {
                     reached = Some(index);
-                    if rest && self.route.rest_s() > 0.0 {
-                        self.rest_left = self.route.rest_s();
+                    let rest = self.route.rest_at(index);
+                    if rest > 0.0 {
+                        self.rest_left = rest;
                         return Step {
                             reached,
                             ..Step::standing(NpcState::Resting)
