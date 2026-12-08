@@ -30,8 +30,8 @@ pub(crate) fn paint_background(
 }
 
 /// Draws each dot as a square `dot` pixels wide around its world point, later
-/// ones on top. Points off the map are skipped. Returns how many dots touched
-/// the layer.
+/// ones on top. Points off the map or not finite are skipped. Returns how many
+/// dots touched the layer.
 pub(crate) fn paint_dots(
     data: &mut [u8],
     pixels: u32,
@@ -45,7 +45,15 @@ pub(crate) fn paint_dots(
         if !area.contains(world) {
             continue;
         }
-        let at = layer_point(area, view, pixels, world).map(|v| v.floor() as i64);
+        // The layer's max edge belongs to its last pixel. Only the edge itself:
+        // a point past it, off a zoomed view, stays off the layer.
+        let at = layer_point(area, view, pixels, world).map(|v| {
+            if v == pixels as f32 {
+                i64::from(pixels) - 1
+            } else {
+                v.floor() as i64
+            }
+        });
         if fill_square(data, pixels, at, dot, colour) {
             drawn += 1;
         }
@@ -219,6 +227,18 @@ mod tests {
         let (d, n) = dots_of(View::default(), &[[-128.0, -128.0], [128.0, 128.0]]);
         assert_eq!(n, 2);
         assert_eq!((px(&d, 256, 0, 0), px(&d, 256, 255, 255)), (RED, RED));
+        // One pixel left of the square at the min corner; all of the one around
+        // the last pixel at the max corner.
+        assert_eq!(painted(&d), 1 + 4);
+    }
+
+    #[test]
+    fn a_one_pixel_dot_on_the_max_edge_is_drawn() {
+        let mut d = layer(256);
+        let edges = [([128.0, 0.0], RED), ([0.0, 128.0], RED)];
+        let n = paint_dots(&mut d, 256, &area(), &View::default(), 1, edges);
+        assert_eq!(n, 2);
+        assert_eq!((px(&d, 256, 255, 128), px(&d, 256, 128, 255)), (RED, RED));
         assert_eq!(painted(&d), 2);
     }
 
