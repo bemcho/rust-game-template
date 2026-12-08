@@ -16,6 +16,7 @@ use gt_terrain::{Ground, Layout, TerrainHeights};
 
 use crate::buildings::Building;
 use crate::input::{Selected, send_order};
+use crate::sound::Cue;
 use crate::units::UnitKind;
 use crate::{Action, AppState, BeforePathPlanning};
 
@@ -142,6 +143,7 @@ fn map_clicks(
     mut orders: MessageWriter<MoveOrder>,
     mut close: MessageWriter<CloseFullMap>,
     mut clicked: ResMut<ClickedFocus>,
+    mut cues: MessageWriter<Cue>,
 ) {
     for click in clicks.read() {
         let [x, z] = click.at.to_array();
@@ -159,7 +161,9 @@ fn map_clicks(
                     close.write(CloseFullMap);
                 }
             }
-            MouseButton::Right if !click.drag => send_order(click.at, &selected, &mut orders),
+            MouseButton::Right if !click.drag => {
+                send_order(click.at, &selected, &mut orders, &mut cues);
+            }
             _ => {}
         }
     }
@@ -238,6 +242,7 @@ mod tests {
             file.to_str().unwrap().into(),
         ]))
         .add_message::<MoveOrder>()
+        .add_message::<Cue>()
         .add_systems(
             PreUpdate,
             dispatch_focused_input::<KeyboardInput>.after(bevy::input::InputSystems),

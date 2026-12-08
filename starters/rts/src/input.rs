@@ -11,9 +11,11 @@ use gt_settings::{Actions, settings_closed};
 use gt_terrain::TerrainHeights;
 
 use crate::buildings::{Building, BuildingLook, building_at, spawn_building};
+use crate::cues::CueKind;
 use crate::minimap::world_pointer;
 use crate::select::{PICK_SLACK, in_box, is_drag, pick};
 use crate::sites::Site;
+use crate::sound::Cue;
 use crate::units::{UnitKind, UnitLook};
 use crate::{Action, AppState, BeforePathPlanning, FAR_PLANE};
 
@@ -136,6 +138,7 @@ fn select(
     units: Query<(Entity, &GlobalTransform, Has<Selected>), With<UnitKind>>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     mut boxes: Query<(&mut DragBox, &mut Node)>,
+    mut cues: MessageWriter<Cue>,
 ) {
     let Ok((mut drag, mut node)) = boxes.single_mut() else {
         return;
@@ -201,6 +204,7 @@ fn select(
     }
     if changed {
         info!("Selected {count} units");
+        cues.write(Cue::flat(CueKind::Select));
     }
 }
 
@@ -209,30 +213,35 @@ fn order_selected(
     mouse: Res<ButtonInput<MouseButton>>,
     selected: Query<Entity, (With<UnitKind>, With<Selected>)>,
     mut orders: MessageWriter<MoveOrder>,
+    mut cues: MessageWriter<Cue>,
 ) {
     if !mouse.just_pressed(MouseButton::Right) {
         return;
     }
     let Some(to) = pointer.ground else {
+        cues.write(Cue::flat(CueKind::Refused));
         return;
     };
-    send_order(to, &selected, &mut orders);
+    send_order(to, &selected, &mut orders, &mut cues);
 }
 
-/// Send and log the same selection order for world and map clicks.
+/// Send, log and cue the same selection order for world and map clicks.
 pub(crate) fn send_order(
     to: Vec2,
     selected: &Query<Entity, (With<UnitKind>, With<Selected>)>,
     orders: &mut MessageWriter<MoveOrder>,
+    cues: &mut MessageWriter<Cue>,
 ) {
     let mut units: Vec<_> = selected.iter().collect();
     if units.is_empty() {
+        cues.write(Cue::flat(CueKind::Refused));
         return;
     }
     units.sort_unstable();
     let [x, z] = to.to_array();
     info!("Ordered {} units to ({x:.0}, {z:.0})", units.len());
     orders.write(MoveOrder { units, to });
+    cues.write(Cue::flat(CueKind::Order));
 }
 
 fn build_at_pointer(
@@ -242,11 +251,13 @@ fn build_at_pointer(
     mut meshes: ResMut<Assets<Mesh>>,
     look: Option<Res<BuildingLook>>,
     heights: Res<TerrainHeights>,
+    mut cues: MessageWriter<Cue>,
 ) {
     if !actions.just_pressed(Action::Build) {
         return;
     }
     let Some(ground) = pointer.ground else {
+        cues.write(Cue::flat(CueKind::Refused));
         return;
     };
     let at = ground.to_array();
@@ -263,6 +274,7 @@ fn build_at_pointer(
     );
     let [x, z] = at;
     info!("Placed a building at ({x:.0}, {z:.0})");
+    cues.write(Cue::flat(CueKind::Build));
 }
 
 fn raze_at_pointer(
@@ -271,11 +283,13 @@ fn raze_at_pointer(
     mut commands: Commands,
     solids: Res<SolidIndex>,
     buildings: Query<(), With<Building>>,
+    mut cues: MessageWriter<Cue>,
 ) {
     if !actions.just_pressed(Action::Raze) {
         return;
     }
     let Some(ground) = pointer.ground else {
+        cues.write(Cue::flat(CueKind::Refused));
         return;
     };
     let [x, z] = ground.to_array();
@@ -283,8 +297,12 @@ fn raze_at_pointer(
         Some(building) => {
             commands.entity(building).despawn();
             info!("Removed a building at ({x:.0}, {z:.0})");
+            cues.write(Cue::flat(CueKind::Raze));
         }
-        None => warn!("No building at ({x:.0}, {z:.0})"),
+        None => {
+            warn!("No building at ({x:.0}, {z:.0})");
+            cues.write(Cue::flat(CueKind::Refused));
+        }
     }
 }
 
@@ -314,7 +332,7 @@ fn show_selected(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use bevy::input::mouse::MouseButtonInput;
@@ -331,7 +349,7 @@ mod tests {
     use crate::tests::{Scratch, key};
     use crate::units::{add_units, unit_bundle};
 
-    fn app(scratch: &Scratch) -> App {
+    pub(crate) fn app(scratch: &Scratch) -> App {
         let map = Layout {
             size: 128.0,
             ..Layout::default()
@@ -352,13 +370,14 @@ mod tests {
         .init_resource::<Assets<Mesh>>()
         .insert_resource(TerrainHeights(Heightfield::build(map, &|_| 0.0)))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.add_message::<Cue>();
         add_nav(&mut app);
         add_units(&mut app);
         add_interactions(&mut app);
         app
     }
 
-    fn unit(app: &mut App, ground: Vec2) -> Entity {
+    pub(crate) fn unit(app: &mut App, ground: Vec2) -> Entity {
         app.world_mut()
             .spawn(unit_bundle(
                 UnitKind::Small,
@@ -367,7 +386,7 @@ mod tests {
             .id()
     }
 
-    fn point(app: &mut App, ground: Option<Vec2>) {
+    pub(crate) fn point(app: &mut App, ground: Option<Vec2>) {
         *app.world_mut().resource_mut::<Pointer>() = Pointer {
             screen: Some(Vec2::new(100.0, 100.0)),
             ground,
@@ -390,7 +409,7 @@ mod tests {
             != Display::None
     }
 
-    fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
+    pub(crate) fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
         app.world_mut().write_message(MouseButtonInput {
             button,
             state,
@@ -398,7 +417,7 @@ mod tests {
         });
     }
 
-    fn frame(app: &mut App) -> Vec<MoveOrder> {
+    pub(crate) fn frame(app: &mut App) -> Vec<MoveOrder> {
         app.update();
         app.world_mut()
             .resource_mut::<Messages<MoveOrder>>()
@@ -406,7 +425,7 @@ mod tests {
             .collect()
     }
 
-    fn click(app: &mut App, point_at: Vec2) {
+    pub(crate) fn click(app: &mut App, point_at: Vec2) {
         point(app, Some(point_at));
         mouse(app, MouseButton::Left, ButtonState::Pressed);
         assert!(frame(app).is_empty());

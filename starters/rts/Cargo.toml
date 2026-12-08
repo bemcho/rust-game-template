@@ -6,8 +6,9 @@ license.workspace = true
 
 [dependencies]
 # The `3d` profile plus the UI renderer for gt_settings' screen, as dataviz
-# (see its Cargo.toml for why a whole profile).
-bevy = { workspace = true, features = ["3d", "bevy_ui_render"] }
+# (see its Cargo.toml for why a whole profile). `wav` makes `AudioSource`
+# playable, which the profile does not: the cue clips are WAV in memory.
+bevy = { workspace = true, features = ["3d", "bevy_ui_render", "wav"] }
 gt_camera = { path = "../../crates/gt_camera" }
 gt_collision = { path = "../../crates/gt_collision", features = ["gizmos"] }
 gt_map = { path = "../../crates/gt_map" }
@@ -15,6 +16,7 @@ gt_gpu = { path = "../../crates/gt_gpu" }
 gt_path = { path = "../../crates/gt_path" }
 gt_playtest = { path = "../../crates/gt_playtest" }
 gt_settings = { path = "../../crates/gt_settings" }
+gt_sound = { path = "../../crates/gt_sound" }
 gt_terrain = { path = "../../crates/gt_terrain" }
 
 [features]
