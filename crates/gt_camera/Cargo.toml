@@ -5,4 +5,4 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["keyboard", "mouse"] }
+bevy = { workspace = true, features = ["bevy_window", "keyboard", "mouse"] }

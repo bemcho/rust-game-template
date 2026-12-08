@@ -115,15 +115,90 @@ The doc comments there are the reference; this is the map.
 | | |
 |---|---|
 | Plugin | `OrbitCameraPlugin { turn_keys }` |
-| Component | `OrbitCamera(Orbit)`, on a camera the game spawns |
-| Hooks | `Orbit`'s focus, angles, distance and their limits; the `OrbitCameraSystems` set |
+| Component | `OrbitCamera(Orbit)`, on a camera the game spawns; `OrbitControls` on the same entity (added by default) |
+| Hooks | `Orbit`'s focus, angles, distance and their limits; `OrbitControls`; the `OrbitCameraSystems` and `OrbitCameraAdjust` sets |
 | Flags | none |
 
-- Left-drag rotates, middle or Shift+left drag pans, the wheel zooms. With
-  `turn_keys` (off by default, so a game can keep WASD) A and D turn too.
+- By default left-drag rotates, middle or Shift+left drag pans, the wheel
+  zooms. With `turn_keys` (off by default, so a game can keep WASD) A and D
+  turn too.
+- `OrbitControls` is per camera: `rotate_button`, `pan_button` (`Some` pans
+  with that button too, and wins over `rotate_button` when they are the same:
+  a game that rotates with the middle button sets it to `None`), `pan_keys`
+  (`Some(PanKeys)`, W, S, A and D by default, pan level over the ground; with
+  `turn_keys` on, A and D would turn as well, so give the pan other keys) and
+  `edge_pan` (`Some(margin)` pans while the cursor is within `margin` logical
+  pixels of the focused window's edge; `edge_direction` is the plain function
+  behind it, and a cursor outside the window asks for no pan). A walker's mouse
+  rests at the window's edge, so a game turns `edge_pan` off under
+  `--agent-playtest`.
+- A key or edge pan moves along the ground by a share of the distance a second,
+  per axis, so a diagonal is √2 times as fast as a straight pan. It runs after
+  the key turn, so it follows the same frame's view.
 - The systems are in `PostUpdate`. Hold the rig while UI, a menu or a pause
   wants the input:
-  `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`.
+  `app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(...))`. A held rig
+  neither drags, zooms, nor pans with keys or the edge, and leaves the camera
+  transform alone.
+- Put game-specific orbit constraints in `OrbitCameraAdjust` in `PostUpdate`:
+  it runs after all camera input and before camera placement, inside the same
+  held-rig condition. Systems that read the placed camera's local transform
+  can run after `OrbitCameraSystems` and before transform propagation.
+
+### `gt_terrain`: the ground of a big map
+
+| | |
+|---|---|
+| Plugin | `TerrainPlugin { layout, height, ground, fine_uploads_per_frame, fine_casts_shadows }`, built with `TerrainPlugin::new(height_fn)` |
+| Resources | `TerrainHeights` (the ready signal and the queries), `TerrainStats { fine_tiles, fine_pending }` |
+| Components | `TerrainFocus { radius }` on a marker the game moves; `TerrainChunk { tile, tier }` on the chunks the plugin spawns |
+| Hooks | `height`, a function of the world `[x, z]`; `Layout`; `Ground`; the `TerrainSystems` set; `Added<TerrainChunk>` for a game's own material (with `ground: None`) |
+| Material | `GroundMaterial` (`ExtendedMaterial<StandardMaterial, GroundExtension>`), `ground.wesl`: colour by height and slope, clustered decals |
+| Also | `noise::{value_noise, fbm, smoothstep}` for height functions |
+| Flags | none |
+
+- At `Startup` one background job samples `height` over the whole map (one
+  task per row) on Bevy's `AsyncComputeTaskPool`, stitches the grid and builds
+  every coarse mesh. Then one frame spawns a `TerrainChunk` per tile and
+  inserts `TerrainHeights`, and logs `Terrain: N samples built in M ms`. The
+  presence of `TerrainHeights` is the ready signal; `height` is not called
+  after that. Fine tiles are built on the same pool, so a game that sets the
+  pool's size (the rts starter gives it 4 threads) sets the streaming's too.
+- `TerrainHeights` derefs to a `Heightfield`: `height_at`, `normal_at`,
+  `slope_at`, `bounds`, `height_range` and `raycast(origin, dir, max_distance)`.
+  They read the surface the fine meshes draw, each cell split on the diagonal from
+  `(x1, z0)` to `(x0, z1)`. A point off the map reads the nearest point of its
+  edge, and a ray only hits ground over the map: past its edge is nothing.
+  `max_distance` may be `+inf`; NaN or `-inf` gives `None`.
+- Every tile has a coarse mesh from the start and a fine one while a
+  `TerrainFocus` is within its radius (with half a tile of hysteresis, so a
+  focus resting on a line does not load and drop a tile). At most
+  `fine_uploads_per_frame` fine meshes are uploaded a frame; coarse chunks
+  never cast shadows. A radius of 0 wants none. `TerrainSystems` runs after
+  transform propagation (so marker positions are current) and before
+  `AssetEventSystems` (so new mesh handles and their assets reach Bevy's
+  visibility and render extraction in the same frame).
+- **The stitch.** Every sample on a 128 m tile line that is not on the coarse
+  lattice becomes the straight line between its two coarse neighbours, so a
+  fine tile meets a coarse one with no crack. The cost: detail finer than the
+  coarse cell (8 m) is flattened on those lines, so **keep cuts and ramps off
+  128 m lines**.
+- Chunks live for the whole run; despawning one is not supported.
+- Adding the plugin panics on a `Layout` that fails `validate`, a `Ground`
+  that fails `validate` or `fine_uploads_per_frame` 0. A height that is not
+  finite becomes 0, with one warning that names the first. Accepted layout
+  ratios are rounded to whole counts: tile and coarse lengths are snapped to
+  whole fine cells, and map size to whole tiles. The heightfield exposes this
+  snapped layout; sampling, tile placement, streaming and queries use that
+  same grid, including decimal cell sizes.
+- With a `ground`, the plugin adds its material, so add it after Bevy's own
+  plugins. Meshes carry positions and normals only.
+- In the RTS starter, `OrbitCameraAdjust` clamps the focus to the terrain and
+  updates its height and fine-tile marker; the ring reads the placed camera
+  before propagation. M frames the map centred and nearly top-down, fitting
+  its height bounds to the current perspective viewport (extending zoom and
+  far-plane limits if needed; no distance fog). M again restores the prior
+  orbit and projection far plane.
 
 ### `gt_settings`: player settings and rebindable keys
 
@@ -195,6 +270,93 @@ The doc comments there are the reference; this is the map.
   `GlobalVolume`, so set its start volume at spawn.
 - Removing `ManualVolume`, `VolumeChannel` or `BaseVolume` from a playing sound
   takes effect at the next settings change.
+
+### `gt_collision`: solids, separation and what is near
+
+| | |
+|---|---|
+| Plugin | `CollisionPlugin { solid_cell, unit_cell, separation, show }`: `new()`, `from_args(args)` |
+| Components | `Solid(Shape)`, `Unit { radius, weight }` (`Unit::new(radius)`), `Separation` |
+| Read | `SolidIndex` (`push_out`, `in_rect`, `near`), `UnitIndex` (`near`, `in_rect`), `CollisionStats { solids, units, pair_tests, max_overlap }` |
+| Receive | `SolidsChanged { min, max }` |
+| Hooks | The `CollisionSystems` set (`PreUpdate`) |
+| Also | `Shape`, `Footprint` (`distance`, `push_out`, `bounds`), `SeparationRules { strength, max_speed }` |
+| Feature | `gizmos` (off by default): the overlay |
+| Flags | `--show-collision` |
+
+**The ground**
+
+- Everything is flat on (x, z): the crate's `Vec2` is (x, z), in metres. Heights
+  are ignored, so a solid blocks at any height.
+- A solid's yaw is its entity's rotation about Y. Positive turns
+  counter-clockwise seen from +Y, as `Quat::from_rotation_y` does: local +x
+  goes to `(cos θ, -sin θ)` on (x, z). Scale is ignored.
+- The index has no bounds; keeping units on the map is the game's. A unit with a
+  position that is not finite, or a radius that is not above 0 or is above
+  100 m, is skipped with one warning. So is a solid with a pose that is not
+  finite, or a size that is negative, not finite or above 1,000 m.
+
+**Timing**
+
+- The systems read each `GlobalTransform` as the last frame left it, so `Update`
+  sees indices and separations that match the positions it moves from. A solid
+  spawned in `Update` is indexed the next frame; one despawned there may still
+  be returned, with its stale `Entity`, until the set runs again.
+- The set runs in every state, loading included, so solids are indexed before
+  the game is ready. To pause:
+  `app.configure_sets(PreUpdate, CollisionSystems.run_if(...))`.
+  Indices, separations and stats then keep their last values, so hold your
+  movement too.
+- Removals and despawns are seen through an `On<Remove<Solid>>` observer (not
+  `RemovedComponents`, which forgets after two frames), so a held set loses
+  none: they queue up until it runs again.
+
+**What the game does**
+
+- **Moves the units**, after the set (`Update` is). `Separation` is this frame's
+  push in metres. Cut the step into pieces of at most half the radius, so that a
+  fast unit cannot cross a thin wall (the 1 cm floor keeps a radius of 0, which
+  the crate skips, from looping almost for ever):
+
+  ```rust
+  let step = dir * speed * dt + separation.0;
+  let pieces = (step.length() / (unit.radius / 2.0).max(0.01)).ceil().max(1.0);
+  for _ in 0..pieces as u32 {
+      let mut next = position + step / pieces;
+      if walk_grid_blocks(next) && !walk_grid_blocks(position) {
+          next = position; // or slide along it
+      }
+      position = solids.push_out(next, unit.radius);
+  }
+  ```
+
+  Refuse only a piece that *enters* a blocked cell, and always push out. A unit
+  can already be in one (a building placed on it, or the blocked cells along a
+  wall) and must still be able to leave.
+
+- **Fills its walk grid.** A cell is blocked when a footprint's
+  `distance(cell_center.to_array()) < cell_size * SQRT_2 / 2` (`Footprint` takes
+  `[f32; 2]`, not `Vec2`). The first fill is the
+  game's, while loading: walk the map in tiles, one `in_rect` list per tile.
+  Ask for the tile grown by a cell, as a solid just outside it can still block
+  an edge cell.
+- **Keeps the grid current.** On `SolidsChanged`, merge the frame's rectangles,
+  grow each by one grid cell and re-fill there. Read the message in every frame
+  the set runs: Bevy drops it after two.
+
+**Behaviour**
+
+- Separation is soft: units may overlap for a few frames. It keeps units apart,
+  not out of solids (that is `push_out`'s), and is zero while time is paused.
+- Of two units the heavier moves less; `Unit::new` weighs the radius squared.
+- Separation uses `par_iter`: it takes Bevy's `multi_threaded` feature in the
+  game to use more than one core.
+- **The overlay** (`--show-collision`, or `show`) draws the indexed footprints
+  in orange and the unit discs in cyan, flat, 5 cm above each entity's origin,
+  so sloped ground can hide parts of it. It needs the `gizmos` feature, and
+  Bevy's gizmo plugins with their rendering (`bevy_gizmos_render`, part of the
+  `3d` profile). Without the feature, `show` only logs a warning. Its tests run
+  with `cargo test -p gt_collision --features gizmos`.
 
 ### `gt_path`: the walk grid and group orders
 
@@ -372,6 +534,15 @@ the new version. The workspace is shaped for this:
 
 Besides that: move `wgpu-types` in the root `Cargo.toml` to the wgpu version the
 new Bevy uses (and `gt_settings`' `rodio` dev-dependency to its rodio version),
+and `gt_terrain`'s offline shader check (`crates/gt_terrain/tests/ground_shader.rs`,
+which compiles `ground.wesl` with Bevy's own modules from the cargo registry):
+set its `BEVY` constant to the new version (the test
+`the_imported_bevy_is_the_locked_one` fails on any other locked Bevy, so a stale
+registry copy cannot pass for the new one) and the `wesl` and `naga`
+dev-dependencies of `gt_terrain/Cargo.toml` to the versions the new Bevy uses.
+Where Bevy renamed a shader import or a shader def, fix `ground.wesl` and the
+`FLAGS` and `VALUES` lists in the test; run it with
+`cargo test -p gt_terrain --test ground_shader`,
 and expect the starters (which are Bevy code throughout) and the `src/plugin/`
 files of `gt_gpu` and `gt_settings` to change too. Two known spots in
 `gt_settings`:
@@ -382,6 +553,14 @@ files of `gt_gpu` and `gt_settings` to change too. Two known spots in
 - The settings file holds `KeyCode` names. A renamed variant fails the test
   `every_key_name_is_pinned`; keep reading the old name, or players lose that
   binding.
+
+`gt_collision`'s overlay is behind its `gizmos` feature, which the gate does not
+turn on. Check it too:
+
+```bash
+cargo clippy -p gt_collision --all-targets --features gizmos -- -D warnings
+cargo test -p gt_collision --features gizmos
+```
 
 ### What broke
 

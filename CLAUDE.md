@@ -44,6 +44,7 @@ code in the same change.
 
 ```bash
 cargo run -p dataviz                      # dev profile: our code opt-level 1, dependencies 3
+cargo run -p rts                          # the top-down map; same profiles
 cargo dev                                 # plus the `dev` feature: dynamic linking, asset reload
 cargo run -p dataviz --profile playtest   # release without LTO, 16 codegen units
 cargo run -p dataviz --release            # shipping: thin LTO, 1 codegen unit
@@ -66,8 +67,8 @@ From a clean, committed worktree, with
 | `check` | fmt, clippy `-D warnings`, test targets built but not run |
 | `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
 | `gate` | fmt, clippy, all tests |
-| `build` | `cargo build --profile playtest -p dataviz` |
-| `verify` | `build`, then a scripted walk of dataviz with the shots `start`, `turned`, `settings`, `rebound`; checks the stored rebind and one save from the new key (needs 12 GiB free RAM) |
+| `build` | `cargo build --profile playtest -p dataviz`, then `-p rts` |
+| `verify` | `build`, then a scripted walk of dataviz with the shots `start`, `turned`, `settings`, `rebound`; checks the stored rebind and one save from the new key; then a scripted walk of rts with the shots `start`, `jumped`, `whole`, `restored`, and the log line `Terrain: N samples built in M ms` (needs 12 GiB free RAM) |
 
 ## Agent playtest contract
 
@@ -108,6 +109,24 @@ while the screen is open, so `rebound` must show the same view as `settings`:
 the camera is held under the screen. Add `-f` before `--` for `frames.csv`
 (through the queue: `pwq verify -- -f`). Walker changes go into dark-factory,
 never into a copy here.
+
+The rts walk, the same way (it needs no stored settings, so only the shots matter):
+
+```bash
+cargo build --profile playtest -p rts
+rm -f target/playtest/walk-rts/data/rust-game-template-rts/settings.txt
+~/Projects/agentic/XPerimental/dark-factory/integrations/roadside/walk/walk.sh \
+  -t rts -c "$PWD" -b target/playtest/rts -r 'Game ready' \
+  -i 'sleep:2 shot:start key:J:0.1 sleep:0.5 shot:jumped key:M:0.1 sleep:2 shot:whole key:M:0.1 sleep:2 shot:restored'
+grep -q 'Terrain: .* samples built in' target/playtest/walk-rts/game.log
+```
+
+`start` is the view over the level pad with fine tiles near the focus and the
+ring on the ground, `jumped` the view 1.5 km along x, and `whole` the whole map:
+centred, nearly top-down, fitting all four edges in the viewport, with coarse
+tiles, nothing past the edge and no cracks. `restored` returns to the jumped
+view with fine tiles streaming back in. Add `-f` for `frames.csv`
+(its `fine_tiles` and `fine_pending` columns say how the streaming kept up).
 
 A passing test run does not prove rendering, shaders or the feel of a control:
 walk the starter and look at the shots.

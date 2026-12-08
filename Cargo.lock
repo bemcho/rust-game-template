@@ -2998,6 +2998,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_collision"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "gt_gpu"
 version = "0.1.0"
 dependencies = [
@@ -3034,6 +3041,15 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "rodio",
+]
+
+[[package]]
+name = "gt_terrain"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "naga",
+ "wesl",
 ]
 
 [[package]]
@@ -4847,6 +4863,18 @@ dependencies = [
  "serde_derive",
  "typeid",
  "unicode-ident",
+]
+
+[[package]]
+name = "rts"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "gt_camera",
+ "gt_gpu",
+ "gt_playtest",
+ "gt_settings",
+ "gt_terrain",
 ]
 
 [[package]]

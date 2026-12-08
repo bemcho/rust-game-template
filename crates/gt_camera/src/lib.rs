@@ -1,9 +1,14 @@
 //! An orbit camera rig: drag to turn around a focus point, drag to move it,
-//! and scroll to zoom. A and D can turn it too, if the game asks. The game
-//! spawns the camera; the plugin only drives it.
+//! and scroll to zoom. Each camera's [`OrbitControls`] name the buttons, and can
+//! add panning with keys or from the window's edge. A and D can turn it too, if
+//! the game asks. The game spawns the camera; the plugin only drives it.
 
 mod orbit;
+mod pan;
 mod plugin;
 
 pub use orbit::Orbit;
-pub use plugin::{OrbitCamera, OrbitCameraPlugin, OrbitCameraSystems};
+pub use pan::edge_direction;
+pub use plugin::{
+    OrbitCamera, OrbitCameraAdjust, OrbitCameraPlugin, OrbitCameraSystems, OrbitControls, PanKeys,
+};

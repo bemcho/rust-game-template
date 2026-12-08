@@ -70,6 +70,15 @@ impl Orbit {
         }
     }
 
+    /// Moves the focus level over the ground, `right` across the view and
+    /// `forward` along it, both as fractions of the distance. The focus keeps
+    /// its height.
+    pub fn pan_ground(&mut self, right: f32, forward: f32) {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        self.focus[0] += self.distance * (right * cos_yaw - forward * sin_yaw);
+        self.focus[2] -= self.distance * (right * sin_yaw + forward * cos_yaw);
+    }
+
     /// Unit vector from the focus towards the eye.
     fn back(&self) -> [f32; 3] {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
@@ -145,6 +154,19 @@ mod tests {
         let closest = orbit.distance;
         orbit.zoom(-1.0);
         assert!(orbit.distance > closest);
+    }
+
+    #[test]
+    fn pan_ground_moves_level_along_the_view() {
+        let mut forward = Orbit::default(); // yaw 0.6, distance 30
+        forward.pan_ground(0.0, 0.1);
+        let expected = [-3.0 * 0.6f32.sin(), 0.0, -3.0 * 0.6f32.cos()];
+        assert!(close(forward.focus, expected));
+
+        let mut right = Orbit::default();
+        right.pan_ground(0.1, 0.0);
+        let expected = [3.0 * 0.6f32.cos(), 0.0, -3.0 * 0.6f32.sin()];
+        assert!(close(right.focus, expected));
     }
 
     #[test]

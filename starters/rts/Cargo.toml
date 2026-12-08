@@ -1,0 +1,20 @@
+[package]
+name = "rts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# The `3d` profile plus the UI renderer for gt_settings' screen, as dataviz
+# (see its Cargo.toml for why a whole profile).
+bevy = { workspace = true, features = ["3d", "bevy_ui_render"] }
+gt_camera = { path = "../../crates/gt_camera" }
+gt_gpu = { path = "../../crates/gt_gpu" }
+gt_playtest = { path = "../../crates/gt_playtest" }
+gt_settings = { path = "../../crates/gt_settings" }
+gt_terrain = { path = "../../crates/gt_terrain" }
+
+[features]
+# `cargo run -p rts --features dev`: Bevy linked dynamically and assets
+# reloaded on save. Never for release, playtest or wasm32 builds.
+dev = ["bevy/dynamic_linking", "bevy/file_watcher"]
