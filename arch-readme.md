@@ -358,6 +358,71 @@ The doc comments there are the reference; this is the map.
   `3d` profile). Without the feature, `show` only logs a warning. Its tests run
   with `cargo test -p gt_collision --features gizmos`.
 
+### `gt_path`: the walk grid and group orders
+
+| | |
+|---|---|
+| Plugin | `PathPlugin::new(low, size)`: grid origin (x, z) and side in metres; fields `cell` (1 m), `max_radius` (3 m), `max_tasks` (automatic), `limits` (`Limits`: `snap_radius` 64 m, `max_expansions` 2,000,000, `heuristic_weight` 1.5, `gap` 0.2 m) |
+| Resources | `NavGrid` (derefs to `Grid`, initially `OPEN`); `NavStats` (`queued`, `running`, `planned`, `fields`, `field_bytes`, `last_plan_ms`, `steer_ms`) |
+| Components | Game adds `NavAgent { radius }` and a transform (position read from `GlobalTransform`); plugin owns `NavOrder` (`target()`, `goal()`, `slot()`, `path()`; remove it to stop the unit) and `NavDirection` |
+| Send | `MoveOrder { units: Vec<Entity>, to: Vec2 }` |
+| Receive | `Arrived { unit }`, `PathFailed { unit }` |
+| Set | `PathSystems` in `Update` |
+| Flags | none |
+
+- **Fill the grid** with one cost closure combining slope and solids, even on
+  the initial fill. Use `BLOCKED` (0) when a solid footprint touches the cell:
+  `distance(center) < cell * SQRT_2 / 2`. Otherwise use `OPEN` (1) or 2–255
+  for slower ground. Do not inflate footprints by the unit radius: the grid
+  already accounts for clearance. Grow each changed rectangle by one cell
+  before calling `NavGrid::fill`. Run the fill and `MoveOrder` senders
+  `.before(PathSystems)`, and the movement system `.after(PathSystems)`.
+- **Move the units** using `NavDirection(pub Vec2)` as (world x, world z).
+  Its length is at most 1 and decreases for braking, so multiply by speed and
+  frame time without normalizing it. Add separation if available and cut the
+  resulting step into pieces of at most half the unit's radius. Refuse only a
+  step that enters a `BLOCKED` cell from a passable one (use `cost_at`, not
+  the radius-based clearance check); a unit already in a blocked cell may
+  move. Always apply the push out of solids, even after a refused step.
+  The motor must tolerate accumulated f32 rounding on a line grazing a
+  blocked corner.
+- **Planning** runs on Bevy's `AsyncComputeTaskPool` (enable
+  `bevy/multi_threaded` in the game). The automatic `max_tasks` leaves one
+  thread free for other work, with at least one task allowed; more orders
+  wait. Units steer towards the click while the initial plan is pending.
+  A newer order supersedes an older one. The weighted A* path (weight 1.5
+  by default; use 1.0 for the cheapest path) defines the corridor for a
+  shared flow field. Straight-line steering shortcuts can cross slow cells
+  even when the field prefers a cheaper detour.
+- **Changed ground** refreshes live orders whose fields touch the changed
+  rectangles, including when a building is removed or covers a slot.
+  Units keep their old fields and slots until a replacement lands. A plan
+  made from an older snapshot is applied, then refreshed if it touches a
+  change since it started. A lost unit, or one whose cell has no field
+  distance, requests a one-unit replan at most once per second; one off the
+  map waits until it is back on.
+- **Slots survive replans:** a unit keeps its slot while it still fits there
+  and the goal's centre sees it within `snap_radius`. The others get new
+  spots, clear of every slot a unit of the order still holds, as far as there
+  is room. An arrived unit holds none, so a new slot may be where it stands.
+  The order keeps the group's `target()`.
+- **Radius** above `max_radius` counts as `max_radius` for planning, braking
+  and arrival. Changing a unit's size class mid-order is not replanned: send
+  a new order.
+- **Goals** inside a solid snap to the nearest passable cell within
+  `snap_radius`; if none exists, affected units report `PathFailed`.
+  An unreachable goal (or a search that hits its expansion cap) sends units
+  as close as the search got, spreading slots there. Units arrive within
+  half their radius of the slot, or within four radii after one second
+  without getting closer, only if the slot still fits the unit on the current
+  grid. A refresh of the same slot preserves settling progress. On arrival
+  the plugin removes the order and zeros direction.
+- **Where C can fail:** see the section of that name in the
+  `2026-12-07-gt-path-design.md` spec for the measured triggers for HPA*,
+  component labels, and other extensions. The corridor approach trades
+  exhaustive coverage for planning time and memory; measure before adding
+  complexity.
+
 ## The shape of a game
 
 A game is three things:
