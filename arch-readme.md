@@ -423,6 +423,51 @@ The doc comments there are the reference; this is the map.
   exhaustive coverage for planning time and memory; measure before adding
   complexity.
 
+### `gt_sound`: one distance law and a voice budget
+
+| | |
+|---|---|
+| Plugin | `SoundPlugin { voices, reserve, merge_radius, merge_window, voice_life }` (`new()`: 24, 8, 16 m, 100 ms, 3 s) |
+| Send | `PlaySound` (`flat`, `at`) |
+| Components | `Voice` (on every voice the crate spawns), `Loudness` |
+| Read | `SoundStats` |
+| Hooks | the `SoundSystems` set (`Update`), `ears(gap)` |
+| Also | `gain(distance, reach)` |
+| Flags | none |
+
+- **The law** of every positional sound: full volume inside reach / 8, inverse
+  distance after it, a smooth cut over the last 30 % of the reach, silent at
+  and past it (`gain(r / 2, r)` = 0.25, `gain(0.7 r, r)` = 1 / 5.6,
+  `gain(0.99 r, r)` < 0.01). Each positional voice gets a `SpatialScale` of
+  1 / reach, which keeps rodio's own falloff at 1 inside the reach: rodio only
+  pans. The loudness is fixed when the voice starts.
+- **The budget**, each frame: cull what is out of reach or malformed; merge
+  the same clip in the same 16 m cell (flat sounds: the same clip) into the
+  loudest, or into a voice of theirs started within the 100 ms window; sort by
+  priority, then distance; start while voices are free. Priority 0 gets at
+  most `voices - reserve`, so a crowd cannot starve a cue. The merge ignores
+  priority: a cue that keeps its reserve uses its own clip.
+- **Order and pause:** send `.before(SoundSystems)`; a later `PlaySound` plays
+  next frame. Hold the set to pause
+  (`configure_sets(Update, SoundSystems.run_if(..))`): held, nothing is read,
+  spawned or expired, and playing voices finish. Voices expire at `voice_life`
+  on real time, also with no audio device.
+- **The listener** is one `SpatialListener`, put where the game hears from and
+  built with `ears(gap)`, because rodio 0.22 swaps the channels. With none, or
+  several, positional sounds are culled.
+- **The game supplies** the clips (`AudioSource` plays only with a codec
+  feature such as `wav`; the `3d` profile has none), reaches, priorities and
+  volumes.
+- **With `gt_settings`**, which overwrites `PlaybackSettings::volume` of a
+  pending sound, the game copies each voice's `Loudness` to `BaseVolume`:
+
+  ```rust
+  app.add_observer(|add: On<Add<Loudness>>, loud: Query<&Loudness>, mut commands: Commands| {
+      let Ok(l) = loud.get(add.entity) else { return };
+      commands.entity(add.entity).insert((BaseVolume(l.0), VolumeChannel("effects".into())));
+  });
+  ```
+
 ## The shape of a game
 
 A game is three things:
@@ -475,6 +520,8 @@ update the `keep` pattern.
   presets and the system acting on `PresetChanged`, the first run's `Defaults`,
   your `game.*` values, the screen's `ScreenStyle`, what sends `OpenSettings`
   and what is held by `settings_closed()`.
+- Your sounds: the clips, reaches, priorities and volumes, where the listener
+  sits, and the `Loudness` observer with its volume channel.
 - The camera you spawn, and when the rig is held.
 - Your own plugins, content and menus.
 
@@ -533,7 +580,9 @@ the new version. The workspace is shaped for this:
    so the next one is faster.
 
 Besides that: move `wgpu-types` in the root `Cargo.toml` to the wgpu version the
-new Bevy uses (and `gt_settings`' `rodio` dev-dependency to its rodio version),
+new Bevy uses (and the `rodio` dev-dependencies of `gt_settings` and `gt_sound`
+to its rodio version; `gt_sound`'s test `rodio_swaps_the_channels` tells whether
+`ears` must still swap them),
 and `gt_terrain`'s offline shader check (`crates/gt_terrain/tests/ground_shader.rs`,
 which compiles `ground.wesl` with Bevy's own modules from the cargo registry):
 set its `BEVY` constant to the new version (the test
