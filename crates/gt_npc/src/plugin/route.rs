@@ -4,20 +4,23 @@
 use bevy::ecs::system::ParallelCommands;
 use bevy::prelude::*;
 
-use super::{Body, BodyIndex, Npc, NpcMove, NpcState, PointReached, Reacts, RouteEnded, usable};
+use super::{
+    Body, BodyIndex, Npc, NpcMove, NpcState, PointReached, Reacts, RouteBlocked, RouteEnded, usable,
+};
 use crate::grid::BodyGrid;
 use crate::progress::{Doing, Leg, Limits};
 use crate::route::{Arrival, Cursor};
 use crate::way::{Mover, Way, pass_right, way};
-use crate::{Route, RouteEnd};
+use crate::{Route, RouteEnd, WhenBlocked};
 
-/// A walker reaches a point within this many metres, or within its radius when
-/// that is more.
+/// A walker whose [`Npc::arrival`] is `None` reaches a point within this many
+/// metres, or within its radius when that is more.
 const ARRIVAL: f32 = 0.5;
 
 /// Walk a route. A walker waits for a body in its way, and passes on the right
-/// of one it meets head-on. The crate removes this, with a [`RouteEnded`],
-/// when the route ends.
+/// of one it meets head-on; [`WalkRoute::when_blocked`] says what a wait that
+/// runs out does. The crate removes this, with a [`RouteEnded`], when the
+/// route ends.
 #[derive(Component, Clone, Debug)]
 pub struct WalkRoute {
     route: Route,
@@ -26,6 +29,10 @@ pub struct WalkRoute {
     leg: Option<Leg>,
     /// Seconds still to stand.
     rest_left: f32,
+    /// What a wait that runs out does.
+    blocked: WhenBlocked,
+    /// The point it last left, which a walk turns back to.
+    left: Option<usize>,
 }
 
 impl WalkRoute {
@@ -36,6 +43,8 @@ impl WalkRoute {
             cursor: Cursor::start(),
             leg: None,
             rest_left: 0.0,
+            blocked: WhenBlocked::End,
+            left: None,
         }
     }
 
@@ -44,11 +53,29 @@ impl WalkRoute {
     /// spot.
     pub fn part_way(route: Route, fraction: f32) -> (Self, [f32; 2]) {
         let (spot, cursor) = route.part_way(fraction);
+        // It starts forward on a leg, so it has left the point before the one
+        // it heads for. A route of one point has no leg.
+        let points = route.points().len();
+        let left = (points > 1).then(|| (cursor.next + points - 1) % points);
         let walk = WalkRoute {
             cursor,
+            left,
             ..Self::new(route)
         };
         (walk, spot)
+    }
+
+    /// The same walk, doing `rule` instead when it has waited too long.
+    pub fn when_blocked(self, rule: WhenBlocked) -> Self {
+        WalkRoute {
+            blocked: rule,
+            ..self
+        }
+    }
+
+    /// What a wait that runs out does.
+    pub fn blocked(&self) -> WhenBlocked {
+        self.blocked
     }
 
     /// Stand for `seconds` before walking on, or for the rest already under
@@ -95,8 +122,9 @@ impl WalkRoute {
             return Step::standing(NpcState::Resting);
         }
         let mut reached = None;
+        let arrival = npc.arrival.unwrap_or(me.radius.max(ARRIVAL));
         // A paused frame takes no point, and starts no leg's clocks.
-        if dt > 0.0 && Vec2::from_array(me.at).distance(self.target()) <= me.radius.max(ARRIVAL) {
+        if dt > 0.0 && Vec2::from_array(me.at).distance(self.target()) <= arrival {
             self.leg = None;
             match self.cursor.arrive(&self.route) {
                 Arrival::Finished { reached } => {
@@ -106,13 +134,12 @@ impl WalkRoute {
                         ..Step::standing(NpcState::Idle)
                     };
                 }
-                Arrival::Next {
-                    reached: index,
-                    rest,
-                } => {
+                Arrival::Next { reached: index } => {
                     reached = Some(index);
-                    if rest && self.route.rest_s() > 0.0 {
-                        self.rest_left = self.route.rest_s();
+                    self.left = reached;
+                    let rest = self.route.rest_at(index);
+                    if rest > 0.0 {
+                        self.rest_left = rest;
                         return Step {
                             reached,
                             ..Step::standing(NpcState::Resting)
@@ -128,7 +155,7 @@ impl WalkRoute {
     }
 
     /// A frame on the way to the next point: wait, pass or walk on, and give up
-    /// when the leg's clocks say so.
+    /// or go on another way when the leg's clocks say so.
     fn walk_on(&mut self, me: &Mover, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
         let point = self.target();
         let offset = point - Vec2::from_array(me.at);
@@ -161,6 +188,9 @@ impl WalkRoute {
         };
         let leg = self.leg.get_or_insert_with(|| Leg::new(distance));
         if let Some(end) = leg.tick(distance, doing, dt, &limits) {
+            if end == RouteEnd::Blocked && self.blocked != WhenBlocked::End {
+                return self.go_on_blocked();
+            }
             return Step {
                 end: Some(end),
                 ..Step::standing(NpcState::Idle)
@@ -183,6 +213,30 @@ impl WalkRoute {
             },
             reached: None,
             end: None,
+            blocked: None,
+        }
+    }
+
+    /// The wait ran out and the walk goes on, with the leg's clocks afresh: it
+    /// turns back to the point it left, or waits on. It stands this frame.
+    fn go_on_blocked(&mut self) -> Step {
+        let index = self.cursor.next;
+        self.leg = None;
+        let then = match self.left {
+            Some(left) if self.blocked == WhenBlocked::TurnBack => {
+                self.cursor.turn(left);
+                self.left = Some(index);
+                WhenBlocked::TurnBack
+            }
+            _ => WhenBlocked::WaitOn,
+        };
+        Step {
+            wanted: NpcMove {
+                velocity: Vec2::ZERO,
+                toward: Some(self.target()),
+            },
+            blocked: Some((index, then)),
+            ..Step::standing(NpcState::Waiting)
         }
     }
 }
@@ -195,6 +249,9 @@ struct Step {
     reached: Option<usize>,
     /// Why the walk is over.
     end: Option<RouteEnd>,
+    /// A wait ran out and the walk goes on: the point it headed for, and what
+    /// it does.
+    blocked: Option<(usize, WhenBlocked)>,
 }
 
 impl Step {
@@ -205,6 +262,7 @@ impl Step {
             state,
             reached: None,
             end: None,
+            blocked: None,
         }
     }
 }
@@ -247,12 +305,19 @@ pub(super) fn steer_routes(
             let step = walk.step(&me, npc, &index.0, dt);
             *wanted = step.wanted;
             state.set_if_neq(step.state);
-            if step.reached.is_none() && step.end.is_none() {
+            if step.reached.is_none() && step.end.is_none() && step.blocked.is_none() {
                 return;
             }
             commands.command_scope(|mut commands| {
                 if let Some(index) = step.reached {
                     commands.write_message(PointReached { npc: entity, index });
+                }
+                if let Some((index, then)) = step.blocked {
+                    commands.write_message(RouteBlocked {
+                        npc: entity,
+                        index,
+                        then,
+                    });
                 }
                 if let Some(end) = step.end {
                     commands.write_message(RouteEnded { npc: entity, end });

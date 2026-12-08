@@ -11,12 +11,28 @@ pub enum Ends {
     BackAndForth,
 }
 
+/// What a walk does when it has waited its
+/// [`Npc::wait_s`](crate::Npc::wait_s) for the way to clear.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhenBlocked {
+    /// The walk ends [`RouteEnd::Blocked`].
+    #[default]
+    End,
+    /// It waits as long again, and so on until the way clears.
+    WaitOn,
+    /// It heads back to the point it last left, and on the other way round
+    /// from there. One that has left no point yet waits on.
+    TurnBack,
+}
+
 /// Why a walk along a route ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteEnd {
-    /// It reached the last point of a [`Ends::Stop`] route.
+    /// It reached the last point of a [`Ends::Stop`] route: the first one,
+    /// for a walk that turned back.
     Finished,
-    /// It waited too long for the way ahead to clear.
+    /// It waited too long for the way ahead to clear, and its
+    /// [`WhenBlocked`] is [`WhenBlocked::End`].
     Blocked,
     /// It went too long without getting nearer the next point.
     Stuck,
@@ -27,14 +43,15 @@ pub enum RouteEnd {
 pub struct Route {
     points: Vec<[f32; 2]>,
     ends: Ends,
-    rest_s: f32,
+    /// Seconds to stand at each point, one for each; 0 = none.
+    rests: Vec<f32>,
 }
 
 /// The shortest leg a route may have, metres.
 pub(crate) const MIN_LEG: f32 = 0.1;
 
 impl Route {
-    /// A route through `points`, without a rest at its ends.
+    /// A route through `points`, without a rest at any of them.
     ///
     /// Refused, naming the problem: no points, a point that is not finite, a
     /// [`Ends::Loop`] or [`Ends::BackAndForth`] of fewer than two points, and a
@@ -50,10 +67,11 @@ impl Route {
         if ends != Ends::Stop && points.len() < 2 {
             return Err(format!("a {ends:?} route needs at least two points"));
         }
+        let rests = vec![0.0; points.len()];
         let route = Route {
             points,
             ends,
-            rest_s: 0.0,
+            rests,
         };
         let short = |&(a, b): &(usize, usize)| route.leg_length(a, b) < MIN_LEG;
         if let Some((a, b)) = route.legs().find(short) {
@@ -65,23 +83,40 @@ impl Route {
     }
 
     /// The same route, standing `seconds` at each end of a
-    /// [`Ends::BackAndForth`]. Refused when not finite or below 0.
+    /// [`Ends::BackAndForth`]; a route of other [`Ends`] gets no rest from it.
+    /// Refused when not finite or below 0.
     pub fn resting(self, seconds: f32) -> Result<Route, String> {
-        if !(seconds.is_finite() && seconds >= 0.0) {
-            return Err(format!(
-                "the rest must be finite and not below 0 s, not {seconds}"
-            ));
+        check_rest(seconds)?;
+        if self.ends != Ends::BackAndForth {
+            return Ok(self);
         }
-        Ok(Route {
-            rest_s: seconds,
-            ..self
-        })
+        let last = self.points.len() - 1;
+        self.with_rest_at(0, seconds)?.with_rest_at(last, seconds)
     }
 
-    /// The same ends and rest, with the points in reverse order.
+    /// The same route, standing `seconds` at point `index` each time a walker
+    /// reaches it and goes on: the point that ends a walk of a [`Ends::Stop`]
+    /// route is never rested at.
+    ///
+    /// Refused, naming the problem: a point the route does not have, and a
+    /// rest that is not finite or below 0.
+    pub fn with_rest_at(mut self, index: usize, seconds: f32) -> Result<Route, String> {
+        let points = self.points.len();
+        let Some(rest) = self.rests.get_mut(index) else {
+            return Err(format!(
+                "there is no point {index} on a route of {points} points"
+            ));
+        };
+        check_rest(seconds)?;
+        *rest = seconds;
+        Ok(self)
+    }
+
+    /// The same ends, with the points and their rests in reverse order.
     pub fn reversed(&self) -> Route {
         let mut reversed = self.clone();
         reversed.points.reverse();
+        reversed.rests.reverse();
         reversed
     }
 
@@ -95,9 +130,10 @@ impl Route {
         self.ends
     }
 
-    /// Seconds to stand at each end of a [`Ends::BackAndForth`].
-    pub fn rest_s(&self) -> f32 {
-        self.rest_s
+    /// Seconds to stand at point `index`; 0 for a point the route does not
+    /// have.
+    pub fn rest_at(&self, index: usize) -> f32 {
+        self.rests.get(index).copied().unwrap_or(0.0)
     }
 
     /// Metres of one pass, a loop's closing leg included.
@@ -144,12 +180,23 @@ impl Route {
     }
 }
 
+fn check_rest(seconds: f32) -> Result<(), String> {
+    if seconds.is_finite() && seconds >= 0.0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "the rest must be finite and not below 0 s, not {seconds}"
+        ))
+    }
+}
+
 /// Metres between two spots on the ground plane.
 pub(crate) fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
     (b[0] - a[0]).hypot(b[1] - a[1])
 }
 
-fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+/// The spot `t` (0 to 1) of the way from `a` to `b`.
+pub(crate) fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
@@ -158,15 +205,16 @@ fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
 pub(crate) struct Cursor {
     /// The index of the point it heads for.
     pub next: usize,
-    /// Walking up the points. Only a [`Ends::BackAndForth`] turns it round.
+    /// Walking up the points. A [`Ends::BackAndForth`] turns it round at its
+    /// ends, and a walk that turns back does on any route.
     pub forward: bool,
 }
 
 /// What reaching a point leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arrival {
-    /// Walk on, after the route's rest when `rest` is set.
-    Next { reached: usize, rest: bool },
+    /// Walk on, after the rest the route has at `reached`.
+    Next { reached: usize },
     /// The walk is over.
     Finished { reached: usize },
 }
@@ -180,28 +228,30 @@ impl Cursor {
         }
     }
 
+    /// Heads for point `to`, and walks the other way round from here on.
+    pub fn turn(&mut self, to: usize) {
+        self.next = to;
+        self.forward = !self.forward;
+    }
+
     /// The walker reached the point it headed for: take the one after it.
     pub fn arrive(&mut self, route: &Route) -> Arrival {
         let reached = self.next;
-        let last = route.points.len() - 1;
-        let mut rest = false;
+        let points = route.points.len();
+        let last = points - 1;
         match route.ends {
-            Ends::Stop if reached == last => return Arrival::Finished { reached },
-            Ends::Stop => self.next = reached + 1,
-            Ends::Loop => self.next = (reached + 1) % route.points.len(),
-            Ends::BackAndForth => {
-                rest = reached == 0 || reached == last;
-                if rest {
-                    self.forward = reached == 0;
-                }
-                self.next = if self.forward {
-                    reached + 1
-                } else {
-                    reached - 1
-                };
+            Ends::Stop if reached == if self.forward { last } else { 0 } => {
+                return Arrival::Finished { reached };
             }
+            Ends::BackAndForth if reached == 0 || reached == last => {
+                self.forward = reached == 0;
+            }
+            _ => {}
         }
-        Arrival::Next { reached, rest }
+        // One up or one down the points; only a loop wraps from an end.
+        let step = if self.forward { 1 } else { last };
+        self.next = (reached + step) % points;
+        Arrival::Next { reached }
     }
 }
 
@@ -247,31 +297,27 @@ mod tests {
         let walked = arrivals(&route(&BENT, Ends::Loop), 7);
 
         for (i, (arrival, cursor)) in walked.into_iter().enumerate() {
-            let expected = Arrival::Next {
-                reached: i % 3,
-                rest: false,
-            };
+            let expected = Arrival::Next { reached: i % 3 };
             assert_eq!(arrival, expected);
             assert_eq!(cursor.next, (i + 1) % 3);
         }
     }
 
     #[test]
-    fn back_and_forth_turns_and_rests_at_the_ends() {
+    fn back_and_forth_turns_at_the_ends() {
         let walked = arrivals(&route(&BENT, Ends::BackAndForth), 6);
 
-        // reached, rest, then the cursor: next, forward
+        // reached, then the cursor: next, forward
         let expected = [
-            (0, true, 1, true),
-            (1, false, 2, true),
-            (2, true, 1, false),
-            (1, false, 0, false),
-            (0, true, 1, true),
-            (1, false, 2, true),
+            (0, 1, true),
+            (1, 2, true),
+            (2, 1, false),
+            (1, 0, false),
+            (0, 1, true),
+            (1, 2, true),
         ];
-        let expected = expected.map(|(reached, rest, next, forward)| {
-            (Arrival::Next { reached, rest }, Cursor { next, forward })
-        });
+        let expected = expected
+            .map(|(reached, next, forward)| (Arrival::Next { reached }, Cursor { next, forward }));
         assert_eq!(walked, expected);
     }
 
@@ -282,14 +328,8 @@ mod tests {
             .map(|(arrival, _)| arrival)
             .collect();
         let expected = [
-            Arrival::Next {
-                reached: 0,
-                rest: false,
-            },
-            Arrival::Next {
-                reached: 1,
-                rest: false,
-            },
+            Arrival::Next { reached: 0 },
+            Arrival::Next { reached: 1 },
             Arrival::Finished { reached: 2 },
         ];
         assert_eq!(walked, expected);
@@ -299,6 +339,35 @@ mod tests {
             Cursor::start().arrive(&there),
             Arrival::Finished { reached: 0 }
         );
+    }
+
+    #[test]
+    fn a_turned_loop_cursor_walks_down() {
+        let square = route(&SQUARE, Ends::Loop);
+        let mut cursor = Cursor {
+            next: 2,
+            forward: true,
+        };
+
+        cursor.turn(1);
+
+        for reached in [1, 0, 3, 2] {
+            assert_eq!(cursor.arrive(&square), Arrival::Next { reached });
+        }
+    }
+
+    #[test]
+    fn a_turned_stop_cursor_finishes_at_the_first_point() {
+        let bent = route(&BENT, Ends::Stop);
+        let mut cursor = Cursor {
+            next: 2,
+            forward: true,
+        };
+
+        cursor.turn(1);
+
+        assert_eq!(cursor.arrive(&bent), Arrival::Next { reached: 1 });
+        assert_eq!(cursor.arrive(&bent), Arrival::Finished { reached: 0 });
     }
 
     #[test]
@@ -319,14 +388,43 @@ mod tests {
     }
 
     #[test]
-    fn reversed_keeps_ends_and_rest() {
-        let beat = route(&BENT, Ends::BackAndForth).resting(3.0).unwrap();
+    fn reversed_keeps_ends_and_rests() {
+        let beat = route(&BENT, Ends::BackAndForth)
+            .with_rest_at(0, 3.0)
+            .and_then(|beat| beat.with_rest_at(1, 1.0))
+            .unwrap();
 
         let back = beat.reversed();
 
         assert_eq!(back.points(), [BENT[2], BENT[1], BENT[0]]);
         assert_eq!(back.ends(), Ends::BackAndForth);
-        assert_eq!(back.rest_s(), 3.0);
+        assert_eq!(
+            [back.rest_at(0), back.rest_at(1), back.rest_at(2)],
+            [0.0, 1.0, 3.0]
+        );
+    }
+
+    #[test]
+    fn resting_keeps_its_meaning() {
+        let beat = route(&BENT, Ends::BackAndForth).resting(3.0).unwrap();
+        assert_eq!(
+            [beat.rest_at(0), beat.rest_at(1), beat.rest_at(2)],
+            [3.0, 0.0, 3.0]
+        );
+        let round = route(&SQUARE, Ends::Loop).resting(3.0).unwrap();
+        assert!((0..4).all(|i| round.rest_at(i) == 0.0));
+        let once = route(&BENT, Ends::Stop).resting(3.0).unwrap();
+        assert!((0..3).all(|i| once.rest_at(i) == 0.0));
+    }
+
+    #[test]
+    fn with_rest_at_refuses_by_name() {
+        let bent = route(&BENT, Ends::Stop);
+        assert_refused(bent.clone().with_rest_at(3, 1.0), "point 3");
+        for bad in [-1.0, f32::NAN, f32::INFINITY] {
+            assert_refused(bent.clone().with_rest_at(1, bad), "rest");
+        }
+        assert_eq!(bent.rest_at(99), 0.0);
     }
 
     #[test]
@@ -355,6 +453,6 @@ mod tests {
         for bad in [-1.0, f32::INFINITY, f32::NAN] {
             assert_refused(open.clone().resting(bad), "rest");
         }
-        assert_eq!(open.resting(0.0).unwrap().rest_s(), 0.0);
+        assert_eq!(open.resting(0.0).unwrap().rest_at(0), 0.0);
     }
 }

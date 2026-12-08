@@ -8,12 +8,12 @@ mod follow;
 mod react;
 mod route;
 
-pub use follow::{Follow, FollowEnded};
+pub use follow::{Follow, FollowEnded, TrailMark};
 pub use react::{Notice, Noticed, ReactionEnded, Reacts};
 pub use route::WalkRoute;
 
 use crate::grid::{BodyGrid, Entry};
-use crate::{ReactionEnd, RouteEnd};
+use crate::{ReactionEnd, RouteEnd, WhenBlocked};
 
 /// The largest radius a [`Body`] may have, metres.
 const MAX_RADIUS: f32 = 100.0;
@@ -74,6 +74,7 @@ impl Plugin for NpcPlugin {
             .init_resource::<NpcStats>()
             .add_message::<PointReached>()
             .add_message::<RouteEnded>()
+            .add_message::<RouteBlocked>()
             .add_message::<FollowEnded>()
             .add_message::<Notice>()
             .add_message::<Noticed>()
@@ -120,17 +121,22 @@ pub struct Npc {
     /// below 0. With 0 it never waits.
     pub stop_gap: f32,
     /// The longest unbroken wait for the way to clear before its route ends
-    /// [`RouteEnd::Blocked`], seconds: finite and above 0.
+    /// [`RouteEnd::Blocked`], or goes on as its [`WalkRoute::when_blocked`]
+    /// says, seconds: finite and above 0.
     pub wait_s: f32,
     /// The longest time without getting nearer the next point before its route
     /// ends [`RouteEnd::Stuck`], or without reaching another point of a trail
     /// before following ends [`FollowEnd::Stuck`](crate::FollowEnd::Stuck),
     /// seconds: finite and above 0.
     pub stuck_s: f32,
+    /// How near a point of its route counts as reached, metres: finite and
+    /// above 0. `None` is its [`Body::radius`], or 0.5 m when that is more.
+    pub arrival: Option<f32>,
 }
 
 impl Npc {
-    /// A `stop_gap` of 1.2 m, a `wait_s` of 10 and a `stuck_s` of 15.
+    /// A `stop_gap` of 1.2 m, a `wait_s` of 10, a `stuck_s` of 15 and no
+    /// `arrival` of its own.
     pub fn new(walk: f32, run: f32) -> Self {
         Npc {
             walk,
@@ -138,6 +144,7 @@ impl Npc {
             stop_gap: 1.2,
             wait_s: 10.0,
             stuck_s: 15.0,
+            arrival: None,
         }
     }
 
@@ -153,6 +160,7 @@ impl Npc {
             ),
             ("Npc.wait_s", above_zero(self.wait_s)),
             ("Npc.stuck_s", above_zero(self.stuck_s)),
+            ("Npc.arrival", self.arrival.is_none_or(above_zero)),
         ]
         .into_iter()
         .find_map(|(field, good)| (!good).then_some(field))
@@ -205,7 +213,7 @@ pub enum NpcState {
     Walking,
     /// On a route, the way ahead taken.
     Waiting,
-    /// On a route, paused at a point.
+    /// On a route, paused at a point; or a follower that is held.
     Resting,
     /// Walking its leader's trail.
     Following,
@@ -238,6 +246,20 @@ pub struct RouteEnded {
     pub npc: Entity,
     /// Why it ended.
     pub end: RouteEnd,
+}
+
+/// A walker waited its [`Npc::wait_s`] for the way to clear, and its walk goes
+/// on.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct RouteBlocked {
+    /// The walker.
+    pub npc: Entity,
+    /// The point it was heading for, as its index in
+    /// [`Route::points`](crate::Route::points).
+    pub index: usize,
+    /// What it does: [`WhenBlocked::WaitOn`] or [`WhenBlocked::TurnBack`],
+    /// never [`WhenBlocked::End`], which ends the walk with a [`RouteEnded`].
+    pub then: WhenBlocked,
 }
 
 /// Every [`Body`] with a good radius and position, as [`NpcSystems`] last

@@ -516,9 +516,9 @@ The doc comments there are the reference; this is the map.
 | | |
 |---|---|
 | Plugin | `NpcPlugin { cell, sense_every }`: `new()` (16 m cells, a look around every 0.25 s), `validate()`; `build` panics naming the field the config is refused for |
-| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `leader`, `trail`), `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
+| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `keep_to_trail`, `hold`, `is_held`, `mark_ahead`, `leader`, `trail`), `TrailMark(u32)` on a leader, `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
 | Send | `Notice { npc, what }` |
-| Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
+| Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `RouteBlocked { npc, index, then }` (`WaitOn`, `TurnBack`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
 | Resources | `BodyIndex` (`near(at, reach)`: entity, position, radius, tags), `NpcStats { npcs, reacting, ms }` |
 | Set | `NpcSystems` in `Update` |
 | Flags | none |
@@ -564,10 +564,15 @@ The doc comments there are the reference; this is the map.
 **Walking a route**
 
 - The cursor heads for one point at a time, arriving within `max(radius, 0.5
-  m)`, and at most one point is reached a frame; a frame that passes no time
-  reaches none, and wants no velocity. `Loop` wraps to the first
-  point, `BackAndForth` turns and rests `rest_s` at each end, `Stop` ends
-  `Finished` at the last point. Pace is `walk`, never a step past the point.
+  m)`, or within `Npc::arrival` when that is set, and at most one point is
+  reached a frame; a frame that passes no time reaches none, and wants no
+  velocity. `Loop` wraps to the first point, `BackAndForth` turns at each end,
+  `Stop` ends `Finished` at the last point. Pace is `walk`, never a step past
+  the point.
+- A route may rest at any point (`with_rest_at(index, seconds)`, read back by
+  `rest_at`): the walker stands there each time it reaches the point and goes
+  on, so a `Stop` route's last rest is never stood. `resting(seconds)` is the
+  rest at both ends of a `BackAndForth`.
 - It waits (`Waiting`) while another body stands in the corridor ahead: within
   both radii plus `stop_gap` ahead and both radii beside. Of two NPCs meeting
   head-on, the lower `Entity` passes 45 degrees to its right and the other
@@ -577,7 +582,13 @@ The doc comments there are the reference; this is the map.
   break, checked first; `Stuck` after `stuck_s` without getting nearer its point
   than ever by `max(0.1 radius, 0.05 m)`. Both remove the `WalkRoute`; a `Loop`
   or `BackAndForth` ends only by giving up or by the game's removal.
-- `Resting` covers a `pause` and a `BackAndForth` end's rest, and no clock runs.
+- `when_blocked` says what the wait that runs out does: `End` (the default)
+  ends the walk `Blocked`; `WaitOn` starts the clocks afresh and waits on;
+  `TurnBack` heads for the point it last left and walks the other way round from
+  there (a `Stop` route then finishes at its first point), or waits on when it
+  has left none. The walk goes on with a `RouteBlocked { npc, index, then }`,
+  `index` being the point it was heading for. `Stuck` ends any walk.
+- `Resting` covers a `pause` and a point's rest, and no clock runs.
   The frame that outlasts a rest stands out the rest, charged nothing for the
   time rested, and walks from the next. A pause sent in answer to `PointReached`
   starts one step late: the frame that reaches the point has walked on past it
@@ -593,9 +604,22 @@ The doc comments there are the reference; this is the map.
   needs no pathfinding. Following ends `LeaderGone` when the leader or its
   `GlobalTransform` is gone (at once), `FellBehind` past `max_trail` (500 m by
   default, also while a route or a reaction keeps the follower from walking the
-  trail), and `Stuck` after `stuck_s` without reaching a point. Removing
-  `Follow` is how the game says "wait here"; a new one starts a fresh trail, and
-  a chain is N followers.
+  trail), and `Stuck` after `stuck_s` without reaching a point. A chain is N
+  followers.
+- `keep_to_trail()` walks the recorded line itself instead of heading straight
+  for its next point (which cuts corners by up to the reach): each frame's
+  velocity lands on the line, and it stands with just the `gap` of trail ahead
+  (to 1 mm). Off by default.
+- `hold(true)` is how the game says "wait here": the follower stands
+  (`Resting`), the trail goes on growing and the `Stuck` clock stops, to start
+  afresh on release, while `LeaderGone` and `FellBehind` still end it. Removing
+  `Follow` drops the trail, and a new one starts a fresh one.
+- A `TrailMark(u32)` on the leader (a gait, say; 0 without one) is recorded with
+  each point, and `mark_ahead()` reads the one of the point the follower heads
+  for. The crate reads it with the leader's `GlobalTransform`, which is as the
+  last frame left it: write the mark where the game moves the leader, and run
+  `NpcSystems` before that move, so a point and its mark come from the same
+  frame.
 
 **Noticing and reacting**
 
@@ -641,12 +665,13 @@ The doc comments there are the reference; this is the map.
 - Bad data is skipped, with one warning naming the entity and the field, and
   only the behaviour it belongs to is left out: an `Npc` with a speed, `wait_s`
   or `stuck_s` not finite or not above 0 (`run` below `walk` included), a
-  `stop_gap` not finite or below 0, no `Body` or `GlobalTransform`, a `Body`
-  radius outside (0, 100] or a position that is not finite stands the NPC, and
-  ends a reaction it had under way (`Gone`); a `Follow` with a bad `gap` or
-  `max_trail` stands a follower that has nothing else, and leaves its route
-  walking; a `Reacts` whose rule fails `validate` leaves its route and its
-  follow. `Route::new` and `resting` return the problem instead.
+  `stop_gap` not finite or below 0, an `arrival` not finite or not above 0, no
+  `Body` or `GlobalTransform`, a `Body` radius outside (0, 100] or a position
+  that is not finite stands the NPC, and ends a reaction it had under way
+  (`Gone`); a `Follow` with a bad `gap` or `max_trail` stands a follower that
+  has nothing else, and leaves its route walking; a `Reacts` whose rule fails
+  `validate` leaves its route and its follow. `Route::new`, `with_rest_at` and
+  `resting` return the problem instead.
 - The body index is rebuilt each frame into reused, cell-sorted buffers; looks
   around scan the cells of a `notice` disc; steering is `par_iter_mut`. Targets,
   measured and reported rather than gated: mean `NpcStats::ms` at most 0.5 ms a
@@ -973,15 +998,17 @@ Bevy; [npc.rs](starters/rts/src/npc.rs): the rest): put out on entering
 - **The bridge** sends the leader's every route point through `gt_path`, as
   [`gt_npc`](#gt_npc-routes-trails-and-reactions) describes: its first leg would
   cut through the houses.
-- **A blocked walker turns back** to the point it came from: the street's other
-  way, or the loop the other way round.
+- **A blocked walker turns back** to the point it came from
+  (`WhenBlocked::TurnBack`, set on every walker): the street's other way, or the
+  loop the other way round.
 - **NPCs are not units**: they are not selected, take no orders and are left out
   of the `Every unit has arrived` line, the arrival cue and the `moving` column.
   They show on the maps in their colours.
 - **Log lines**, `<npc>` being `NPC <entity> (<kind>)`: `<npc> flees from |
   chases | gathers at <entity> (<kind>)`, `<npc> reaction | route | follow
-  ended: <end>` (`; turns back` after a route's `Blocked`) and `Caravan reached
-  point <i>`.
+  ended: <end>`, `<npc> route ended: Blocked; turns back` (a `RouteBlocked`; the
+  route goes on), `<npc> route blocked; waits on` and `Caravan reached point
+  <i>`.
 
 **Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
 12 px from the bottom-right edges, coloured from the ground height and slope,
