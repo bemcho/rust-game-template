@@ -124,12 +124,7 @@ impl Placement<'_> {
     fn npc(&self, commands: &mut Commands, kind: NpcKind, at: [f32; 2]) -> Option<Entity> {
         let radius = kind.radius();
         if !self.grid.passable(at, radius) {
-            warn!(
-                "No room for a {} at ({:.0}, {:.0})",
-                kind.name(),
-                at[0],
-                at[1]
-            );
+            no_room(kind, at);
             return None;
         }
         let transform = Transform::from_xyz(at[0], self.heights.height_at(at), at[1]);
@@ -182,13 +177,29 @@ impl Placement<'_> {
     fn herd(&self, commands: &mut Commands, count: usize, centre: [f32; 2]) -> usize {
         let mut placed = 0;
         for points in npcs::herd_loops(count, centre) {
-            let route = loop_route(points, "a herd loop");
+            // The script's centre may be so far out that two corners of a loop
+            // round to the same point, which is no route.
+            let first = points[0];
+            let Ok(route) = Route::new(points, Ends::Loop) else {
+                no_room(NpcKind::Deer, first);
+                continue;
+            };
             if self.walker(commands, NpcKind::Deer, route, None).is_some() {
                 placed += 1;
             }
         }
         placed
     }
+}
+
+/// Says that an NPC of `kind` was left out: there is no ground for it at `at`.
+fn no_room(kind: NpcKind, at: [f32; 2]) {
+    warn!(
+        "No room for a {} at ({:.0}, {:.0})",
+        kind.name(),
+        at[0],
+        at[1]
+    );
 }
 
 /// The loop through `points`, which the demo's own data always makes a route.
@@ -324,12 +335,15 @@ fn spawn_cast(
         // Behind: back along the loop from its first point.
         let behind =
             (Vec2::from_array(points[0]) - Vec2::from_array(points[1])).normalize_or_zero();
+        // Each follows the one put out before it: a column, not a bunch.
+        let mut ahead = leader;
         for step in 1..=FOLLOWERS {
             let at = Vec2::from_array(points[0]) + behind * FOLLOW_GAP * step as f32;
             if let Some(follower) = place.npc(&mut commands, NpcKind::Caravan, at.to_array()) {
                 commands
                     .entity(follower)
-                    .insert(Follow::new(leader, FOLLOW_GAP));
+                    .insert(Follow::new(ahead, FOLLOW_GAP));
+                ahead = follower;
             }
         }
     }
@@ -777,7 +791,7 @@ mod tests {
         assert_eq!(cast.get("deer"), Some(&12), "{cast:?}");
         assert_eq!(cast.get("wolf"), Some(&2), "{cast:?}");
 
-        // One pathed leader, with four followers on its trail.
+        // One pathed leader, with four followers behind it.
         let world = app.world_mut();
         let leaders: Vec<NpcKind> = world
             .query::<(&Cast, &Pathed)>()
@@ -805,6 +819,61 @@ mod tests {
         let mut app = demo_app(false);
         play_to_playing(&mut app);
         assert!(counts(&mut app).is_empty(), "--no-npcs put a cast out");
+    }
+
+    #[test]
+    fn the_caravan_is_a_chain() {
+        let mut app = demo_app(true);
+        play_to_playing(&mut app);
+        let world = app.world_mut();
+        let mut ahead = world
+            .query_filtered::<Entity, With<Pathed>>()
+            .single(world)
+            .expect("one pathed leader");
+        let followers: Vec<(Entity, Entity)> = world
+            .query::<(Entity, &Follow)>()
+            .iter(world)
+            .map(|(follower, follow)| (follow.leader(), follower))
+            .collect();
+        // Down the column from the leader: one behind each, a gap farther back,
+        // give or take the step of the frame that put them out.
+        let mut last = Vec2::from_array(at(&app, ahead));
+        for place in 1..=FOLLOWERS {
+            let behind: Vec<Entity> = followers
+                .iter()
+                .filter(|(leader, _)| *leader == ahead)
+                .map(|&(_, follower)| follower)
+                .collect();
+            assert_eq!(behind.len(), 1, "place {place}: {followers:?}");
+            ahead = behind[0];
+            let spot = Vec2::from_array(at(&app, ahead));
+            let gap = spot.distance(last);
+            assert!((gap - FOLLOW_GAP).abs() < 0.5, "place {place}: {gap} m");
+            last = spot;
+        }
+    }
+
+    #[test]
+    fn a_herd_at_an_absurd_spot_is_left_out() {
+        let mut app = app(128.0);
+        fill_whole_grid(&mut app);
+        // At 1e30 corners of a loop fall together; 1e6 is only off the map.
+        for centre in [[1e30, 0.0], [0.0, -1e30], [1e6, 0.0]] {
+            let placed = app
+                .world_mut()
+                .run_system_cached_with(
+                    |In(centre): In<[f32; 2]>,
+                     mut commands: Commands,
+                     grid: Res<NavGrid>,
+                     heights: Res<TerrainHeights>| {
+                        spawn_herd(&mut commands, None, &grid, &heights.0, 3, centre)
+                    },
+                    centre,
+                )
+                .expect("the system runs");
+            assert_eq!(placed, 0, "{centre:?}");
+        }
+        assert!(counts(&mut app).is_empty(), "a deer was put out");
     }
 
     #[test]
@@ -897,14 +966,19 @@ mod tests {
         assert_eq!(at(&app, npc), [-5.0, 0.0], "it walked before the plan");
 
         // Asking for a step along z, it goes the field's way, at that speed.
+        // The field steers by its cells, so not quite along x.
         app.world_mut().get_mut::<Push>(npc).expect("a push").0 = Vec2::new(0.0, 3.0);
         app.update();
         let before = at(&app, npc);
         app.update();
         let moved = Vec2::from_array(at(&app, npc)) - Vec2::from_array(before);
         let wanted = 3.0 * FRAME.as_secs_f32();
-        assert!((moved.x - wanted).abs() < 1e-3, "{moved} m, not {wanted}");
-        assert!(moved.y.abs() < 1e-3, "{moved}");
+        let field = app.world().get::<NavDirection>(npc).expect("a way").0;
+        assert!(field.x > 0.9, "the field points {field}");
+        assert!(
+            moved.distance(field * wanted) < 1e-3,
+            "{moved} m, not {wanted} m along {field}"
+        );
     }
 
     #[test]
