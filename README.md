@@ -47,9 +47,10 @@ turns, the wheel zooms, J jumps 1.5 km, Home toggles the whole map and M the ful
 map, and Esc closes the full map, else opens the settings. Left-click or left-drag
 selects units (Shift adds), right-click orders them, H stops them, B places a
 building and X removes one. The panel at the bottom has buttons to stop or
-deselect them and to open the settings. Clicking or dragging on the minimap jumps the view there. On the full
-map a left click jumps and closes it, a left drag pans and the wheel zooms.
-Right-clicking either map orders the selected units.
+deselect them and to open the settings. Clicking or dragging on the minimap
+jumps the view there. On the full map a left click jumps and closes it, a left
+drag pans and the wheel zooms. Right-clicking either map orders the selected
+units.
 
 ## Read next
 
