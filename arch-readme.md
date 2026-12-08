@@ -423,6 +423,47 @@ The doc comments there are the reference; this is the map.
   exhaustive coverage for planning time and memory; measure before adding
   complexity.
 
+### `gt_map`: minimap and full map
+
+| | |
+|---|---|
+| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style }`, built with `MapPlugin::new(area)` |
+| Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }` |
+| Send | `OpenFullMap`, `CloseFullMap`, `SetMapBackground` |
+| Receive | `MapClicked { at, button, panel, drag }` |
+| Resources | `FullMapOpen`, `MapPointer`, `MapStats { dots, paint_ms }` |
+| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Paint}` sets |
+| Also | `MapArea`, `MapPanel`, `Layers`, `MapStyle`, `MapBackground` |
+| Flags | none |
+
+- **One conversion.** The map shows a square of the world, +X to the right and
+  -Z up. `MapClicked::at` and `MapPointer::at` are (world x, world z).
+- **The game places it.** Spawn a square UI node with `Minimap`; the crate
+  fills it and adds no layout (a node that is not square stretches the map).
+  The keys are yours: send `OpenFullMap` and `CloseFullMap`; of both in one
+  frame, closing wins.
+- **Clicks.** The minimap answers on the press, and again with `drag: true` as
+  the held pointer moves. The full map answers on the release; there a left
+  drag pans and the wheel zooms. The view is kept between openings.
+- **Hold your input.** Put `map_closed()` on what the full map covers and
+  `pointer_off_map()` on your mouse readers (selection, the camera's drag and
+  wheel). A press keeps the pointer where it began until released, so a
+  selection box dragged over the minimap stays yours.
+- **The pointer is read through picking:** a layer of yours that covers the
+  minimap takes the pointer from it, and a hidden minimap has none. Hold
+  `MapSystems::Input` only to silence the map for another reason; held,
+  `MapPointer` keeps its value and nothing is sent.
+- **Keys.** The open full map takes `InputFocus` and gives it back on closing.
+  Escape, while the map has the focus, closes it and goes no further as a
+  `FocusedInput`. `ButtonInput<KeyCode>` still reports it, so an Escape action
+  of your own needs `map_closed()`.
+- **Painting.** Dots repaint every 100 ms (`repaint_every`), the camera's
+  outline when it moves; `MapStats` is for your trace. The background arrives
+  by message, as an image or as a colour function painted off-thread.
+- The full map sits at `GlobalZIndex(900)`, under `gt_settings`' screen.
+- **What it needs:** `DefaultPlugins` with Bevy's `ui_picking` feature (the
+  `3d` profile has it). To be seen, `bevy_ui_render` and a UI camera.
+
 ## The shape of a game
 
 A game is three things:
@@ -476,6 +517,8 @@ update the `keep` pattern.
   your `game.*` values, the screen's `ScreenStyle`, what sends `OpenSettings`
   and what is held by `settings_closed()`.
 - The camera you spawn, and when the rig is held.
+- The minimap's node, the dots' colours, the background's colour function and
+  what a `MapClicked` does.
 - Your own plugins, content and menus.
 
 ## How to add a stock crate
