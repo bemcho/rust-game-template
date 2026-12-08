@@ -2,13 +2,18 @@
 
 use bevy::prelude::*;
 use gt_collision::{Shape, Solid, SolidIndex};
+use gt_npc::Body;
 use gt_terrain::{Heightfield, TerrainHeights};
 
 use crate::AppState;
+use crate::npc::News;
+use crate::npcs;
 use crate::sites::{self, Site};
 
 /// How tall a building's walls are, in metres.
 pub(crate) const BUILDING_HEIGHT: f32 = 10.0;
+/// How long a building placed during play is news to the townsfolk, seconds.
+const NEWS_S: f32 = 20.0;
 /// How far a building reaches into the ground, so that a slope shows no gap.
 const SUNK: f32 = 1.0;
 
@@ -79,6 +84,19 @@ pub(crate) fn building_at(
             footprint.distance(point.to_array()) <= 0.0 && buildings.contains(*entity)
         })
         .map(|(entity, _)| entity)
+}
+
+/// What a building placed during play is besides a solid: a disc the NPCs see,
+/// as wide as its half-diagonal, and news for a while, so that the townsfolk
+/// gather at it.
+pub(crate) fn placed_building(commands: &mut Commands, building: Entity, site: Site) {
+    commands.entity(building).insert((
+        Body {
+            radius: site.half[0].hypot(site.half[1]),
+            tags: npcs::BUILDING,
+        },
+        News { left_s: NEWS_S },
+    ));
 }
 
 fn make_look(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>) {

@@ -11,7 +11,7 @@ use gt_path::{MoveOrder, PathSystems};
 use gt_settings::{Actions, settings_closed};
 use gt_terrain::TerrainHeights;
 
-use crate::buildings::{Building, BuildingLook, building_at, spawn_building};
+use crate::buildings::{Building, BuildingLook, building_at, placed_building, spawn_building};
 use crate::cues::CueKind;
 use crate::hud::HudNote;
 use crate::select::{PICK_SLACK, in_box, is_drag, pick};
@@ -284,17 +284,19 @@ fn build_at_pointer(
         return;
     };
     let at = ground.to_array();
-    spawn_building(
+    let site = Site {
+        at,
+        half: BUILD_SIZE.map(|side| side / 2.0),
+        yaw: 0.0,
+    };
+    let building = spawn_building(
         &mut commands,
         &mut meshes,
         look.as_deref(),
         &heights.0,
-        Site {
-            at,
-            half: BUILD_SIZE.map(|side| side / 2.0),
-            yaw: 0.0,
-        },
+        site,
     );
+    placed_building(&mut commands, building, site);
     let [x, z] = at;
     info!("Placed a building at ({x:.0}, {z:.0})");
     notes.write(HudNote("Placed a building".into()));

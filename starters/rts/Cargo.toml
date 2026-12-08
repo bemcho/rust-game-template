@@ -16,6 +16,7 @@ gt_cutscene = { path = "../../crates/gt_cutscene" }
 gt_map = { path = "../../crates/gt_map" }
 gt_gpu = { path = "../../crates/gt_gpu" }
 gt_hud = { path = "../../crates/gt_hud" }
+gt_npc = { path = "../../crates/gt_npc" }
 gt_path = { path = "../../crates/gt_path" }
 gt_playtest = { path = "../../crates/gt_playtest" }
 gt_settings = { path = "../../crates/gt_settings" }

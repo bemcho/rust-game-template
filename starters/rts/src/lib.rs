@@ -10,6 +10,8 @@ mod land;
 mod minimap;
 mod motion;
 mod nav;
+mod npc;
+mod npcs;
 mod play;
 mod scene;
 mod script;
@@ -36,6 +38,7 @@ use gt_cutscene::{CutsceneCamera, CutsceneSystems, cutscene_idle};
 use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
 use gt_hud::{keys_on_world, pointer_on_world};
 use gt_map::{MapCamera, MapStats, map_closed};
+use gt_npc::{NpcPlugin, NpcSystems};
 use gt_path::PathPlugin;
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
 use gt_settings::{
@@ -49,6 +52,7 @@ use crate::hud::add_hud;
 use crate::input::add_input;
 use crate::minimap::ClickedFocus;
 use crate::nav::{GridReady, add_nav};
+use crate::npc::add_npcs;
 use crate::play::add_play;
 use crate::scene::add_intro;
 use crate::show::{COLUMNS, add_show};
@@ -147,6 +151,8 @@ impl Plugin for RtsPlugin {
         let events =
             script::from_args(args).unwrap_or_else(|error| panic!("bad --script: {error}"));
         let playing = AppState::Playing;
+        // The demo's walkers, or the baseline without them.
+        let cast = !args.iter().any(|arg| arg == "--no-npcs");
         // The terrain's map, which the walk grid covers.
         let map = Layout::default();
         app.init_state::<AppState>()
@@ -159,17 +165,28 @@ impl Plugin for RtsPlugin {
                 OrbitCameraPlugin::default(),
                 CollisionPlugin::from_args(args),
                 PathPlugin::new(map.min_corner(), map.size),
+                NpcPlugin::new(),
                 settings_plugin(args.clone()),
                 TerrainPlugin::new(land::height),
             ))
             .add_systems(OnEnter(playing), spawn_scene)
             // In any state: the stored preset is announced once, at startup.
             .add_systems(Update, apply_preset.before(GovernorSystems));
+        // The NPCs are steered before the starter's own pre-path work, so that
+        // their time is not charged to `path_ms`, and only while playing, as
+        // the motor that moves them is.
+        app.configure_sets(
+            Update,
+            NpcSystems
+                .run_if(in_state(playing))
+                .before(BeforePathPlanning),
+        );
         add_view_systems(app);
         add_loading(app);
         add_buildings(app);
         add_nav(app);
         add_units(app);
+        add_npcs(app, cast);
         add_play(app, events);
         add_input(app);
         add_hud(app);

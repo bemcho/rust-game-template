@@ -18,6 +18,7 @@ use gt_terrain::{Ground, Layout, TerrainHeights};
 use crate::buildings::Building;
 use crate::hud::HudNote;
 use crate::input::{Selected, send_order};
+use crate::npc::{Cast, colour};
 use crate::scene::GameUi;
 use crate::sound::Cue;
 use crate::units::UnitKind;
@@ -107,11 +108,17 @@ fn make_minimap(
 fn mark_dots(
     mut commands: Commands,
     units: Query<(Entity, &UnitKind), Added<UnitKind>>,
+    npcs: Query<(Entity, &Cast), Added<Cast>>,
     buildings: Query<Entity, Added<Building>>,
 ) {
     for (entity, kind) in &units {
         commands.entity(entity).insert(MapDot {
             colour: kind.colour(),
+        });
+    }
+    for (entity, cast) in &npcs {
+        commands.entity(entity).insert(MapDot {
+            colour: colour(cast.0),
         });
     }
     for entity in &buildings {

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use gt_collision::{Separation, SolidIndex, Unit};
+use gt_npc::Body;
 use gt_path::{Arrived, BLOCKED, Grid, NavAgent, NavDirection, NavGrid, NavOrder};
 use gt_path::{PathFailed, PathSystems};
 use gt_terrain::{Heightfield, TerrainHeights};
@@ -13,6 +14,7 @@ use gt_terrain::{Heightfield, TerrainHeights};
 use crate::AppState;
 use crate::motion::{advance, clamp_to_map, escape, toward, wanted_step};
 use crate::nav::millis_since;
+use crate::npcs;
 use crate::spawn::{SPACING, is_large, spots};
 
 /// What a unit is: its size says how fast it is and where it fits.
@@ -94,6 +96,11 @@ pub(crate) fn unit_bundle(kind: UnitKind, at: Vec3) -> impl Bundle {
         kind,
         Unit::new(radius),
         NavAgent { radius },
+        // What the deer flee from and draw the wolves after.
+        Body {
+            radius,
+            tags: npcs::PLAYER,
+        },
         Transform::from_translation(at),
         // So that collision and paths see the pose in the next frame, not the origin.
         GlobalTransform::from_translation(at),
@@ -246,39 +253,91 @@ pub(crate) fn move_units(
 ) {
     let started = Instant::now();
     let dt = time.delta_secs();
-    let blocked = |at: [f32; 2]| grid.cost_at(at) == BLOCKED;
     let in_blocked = AtomicU32::new(0);
     let stuck = AtomicU32::new(0);
     units
         .par_iter_mut()
         .for_each(|(kind, direction, separation, mut transform)| {
             let at = transform.translation.xz().to_array();
-            let (radius, speed) = (kind.radius(), kind.speed());
-            let cost = grid.cost_at(at);
-            let step = if cost == BLOCKED {
+            let moved = move_body(
+                at,
+                kind.radius(),
+                direction.0.to_array(),
+                kind.speed(),
+                dt,
+                separation.0.to_array(),
+                &grid,
+                &solids,
+                &heights,
+            );
+            if moved.in_blocked {
                 in_blocked.fetch_add(1, Ordering::Relaxed);
-                match escape(at, grid.low(), grid.cell_size(), blocked) {
-                    Some(out) => toward(at, out, speed * dt),
-                    None => {
-                        stuck.fetch_add(1, Ordering::Relaxed);
-                        [0.0, 0.0]
-                    }
-                }
-            } else {
-                let speed = speed / f32::from(cost);
-                wanted_step(direction.0.to_array(), speed, dt, separation.0.to_array())
-            };
-            let end = advance(at, step, radius, blocked, |p| {
-                solids.push_out(p.into(), radius).into()
-            });
-            let [x, z] = clamp_to_map(end, grid.low(), grid.size());
-            transform.translation = Vec3::new(x, heights.height_at([x, z]), z);
+            }
+            if moved.stuck {
+                stuck.fetch_add(1, Ordering::Relaxed);
+            }
+            transform.translation = Vec3::new(moved.at[0], moved.ground, moved.at[1]);
         });
     *stats = MoveStats {
         ms: millis_since(started),
         in_blocked: in_blocked.into_inner(),
         stuck: stuck.into_inner(),
     };
+}
+
+/// What one body's frame of movement did.
+pub(crate) struct Moved {
+    /// Where it stands, on (world x, world z).
+    pub at: [f32; 2],
+    /// The ground's height there.
+    pub ground: f32,
+    /// It stood in blocked ground.
+    pub in_blocked: bool,
+    /// It stood in blocked ground and found no way out.
+    pub stuck: bool,
+}
+
+/// Moves one body of `radius` from `at`, as both the units and the NPCs move:
+/// `speed` metres a second along `direction` for `dt` seconds, divided by the
+/// ground's cost, plus its push away from other bodies (`separation`). A step
+/// into blocked ground is refused, a body pushed into a solid is pushed out of
+/// it, and whatever comes of that is clamped to the map and set on the ground.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one body: where, how big, which way and how fast, how long, what pushes it and the ground"
+)]
+pub(crate) fn move_body(
+    at: [f32; 2],
+    radius: f32,
+    direction: [f32; 2],
+    speed: f32,
+    dt: f32,
+    separation: [f32; 2],
+    grid: &NavGrid,
+    solids: &SolidIndex,
+    heights: &TerrainHeights,
+) -> Moved {
+    let blocked = |at: [f32; 2]| grid.cost_at(at) == BLOCKED;
+    let cost = grid.cost_at(at);
+    let (step, in_blocked, stuck) = if cost == BLOCKED {
+        match escape(at, grid.low(), grid.cell_size(), blocked) {
+            Some(out) => (toward(at, out, speed * dt), true, false),
+            None => ([0.0, 0.0], true, true),
+        }
+    } else {
+        let paid = speed / f32::from(cost);
+        (wanted_step(direction, paid, dt, separation), false, false)
+    };
+    let end = advance(at, step, radius, blocked, |p| {
+        solids.push_out(p.into(), radius).into()
+    });
+    let [x, z] = clamp_to_map(end, grid.low(), grid.size());
+    Moved {
+        at: [x, z],
+        ground: heights.height_at([x, z]),
+        in_blocked,
+        stuck,
+    }
 }
 
 /// Counts how the orders end, and says when no unit is under way any more.
