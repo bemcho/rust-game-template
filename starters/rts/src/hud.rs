@@ -45,7 +45,7 @@ pub(crate) struct HudRoot;
 
 /// A line that counts units.
 #[derive(Component, Clone, Copy)]
-enum Count {
+pub(crate) enum Count {
     /// All units, and how many of them are selected.
     All,
     /// The selection, by kind.
@@ -133,6 +133,7 @@ fn spawn_hud(mut commands: Commands) {
                 font.clone(),
                 TextColor(TEXT),
                 TextShadow::default(),
+                Pickable::IGNORE,
             ));
             hud.spawn((Notice::default(), font.clone(), TextColor(NOTICE)));
             hud.spawn((panel, BackgroundColor(PANEL), BorderColor::all(BORDER)))

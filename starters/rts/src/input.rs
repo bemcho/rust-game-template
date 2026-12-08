@@ -375,7 +375,7 @@ pub(crate) mod tests {
     use gt_terrain::{Heightfield, Layout};
 
     use super::*;
-    use crate::hud::{HudRoot, add_hud};
+    use crate::hud::{Count, HudRoot, add_hud};
     use crate::nav::add_nav;
     use crate::scene::tests::some_scene;
     use crate::settings_plugin;
@@ -575,6 +575,8 @@ pub(crate) mod tests {
         }
         assert_eq!(pickable::<HudRoot>(&mut app), Pickable::IGNORE);
         assert_eq!(pickable::<Notice>(&mut app), Pickable::IGNORE);
+        // The corner's count; the panel's line has no `Pickable` of its own.
+        assert_eq!(pickable::<Count>(&mut app), Pickable::IGNORE);
         assert_eq!(pickable::<DragBox>(&mut app), Pickable::IGNORE);
     }
 
