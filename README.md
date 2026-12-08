@@ -12,6 +12,7 @@ no `gt_*` crate depends on another.
 | [`gt_camera`](crates/gt_camera) | An orbit camera rig for the game's own camera, with top-down controls: key and screen-edge panning, per-camera buttons |
 | [`gt_terrain`](crates/gt_terrain) | The ground of a big map from one height function: a height grid built in the background, coarse and fine meshes around a focus, height and slope colours, queries and a ray cast |
 | [`gt_settings`](crates/gt_settings) | A settings file and screen: display, volumes, graphics preset, rebindable keys |
+| [`gt_collision`](crates/gt_collision) | Solid footprints and a spatial index, soft separation between many units, "what is near" queries |
 | [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using five of them; copy it to start a game |
 | [`starters/rts`](starters/rts) | A 4 km map of hills, a mesa and a ridge under a top-down camera; copy it to start a strategy game |
 

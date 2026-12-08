@@ -2998,6 +2998,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_collision"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "gt_gpu"
 version = "0.1.0"
 dependencies = [
