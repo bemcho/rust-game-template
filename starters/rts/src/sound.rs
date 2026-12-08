@@ -1,10 +1,11 @@
-//! The starter's sound: the ears at the camera's focus, the cue clips, and what
-//! each cue the game asks for sounds like. `gt_sound` decides which play.
+//! The starter's sound: the ears at the camera's focus, the cue clips, what each
+//! cue the game asks for sounds like, and the units' arrivals as cues.
+//! `gt_sound` decides which play.
 
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use gt_camera::{OrbitCamera, OrbitCameraSystems};
-use gt_path::PathSystems;
+use gt_path::{Arrived, PathSystems};
 use gt_settings::{BaseVolume, VolumeChannel};
 use gt_sound::{Loudness, PlaySound, SoundPlugin, SoundSystems, ears};
 
@@ -61,7 +62,13 @@ pub(crate) fn add_sound(app: &mut App, args: &[String]) {
     }
     app.add_plugins(SoundPlugin::new())
         .add_systems(Startup, (make_clips, spawn_ears))
-        .add_systems(Update, play_cues.after(PathSystems).before(SoundSystems))
+        .add_systems(
+            Update,
+            (play_arrivals, play_cues)
+                .chain()
+                .after(PathSystems)
+                .before(SoundSystems),
+        )
         .add_systems(
             PostUpdate,
             place_ears
@@ -96,6 +103,22 @@ fn place_ears(
     for mut ears in &mut listeners {
         ears.translation = Vec3::from_array(camera.0.focus);
         ears.rotation = view.rotation;
+    }
+}
+
+/// A cue where each unit whose order ended stands, if it still does.
+fn play_arrivals(
+    mut arrived: MessageReader<Arrived>,
+    units: Query<&GlobalTransform>,
+    mut cues: MessageWriter<Cue>,
+) {
+    for &Arrived { unit, .. } in arrived.read() {
+        if let Ok(at) = units.get(unit) {
+            cues.write(Cue {
+                kind: CueKind::Arrive,
+                at: Some(at.translation()),
+            });
+        }
     }
 }
 
@@ -141,6 +164,8 @@ mod tests {
     use crate::input::Selected;
     use crate::input::tests::{app as input_app, click, frame, mouse, point, unit};
     use crate::play::tests::{app as play_app, run};
+    use crate::sites::PAD;
+    use crate::spawn::{SPACING, spots};
     use crate::tests::{Scratch, key};
 
     /// Adds the starter's sound, with no audio device, to a headless app.
@@ -255,7 +280,11 @@ mod tests {
     fn a_wander_plays_one_order_cue() {
         let mut app = with_sound(play_app("0 spawn 250 0 0; 1 wander"));
         assert_eq!(run(&mut app, 12).len(), 3);
-        assert_eq!(played(&mut app), [CueKind::Order]);
+        // A unit already at its place may have arrived: that depends on when
+        // its plan was done.
+        let mut cues = played(&mut app);
+        cues.retain(|&kind| kind != CueKind::Arrive);
+        assert_eq!(cues, [CueKind::Order]);
     }
 
     #[test]
@@ -306,6 +335,52 @@ mod tests {
             .expect("one pair of ears");
         assert_eq!(ears.translation, Vec3::new(10.0, 2.0, -5.0));
         assert_eq!(ears.rotation, turn);
+    }
+
+    fn unit_at(app: &mut App, at: Vec3) -> Entity {
+        app.world_mut()
+            .spawn((
+                Transform::from_translation(at),
+                GlobalTransform::from_translation(at),
+            ))
+            .id()
+    }
+
+    fn arrive(app: &mut App, units: &[Entity]) {
+        for &unit in units {
+            app.world_mut().write_message(Arrived {
+                unit,
+                held_back: false,
+            });
+        }
+        app.update();
+    }
+
+    #[test]
+    fn five_thousand_arrivals_play_at_most_sixteen() {
+        let scratch = Scratch::new("cue-arrivals");
+        let mut app = app(&scratch);
+        let units: Vec<Entity> = spots(PAD, SPACING)
+            .take(5000)
+            .map(|[x, z]| unit_at(&mut app, Vec3::new(x, 0.0, z)))
+            .collect();
+        for &gone in units.iter().step_by(500) {
+            app.world_mut().despawn(gone);
+        }
+        arrive(&mut app, &units);
+        assert_eq!(app.world().resource::<SoundStats>().requested, 4990);
+        // The 24 voices less the 8 kept for the player's cues.
+        assert_eq!(played(&mut app), [CueKind::Arrive; 16]);
+    }
+
+    #[test]
+    fn arrivals_past_the_reach_play_nothing() {
+        let scratch = Scratch::new("cue-far");
+        let mut app = app(&scratch);
+        let far = unit_at(&mut app, Vec3::new(450.0, 0.0, 0.0));
+        arrive(&mut app, &[far]);
+        assert_eq!(app.world().resource::<SoundStats>().culled, 1);
+        assert_eq!(played(&mut app), []);
     }
 
     #[test]
