@@ -1,0 +1,12 @@
+[package]
+name = "gt_sound"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_asset", "bevy_audio", "bevy_log"] }
+
+[dev-dependencies]
+# Pins the pan direction against rodio itself; keep on Bevy's rodio version.
+rodio = { version = "0.22", default-features = false }

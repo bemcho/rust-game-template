@@ -3013,6 +3013,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_hud"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "gt_map"
 version = "0.1.0"
 dependencies = [
@@ -3045,6 +3052,14 @@ dependencies = [
 
 [[package]]
 name = "gt_settings"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "rodio",
+]
+
+[[package]]
+name = "gt_sound"
 version = "0.1.0"
 dependencies = [
  "bevy",

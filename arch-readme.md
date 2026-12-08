@@ -423,6 +423,84 @@ The doc comments there are the reference; this is the map.
   exhaustive coverage for planning time and memory; measure before adding
   complexity.
 
+### `gt_hud`: the input stack and a notice line
+
+| | |
+|---|---|
+| Plugin | `HudPlugin` |
+| Read | `WorldInput { pointer, keys }` |
+| Hooks | `pointer_on_world()`, `keys_on_world()`, `HudSystems::{Input, Notices}` |
+| Components | `Notice { hold, fade }` (3 s and 0.5 s) |
+| Flags | none |
+
+- **The rule** ([UI layers and input](#ui-layers-and-input)): the top-most area
+  under the pointer gets it, and the world is below every area; a press stays
+  where it began until the button is released; keys have no area, so a layer
+  that covers the window holds them.
+- Bevy runs that stack: picking for the pointer, where the world is the primary
+  window and everything that is not UI (the sprites and meshes picking hits);
+  its `PointerState` for the press; `InputFocus` for the keys. Observers
+  and `bevy_ui_widgets` are on it already. `gt_hud` answers only the systems
+  that **poll** `ButtonInput` or the mouse: put `.run_if(pointer_on_world())` or
+  `.run_if(keys_on_world())` on them.
+- It needs the `picking` feature (part of `3d`) with window picking on, and
+  `InputFocusPlugin` (in `DefaultPlugins`, as the crate turns on
+  `bevy_input_focus`). The crate turns on `ui_picking` itself: without that
+  backend no panel would cover the world, and nothing would warn.
+- Every layout-only node needs `Pickable::IGNORE`, or it covers the world.
+- `keys` is read in `PreUpdate`, before Bevy dispatches the key events: a layer
+  that closes on this frame's Escape does not hand that Escape to the world, and
+  a focus set later counts from the next frame.
+- A `Notice` is a text node of the game's. It shows when its text is written
+  (`text.0 = ..`; `set_if_neq` does not show the same text again), fades and
+  hides, at the alpha its `TextColor` was spawned with. It lets the pointer
+  through. Empty text hides it at once.
+
+### `gt_sound`: one distance law and a voice budget
+
+| | |
+|---|---|
+| Plugin | `SoundPlugin { voices, reserve, merge_radius, merge_window, voice_life }` (`new()`: 24, 8, 16 m, 100 ms, 3 s) |
+| Send | `PlaySound` (`flat`, `at`) |
+| Components | `Voice` (on every voice the crate spawns), `Loudness` |
+| Read | `SoundStats` |
+| Hooks | the `SoundSystems` set (`Update`), `ears(gap)` |
+| Also | `gain(distance, reach)` |
+| Flags | none |
+
+- **The law** of every positional sound: full volume inside reach / 8, inverse
+  distance after it, a smooth cut over the last 30 % of the reach, silent at
+  and past it (`gain(r / 2, r)` = 0.25, `gain(0.7 r, r)` = 1 / 5.6,
+  `gain(0.99 r, r)` < 0.01). Each positional voice gets a `SpatialScale` of
+  1 / reach, which keeps rodio's own falloff at 1 inside the reach: rodio only
+  pans. The loudness is fixed when the voice starts.
+- **The budget**, each frame: cull what is out of reach or malformed; merge
+  the same clip in the same 16 m cell (flat sounds: the same clip) into the
+  loudest, or into a voice of theirs started within the 100 ms window; sort by
+  priority, then distance; start while voices are free. Priority 0 gets at
+  most `voices - reserve`, so a crowd cannot starve a cue. The merge ignores
+  priority: a cue that keeps its reserve uses its own clip.
+- **Order and pause:** send `.before(SoundSystems)`; a later `PlaySound` plays
+  next frame. Hold the set to pause
+  (`configure_sets(Update, SoundSystems.run_if(..))`): held, nothing is read,
+  spawned or expired, and playing voices finish. Voices expire at `voice_life`
+  on real time, also with no audio device.
+- **The listener** is one `SpatialListener`, put where the game hears from and
+  built with `ears(gap)`, because rodio 0.22 swaps the channels. With none, or
+  several, positional sounds are culled.
+- **The game supplies** the clips (`AudioSource` plays only with a codec
+  feature such as `wav`; the `3d` profile has none), reaches, priorities and
+  volumes.
+- **With `gt_settings`**, which overwrites `PlaybackSettings::volume` of a
+  pending sound, the game copies each voice's `Loudness` to `BaseVolume`:
+
+  ```rust
+  app.add_observer(|add: On<Add<Loudness>>, loud: Query<&Loudness>, mut commands: Commands| {
+      let Ok(l) = loud.get(add.entity) else { return };
+      commands.entity(add.entity).insert((BaseVolume(l.0), VolumeChannel("effects".into())));
+  });
+  ```
+
 ### `gt_map`: minimap and full map
 
 | | |
@@ -522,10 +600,49 @@ update the `keep` pattern.
   presets and the system acting on `PresetChanged`, the first run's `Defaults`,
   your `game.*` values, the screen's `ScreenStyle`, what sends `OpenSettings`
   and what is held by `settings_closed()`.
+- Your sounds: the clips, reaches, priorities and volumes, where the listener
+  sits, and the `Loudness` observer with its volume channel.
 - The camera you spawn, and when the rig is held.
 - The minimap's node, the dots' colours, the background's colour function and
   what a `MapClicked` does.
 - Your own plugins, content and menus.
+
+## UI layers and input
+
+UI is one stack, and the top gets the input, over its own area only:
+
+1. **The world**, at the bottom.
+2. **Partial layers**: HUD panels, a minimap. They take the pointer over their
+   area and let the keys through.
+3. **Covering layers**: a settings screen, a full map. Their area is the window,
+   and they hold the keys. There is no modal flag: covering the window is being
+   modal.
+
+What a layer does, through Bevy's types only, so that crates need not know each
+other:
+
+- **Area.** Its root and panels carry no `Pickable`, so they block what is below.
+  Layout-only nodes, a full-window HUD root and a selection box among them,
+  carry `Pickable::IGNORE`.
+- **A covering layer** remembers `InputFocus` on opening and sets it to its
+  root; on closing it restores it, if that entity is still alive. It closes on
+  Escape, through an `On<FocusedInput<KeyboardInput>>` observer on the root or by
+  reading the keys while it is focused. Its root needs a `TabIndex`:
+  `bevy_ui_widgets` (in `DefaultPlugins` where the feature is on) clears the
+  focus on a click that finds none on the way up.
+- **A partial layer** takes no focus and gives its buttons no `TabIndex`, or a
+  clicked button would take the keys. A text input is the exception: it holds
+  them while focused.
+- **No layer consumes input** (no clearing or resetting `ButtonInput`). A layer
+  that polls asks `WorldInput` or its own picking hit.
+
+| Layer | Pointer | Keys | Today |
+|---|---|---|---|
+| World (game systems, `gt_camera`) | `pointer_on_world()` on selection and orders | `keys_on_world()` on `OrbitCameraSystems` and the readers of `Actions` | Not wired: no starter uses `gt_hud`; they hold their input with `settings_closed()` |
+| Game HUD | Its nodes block; buttons are `bevy_ui_widgets` | Pass down | No starter has one |
+| `gt_map` minimap | Its panel blocks | Pass down | Not in the workspace |
+| `gt_map` full map | Covers the window | Takes focus, Escape closes | Not in the workspace |
+| `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Blocks the pointer, but takes no focus: `keys_on_world()` stays true under it, so keep `settings_closed()` on world input |
 
 ## How to add a stock crate
 
@@ -582,7 +699,9 @@ the new version. The workspace is shaped for this:
    so the next one is faster.
 
 Besides that: move `wgpu-types` in the root `Cargo.toml` to the wgpu version the
-new Bevy uses (and `gt_settings`' `rodio` dev-dependency to its rodio version),
+new Bevy uses (and the `rodio` dev-dependencies of `gt_settings` and `gt_sound`
+to its rodio version; `gt_sound`'s test `rodio_swaps_the_channels` tells whether
+`ears` must still swap them),
 and `gt_terrain`'s offline shader check (`crates/gt_terrain/tests/ground_shader.rs`,
 which compiles `ground.wesl` with Bevy's own modules from the cargo registry):
 set its `BEVY` constant to the new version (the test
@@ -602,6 +721,9 @@ files of `gt_gpu` and `gt_settings` to change too. Two known spots in
 - The settings file holds `KeyCode` names. A renamed variant fails the test
   `every_key_name_is_pinned`; keep reading the old name, or players lose that
   binding.
+
+`gt_hud` reads `HoverMap`, `PointerState` and `InputFocus`; a rename fails its
+tests.
 
 `gt_collision`'s overlay is behind its `gizmos` feature, which the gate does not
 turn on. Check it too:
