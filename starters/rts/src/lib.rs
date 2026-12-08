@@ -2,16 +2,21 @@
 //! starter. Make it your own here; `main.rs` only starts the app.
 
 mod buildings;
+mod cues;
+mod hud;
 mod input;
+mod intro;
 mod land;
 mod minimap;
 mod motion;
 mod nav;
 mod play;
+mod scene;
 mod script;
 mod select;
 mod show;
 pub mod sites;
+mod sound;
 mod spawn;
 mod units;
 mod walk;
@@ -27,7 +32,9 @@ use gt_camera::{
     OrbitControls, PanKeys,
 };
 use gt_collision::CollisionPlugin;
+use gt_cutscene::{CutsceneCamera, CutsceneSystems, cutscene_idle};
 use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
+use gt_hud::{keys_on_world, pointer_on_world};
 use gt_map::{MapCamera, MapStats, map_closed};
 use gt_path::PathPlugin;
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
@@ -38,11 +45,14 @@ use gt_settings::{
 use gt_terrain::{Layout, TerrainFocus, TerrainHeights, TerrainPlugin};
 
 use crate::buildings::add_buildings;
+use crate::hud::add_hud;
 use crate::input::add_input;
 use crate::minimap::ClickedFocus;
 use crate::nav::{GridReady, add_nav};
 use crate::play::add_play;
+use crate::scene::add_intro;
 use crate::show::{COLUMNS, add_show};
+use crate::sound::{CHANNEL, add_sound};
 use crate::units::add_units;
 
 /// Names the data folder: `<data>/<GAME_ID>/`, with `settings.txt`.
@@ -89,6 +99,8 @@ pub enum Action {
     Build,
     /// Removes the building under the pointer.
     Raze,
+    /// Stops the selected units.
+    Stop,
 }
 
 /// The starter's own work that runs before `gt_path` plans a frame: the walk
@@ -160,24 +172,28 @@ impl Plugin for RtsPlugin {
         add_units(app);
         add_play(app, events);
         add_input(app);
+        add_hud(app);
         minimap::add_minimap(app, args);
         add_show(app, args);
-        // The settings screen takes the mouse and keys, so the camera takes none.
+        add_sound(app, args);
+        add_intro(app, args);
+        // A layer covering the window takes the mouse and keys, so the camera
+        // takes none; over a HUD panel or the minimap the mouse is theirs.
         app.configure_sets(
             PostUpdate,
             (
                 OrbitCameraSystems
                     .run_if(settings_closed())
-                    .run_if(map_closed()),
-                OrbitCameraMouse.run_if(minimap::world_pointer()),
+                    .run_if(map_closed())
+                    .run_if(keys_on_world()),
+                OrbitCameraMouse.run_if(pointer_on_world()),
             ),
         );
     }
 }
 
-/// The settings: the actions and their default keys, a volume channel (this
-/// starter plays no sound), the quality ladder's rungs as graphics presets and
-/// the first run's window.
+/// The settings: the actions and their default keys, the cues' volume channel,
+/// the quality ladder's rungs as graphics presets and the first run's window.
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
     SettingsPlugin::from_args(args, GAME_ID)
         .action("jump", Action::Jump, Binding::Key(KeyCode::KeyJ))
@@ -187,12 +203,14 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .action("settings", Action::Settings, Binding::Key(KeyCode::Escape))
         .action("build", Action::Build, Binding::Key(KeyCode::KeyB))
         .action("raze", Action::Raze, Binding::Key(KeyCode::KeyX))
+        .action("stop", Action::Stop, Binding::Key(KeyCode::KeyH))
+        .label("stop", "Stop the selection")
         .label("build", "Place a building")
         .label("raze", "Remove a building")
         .label("jump", "Jump 1.5 km")
         .label("whole_map", "Whole map")
         .label("settings", "Settings")
-        .volume_channel("effects", "Effects")
+        .volume_channel(CHANNEL, "Effects")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .defaults(Defaults {
             display: DisplaySettings {
@@ -215,6 +233,8 @@ fn add_view_systems(app: &mut App) {
         Update,
         (jump.run_if(map_closed()), open_settings)
             .run_if(settings_closed())
+            .run_if(keys_on_world())
+            .run_if(cutscene_idle())
             .run_if(in_state(AppState::Playing)),
     )
     .add_systems(
@@ -228,7 +248,9 @@ fn add_view_systems(app: &mut App) {
         PostUpdate,
         place_ring
             .after(OrbitCameraSystems)
+            .after(CutsceneSystems::Roll)
             .before(TransformSystems::Propagate)
+            .run_if(cutscene_idle())
             .run_if(in_state(AppState::Playing)),
     );
 }
@@ -329,6 +351,7 @@ fn spawn_scene(
             ..default()
         }),
         OrbitCamera(start_orbit()),
+        CutsceneCamera,
         controls.0,
     ));
     // `MapStats` is there only with `gt_map` installed, not under `--no-map`.
@@ -517,7 +540,9 @@ mod tests {
 
     use bevy::input::keyboard::{Key, KeyboardInput};
     use bevy::input::{ButtonState, InputPlugin};
+    use bevy::input_focus::InputFocus;
     use bevy::state::app::StatesPlugin;
+    use gt_hud::HudPlugin;
     use gt_settings::{Bindings, SettingsOpen};
     use gt_terrain::{Heightfield, Layout};
 
@@ -559,6 +584,22 @@ mod tests {
         };
         assert_eq!(edge(&["rts"]), Some(8.0));
         assert_eq!(edge(&["rts", "--agent-playtest"]), None);
+    }
+
+    /// The queue's walks must not play through the speakers, and only the
+    /// intro's own walk sits through the intro.
+    #[test]
+    fn the_queue_walks_are_silent_and_skip_the_intro() {
+        let walks: Vec<&str> = include_str!("../../../pwq.json")
+            .lines()
+            .filter(|line| line.contains("walk.sh") && line.contains("-b target/playtest/rts "))
+            .collect();
+        assert!(walks.len() >= 9, "{}", walks.len());
+        for walk in walks {
+            assert!(walk.contains(" -A "), "{walk}");
+            let intro = walk.contains(" -t rts-intro ");
+            assert_ne!(walk.contains(" --no-intro"), intro, "{walk}");
+        }
     }
 
     fn plane(p: [f32; 2]) -> f32 {
@@ -666,6 +707,11 @@ mod tests {
     /// them, on a scratch settings file, with the camera at the start of a game
     /// and the marker; returns the marker's entity.
     fn view_app(scratch: &Scratch) -> (App, Entity) {
+        view_app_with(scratch, |_| {})
+    }
+
+    /// [`view_app`] with more added to it before its first update.
+    pub(super) fn view_app_with(scratch: &Scratch, add: impl FnOnce(&mut App)) -> (App, Entity) {
         let file = scratch.0.join("settings.txt");
         let args = ["rts", "--settings", file.to_str().expect("UTF-8")];
         let mut app = App::new();
@@ -675,14 +721,20 @@ mod tests {
             InputPlugin,
             TransformPlugin,
             OrbitCameraPlugin::default(),
+            HudPlugin,
         ))
         .add_plugins(settings_plugin(args.map(String::from).to_vec()))
         .insert_resource(plane_heights())
         .insert_state(AppState::Playing);
         add_view_systems(&mut app);
+        add(&mut app);
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
-        app.world_mut()
-            .spawn((orbit_at([0.0; 3]), Camera3d::default(), controls(&[])));
+        app.world_mut().spawn((
+            orbit_at([0.0; 3]),
+            Camera3d::default(),
+            CutsceneCamera,
+            controls(&[]),
+        ));
         app.world_mut()
             .spawn((Ring, Transform::default(), Visibility::Hidden));
         let marker = app
@@ -735,6 +787,7 @@ mod tests {
             (Action::Settings, KeyCode::Escape),
             (Action::Build, KeyCode::KeyB),
             (Action::Raze, KeyCode::KeyX),
+            (Action::Stop, KeyCode::KeyH),
         ] {
             assert_eq!(bindings.binding(action), Binding::Key(key_code));
         }
@@ -768,6 +821,21 @@ mod tests {
         assert_eq!(radius(&app), fine_radius(view.distance * view.pitch.sin()));
         key(&mut app, KeyCode::Home, ButtonState::Released);
         app.update();
+    }
+
+    #[test]
+    fn keys_held_by_a_focused_layer_do_not_reach_the_actions() {
+        let scratch = Scratch::new("keys-held");
+        let (mut app, _) = view_app(&scratch);
+        let layer = app.world_mut().spawn_empty().id();
+        app.insert_resource(InputFocus::from_entity(layer));
+        tap(&mut app, KeyCode::KeyJ);
+        assert_eq!(orbit(&mut app).focus[0], 0.0);
+
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        tap(&mut app, KeyCode::KeyJ);
+        // Back past the edge of this small map, where the focus stays.
+        assert_eq!(orbit(&mut app).focus[0], -256.0);
     }
 
     #[test]

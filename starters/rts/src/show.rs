@@ -9,6 +9,7 @@ use gt_gpu::{GpuFrameTime, GpuQuality};
 use gt_map::{MapStats, MapSystems};
 use gt_path::{NavOrder, NavStats, PathSystems};
 use gt_playtest::{FrameTraceSystems, TraceColumns};
+use gt_sound::SoundStats;
 use gt_terrain::{TerrainHeights, TerrainStats, TerrainSystems};
 
 use crate::nav::{RefillStats, millis_since};
@@ -17,7 +18,7 @@ use crate::{AppState, BeforePathPlanning};
 
 /// The `--trace-frames` columns, in the order they are written: the frame and
 /// the GPU first, then what the world held, then what the CPU spent, then what
-/// the movement did.
+/// the movement did, then the map and the sound.
 pub(crate) const COLUMNS: &[&str] = &[
     "frame_ms",
     "gpu_ms",
@@ -42,6 +43,9 @@ pub(crate) const COLUMNS: &[&str] = &[
     "stuck",
     "map_ms",
     "map_dots",
+    "sound_ms",
+    "sound_requested",
+    "voices",
 ];
 
 /// The flag that draws the paths the units are following.
@@ -186,6 +190,7 @@ fn fill_trace_columns(
     moves: Res<MoveStats>,
     refill: Res<RefillStats>,
     map: Option<Res<MapStats>>,
+    sound: Option<Res<SoundStats>>,
     ordered: Query<(), With<NavOrder>>,
     spans: Res<Spans>,
     mut columns: ResMut<TraceColumns>,
@@ -228,6 +233,12 @@ fn fill_trace_columns(
     let map = map.as_deref().copied().unwrap_or_default();
     columns.set("map_ms", format_args!("{:.2}", map.paint_ms));
     columns.set("map_dots", map.dots);
+    // Empty under `--no-sound`.
+    if let Some(sound) = sound {
+        columns.set("sound_ms", format_args!("{:.3}", sound.pick_ms));
+        columns.set("sound_requested", sound.requested);
+        columns.set("voices", sound.voices);
+    }
 }
 
 /// Draws each planned path once, 0.6 m over the ground: units of one order
@@ -351,8 +362,29 @@ mod tests {
                 "stuck",
                 "map_ms",
                 "map_dots",
+                "sound_ms",
+                "sound_requested",
+                "voices",
             ]
         );
+    }
+
+    #[test]
+    fn sound_columns_are_empty_without_sound() {
+        let scratch = Scratch::new("sound-columns");
+        let (mut app, path) = trace_app(&scratch, &[], |_| {});
+        app.update();
+        app.insert_resource(SoundStats {
+            requested: 5000,
+            voices: 16,
+            pick_ms: 0.25,
+            ..default()
+        });
+        app.update();
+        let rows = rows(&path);
+        let sound = |row| ["sound_ms", "sound_requested", "voices"].map(|name| cell(row, name));
+        assert_eq!(sound(&rows[0]), ["", "", ""]);
+        assert_eq!(sound(&rows[1]), ["0.250", "5000", "16"]);
     }
 
     #[test]

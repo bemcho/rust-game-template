@@ -2,18 +2,21 @@
 
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
-use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 use gt_camera::OrbitCamera;
 use gt_collision::{SolidIndex, UnitIndex};
+use gt_cutscene::cutscene_idle;
+use gt_hud::{WorldInput, keys_on_world, pointer_on_world};
 use gt_path::{MoveOrder, PathSystems};
 use gt_settings::{Actions, settings_closed};
 use gt_terrain::TerrainHeights;
 
 use crate::buildings::{Building, BuildingLook, building_at, spawn_building};
-use crate::minimap::world_pointer;
+use crate::cues::CueKind;
+use crate::hud::HudNote;
 use crate::select::{PICK_SLACK, in_box, is_drag, pick};
 use crate::sites::Site;
+use crate::sound::Cue;
 use crate::units::{UnitKind, UnitLook};
 use crate::{Action, AppState, BeforePathPlanning, FAR_PLANE};
 
@@ -48,29 +51,39 @@ pub(crate) fn add_input(app: &mut App) {
             .in_set(BeforePathPlanning)
             .run_if(in_state(AppState::Playing))
             .run_if(settings_closed())
-            .run_if(world_pointer()),
+            .run_if(cutscene_idle())
+            .run_if(keys_on_world()),
     );
 }
 
 /// The interaction systems can also run with a supplied pointer in headless tests.
+///
+/// A cut scene or a layer covering the window holds all of them. Orders and buildings also
+/// need the pointer on the world; `select` asks about it at the press only, so a
+/// drag begun on the world ends wherever it is let go.
 fn add_interactions(app: &mut App) {
     app.init_resource::<Pointer>()
         .add_systems(Startup, make_drag_box)
         .add_systems(
             Update,
             (
-                select,
-                order_selected,
-                build_at_pointer,
-                raze_at_pointer,
+                (
+                    select,
+                    (order_selected, build_at_pointer, raze_at_pointer)
+                        .chain()
+                        .run_if(pointer_on_world()),
+                )
+                    .chain()
+                    .run_if(settings_closed())
+                    .run_if(cutscene_idle())
+                    .run_if(keys_on_world()),
+                // Also after the HUD's buttons change the selection.
                 show_selected,
             )
                 .chain()
                 .before(PathSystems)
                 .in_set(BeforePathPlanning)
-                .run_if(in_state(AppState::Playing))
-                .run_if(settings_closed())
-                .run_if(world_pointer()),
+                .run_if(in_state(AppState::Playing)),
         )
         .add_systems(
             Update,
@@ -78,7 +91,9 @@ fn add_interactions(app: &mut App) {
                 .before(select)
                 .in_set(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing))
-                .run_if(not(settings_closed().and_then(world_pointer()))),
+                .run_if(not(settings_closed()
+                    .and_then(cutscene_idle())
+                    .and_then(keys_on_world()))),
         );
 }
 
@@ -107,11 +122,12 @@ fn make_drag_box(mut commands: Commands) {
             ..default()
         },
         BorderColor::all(Color::srgb(0.9, 0.9, 0.8)),
-        FocusPolicy::Pass,
+        Pickable::IGNORE,
     ));
 }
 
-/// A map or settings screen interrupts a gesture; don't finish it on the other side.
+/// A map, a settings screen or a cut scene interrupts a gesture; don't finish
+/// it on the other side.
 fn cancel_drag(mut boxes: Query<(&mut DragBox, &mut Node)>) {
     for (mut drag, mut node) in &mut boxes {
         if drag.0.is_some() {
@@ -130,18 +146,20 @@ fn cancel_drag(mut boxes: Query<(&mut DragBox, &mut Node)>) {
 fn select(
     mut commands: Commands,
     pointer: Res<Pointer>,
+    world: Res<WorldInput>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     index: Res<UnitIndex>,
     units: Query<(Entity, &GlobalTransform, Has<Selected>), With<UnitKind>>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     mut boxes: Query<(&mut DragBox, &mut Node)>,
+    mut cues: MessageWriter<Cue>,
 ) {
     let Ok((mut drag, mut node)) = boxes.single_mut() else {
         return;
     };
     if mouse.just_pressed(MouseButton::Left) {
-        drag.0 = pointer.screen;
+        drag.0 = pointer.screen.filter(|_| world.pointer);
     }
     let corners = drag.0.zip(pointer.screen);
     if mouse.pressed(MouseButton::Left)
@@ -201,6 +219,7 @@ fn select(
     }
     if changed {
         info!("Selected {count} units");
+        cues.write(Cue::flat(CueKind::Select));
     }
 }
 
@@ -209,32 +228,44 @@ fn order_selected(
     mouse: Res<ButtonInput<MouseButton>>,
     selected: Query<Entity, (With<UnitKind>, With<Selected>)>,
     mut orders: MessageWriter<MoveOrder>,
+    mut notes: MessageWriter<HudNote>,
+    mut cues: MessageWriter<Cue>,
 ) {
     if !mouse.just_pressed(MouseButton::Right) {
         return;
     }
     let Some(to) = pointer.ground else {
+        cues.write(Cue::flat(CueKind::Refused));
         return;
     };
-    send_order(to, &selected, &mut orders);
+    send_order(to, &selected, &mut orders, &mut notes, &mut cues);
 }
 
-/// Send and log the same selection order for world and map clicks.
+/// Send, log and cue the same selection order for world and map clicks.
 pub(crate) fn send_order(
     to: Vec2,
     selected: &Query<Entity, (With<UnitKind>, With<Selected>)>,
     orders: &mut MessageWriter<MoveOrder>,
+    notes: &mut MessageWriter<HudNote>,
+    cues: &mut MessageWriter<Cue>,
 ) {
     let mut units: Vec<_> = selected.iter().collect();
     if units.is_empty() {
+        cues.write(Cue::flat(CueKind::Refused));
         return;
     }
     units.sort_unstable();
     let [x, z] = to.to_array();
     info!("Ordered {} units to ({x:.0}, {z:.0})", units.len());
+    notes.write(HudNote(format!("Ordered {} units", units.len())));
     orders.write(MoveOrder { units, to });
+    cues.write(Cue::flat(CueKind::Order));
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the building, its notice and its cue"
+)]
 fn build_at_pointer(
     actions: Res<Actions<Action>>,
     pointer: Res<Pointer>,
@@ -242,11 +273,14 @@ fn build_at_pointer(
     mut meshes: ResMut<Assets<Mesh>>,
     look: Option<Res<BuildingLook>>,
     heights: Res<TerrainHeights>,
+    mut notes: MessageWriter<HudNote>,
+    mut cues: MessageWriter<Cue>,
 ) {
     if !actions.just_pressed(Action::Build) {
         return;
     }
     let Some(ground) = pointer.ground else {
+        cues.write(Cue::flat(CueKind::Refused));
         return;
     };
     let at = ground.to_array();
@@ -263,6 +297,8 @@ fn build_at_pointer(
     );
     let [x, z] = at;
     info!("Placed a building at ({x:.0}, {z:.0})");
+    notes.write(HudNote("Placed a building".into()));
+    cues.write(Cue::flat(CueKind::Build));
 }
 
 fn raze_at_pointer(
@@ -271,11 +307,14 @@ fn raze_at_pointer(
     mut commands: Commands,
     solids: Res<SolidIndex>,
     buildings: Query<(), With<Building>>,
+    mut notes: MessageWriter<HudNote>,
+    mut cues: MessageWriter<Cue>,
 ) {
     if !actions.just_pressed(Action::Raze) {
         return;
     }
     let Some(ground) = pointer.ground else {
+        cues.write(Cue::flat(CueKind::Refused));
         return;
     };
     let [x, z] = ground.to_array();
@@ -283,8 +322,13 @@ fn raze_at_pointer(
         Some(building) => {
             commands.entity(building).despawn();
             info!("Removed a building at ({x:.0}, {z:.0})");
+            notes.write(HudNote("Removed a building".into()));
+            cues.write(Cue::flat(CueKind::Raze));
         }
-        None => warn!("No building at ({x:.0}, {z:.0})"),
+        None => {
+            warn!("No building at ({x:.0}, {z:.0})");
+            cues.write(Cue::flat(CueKind::Refused));
+        }
     }
 }
 
@@ -314,24 +358,31 @@ fn show_selected(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input::{ButtonState, InputPlugin};
+    use bevy::picking::backend::HitData;
+    use bevy::picking::events::PointerState;
+    use bevy::picking::hover::HoverMap;
+    use bevy::picking::pointer::PointerId;
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use gt_collision::{CollisionPlugin, Shape, Solid};
+    use gt_hud::Notice;
     use gt_path::PathPlugin;
     use gt_terrain::{Heightfield, Layout};
 
     use super::*;
+    use crate::hud::{Count, HudRoot, add_hud};
     use crate::nav::add_nav;
+    use crate::scene::tests::some_scene;
     use crate::settings_plugin;
     use crate::tests::{Scratch, key};
     use crate::units::{add_units, unit_bundle};
 
-    fn app(scratch: &Scratch) -> App {
+    pub(crate) fn app(scratch: &Scratch) -> App {
         let map = Layout {
             size: 128.0,
             ..Layout::default()
@@ -352,13 +403,15 @@ mod tests {
         .init_resource::<Assets<Mesh>>()
         .insert_resource(TerrainHeights(Heightfield::build(map, &|_| 0.0)))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.add_message::<Cue>();
         add_nav(&mut app);
         add_units(&mut app);
+        add_hud(&mut app);
         add_interactions(&mut app);
         app
     }
 
-    fn unit(app: &mut App, ground: Vec2) -> Entity {
+    pub(crate) fn unit(app: &mut App, ground: Vec2) -> Entity {
         app.world_mut()
             .spawn(unit_bundle(
                 UnitKind::Small,
@@ -367,7 +420,7 @@ mod tests {
             .id()
     }
 
-    fn point(app: &mut App, ground: Option<Vec2>) {
+    pub(crate) fn point(app: &mut App, ground: Option<Vec2>) {
         *app.world_mut().resource_mut::<Pointer>() = Pointer {
             screen: Some(Vec2::new(100.0, 100.0)),
             ground,
@@ -390,7 +443,7 @@ mod tests {
             != Display::None
     }
 
-    fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
+    pub(crate) fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
         app.world_mut().write_message(MouseButtonInput {
             button,
             state,
@@ -398,7 +451,7 @@ mod tests {
         });
     }
 
-    fn frame(app: &mut App) -> Vec<MoveOrder> {
+    pub(crate) fn frame(app: &mut App) -> Vec<MoveOrder> {
         app.update();
         app.world_mut()
             .resource_mut::<Messages<MoveOrder>>()
@@ -406,7 +459,7 @@ mod tests {
             .collect()
     }
 
-    fn click(app: &mut App, point_at: Vec2) {
+    pub(crate) fn click(app: &mut App, point_at: Vec2) {
         point(app, Some(point_at));
         mouse(app, MouseButton::Left, ButtonState::Pressed);
         assert!(frame(app).is_empty());
@@ -414,7 +467,7 @@ mod tests {
         assert!(frame(app).is_empty());
     }
 
-    fn selected(app: &mut App) -> Vec<Entity> {
+    pub(crate) fn selected(app: &mut App) -> Vec<Entity> {
         let world = app.world_mut();
         let mut selected: Vec<_> = world
             .query_filtered::<Entity, With<Selected>>()
@@ -444,19 +497,87 @@ mod tests {
         assert_eq!(selected(&mut app), both);
     }
 
+    /// What picking finds on top under the mouse.
+    fn hover(app: &mut App, entity: Entity) {
+        let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+        app.world_mut()
+            .resource_mut::<HoverMap>()
+            .insert(PointerId::Mouse, [(entity, hit)].into_iter().collect());
+    }
+
+    /// Picking's data and a window, which is the world, with a node over a part
+    /// of it, as the HUD's panel and the minimap are.
+    fn layers(app: &mut App) -> (Entity, Entity) {
+        app.init_resource::<HoverMap>()
+            .init_resource::<PointerState>();
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let panel = app.world_mut().spawn(Node::default()).id();
+        (window, panel)
+    }
+
     #[test]
-    fn selection_waits_while_the_pointer_is_on_the_map() {
-        let scratch = Scratch::new("select-map");
+    fn a_click_over_the_hud_selects_nothing() {
+        let scratch = Scratch::new("select-hud");
         let mut app = app(&scratch);
+        let (window, panel) = layers(&mut app);
         let a = unit(&mut app, Vec2::ZERO);
-        unit(&mut app, Vec2::new(10.0, 0.0));
+        let b = unit(&mut app, Vec2::new(10.0, 0.0));
         app.world_mut().entity_mut(a).insert(Selected);
-        app.insert_resource(gt_map::MapPointer {
-            panel: Some(gt_map::MapPanel::Minimap),
-            at: Some(Vec2::new(10.0, 0.0)),
-        });
+        hover(&mut app, panel);
         click(&mut app, Vec2::new(10.0, 0.0));
         assert_eq!(selected(&mut app), [a]);
+        // Nor does it order or build.
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        key(&mut app, KeyCode::KeyB, ButtonState::Pressed);
+        assert!(frame(&mut app).is_empty());
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Building>().iter(world).count(), 0);
+        // The same click over the world selects.
+        hover(&mut app, window);
+        click(&mut app, Vec2::new(10.0, 0.0));
+        assert_eq!(selected(&mut app), [b]);
+    }
+
+    #[test]
+    fn a_press_says_whose_click_it_is_wherever_it_is_let_go() {
+        let scratch = Scratch::new("select-release");
+        let mut app = app(&scratch);
+        let (window, panel) = layers(&mut app);
+        let a = unit(&mut app, Vec2::ZERO);
+        let b = unit(&mut app, Vec2::new(10.0, 0.0));
+        let mut press_and_release = |ground, from, to| {
+            point(&mut app, Some(ground));
+            hover(&mut app, from);
+            mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+            frame(&mut app);
+            hover(&mut app, to);
+            mouse(&mut app, MouseButton::Left, ButtonState::Released);
+            frame(&mut app);
+            selected(&mut app)
+        };
+        assert_eq!(press_and_release(Vec2::ZERO, window, panel), [a]);
+        assert_eq!(press_and_release(Vec2::new(10.0, 0.0), panel, window), [a]);
+        assert_eq!(press_and_release(Vec2::new(10.0, 0.0), window, window), [b]);
+    }
+
+    #[test]
+    fn the_hud_root_and_the_box_let_the_pointer_through() {
+        let scratch = Scratch::new("hud-pickable");
+        let mut app = app(&scratch);
+        app.update();
+        fn pickable<C: Component>(app: &mut App) -> Pickable {
+            let world = app.world_mut();
+            let mut query = world.query_filtered::<&Pickable, With<C>>();
+            *query.single(world).expect("one, with a Pickable")
+        }
+        assert_eq!(pickable::<HudRoot>(&mut app), Pickable::IGNORE);
+        assert_eq!(pickable::<Notice>(&mut app), Pickable::IGNORE);
+        // The corner's count; the panel's line has no `Pickable` of its own.
+        assert_eq!(pickable::<Count>(&mut app), Pickable::IGNORE);
+        assert_eq!(pickable::<DragBox>(&mut app), Pickable::IGNORE);
     }
 
     #[test]
@@ -540,6 +661,23 @@ mod tests {
         assert!(frame(&mut app).is_empty());
         assert!(!drag_box_visible(&mut app));
         assert_eq!(selected(&mut app), [a]);
+    }
+
+    #[test]
+    fn a_cut_scene_holds_pointer_actions() {
+        let scratch = Scratch::new("input-scene");
+        let mut app = app(&scratch);
+        let a = unit(&mut app, Vec2::ZERO);
+        app.world_mut().entity_mut(a).insert(Selected);
+        app.insert_resource(some_scene());
+        point(&mut app, Some(Vec2::new(20.0, 20.0)));
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        key(&mut app, KeyCode::KeyB, ButtonState::Pressed);
+        assert!(frame(&mut app).is_empty());
+        click(&mut app, Vec2::new(30.0, 30.0));
+        assert_eq!(selected(&mut app), [a]);
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Building>().iter(world).count(), 0);
     }
 
     #[test]
