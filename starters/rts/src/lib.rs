@@ -623,18 +623,19 @@ mod tests {
         assert!(at(&app).abs_diff_eq(expected, 1e-4), "{}", at(&app));
     }
 
-    /// A settings file of the test's own, removed when the test ends.
+    /// A folder of the test's own, removed when the test ends.
     pub(super) struct Scratch(
-        /// Directory for the test's settings file.
+        /// Directory for the files the test writes.
         pub(super) PathBuf,
     );
 
     impl Scratch {
-        /// A fresh directory named for the test.
+        /// A fresh, empty directory named for the test.
         pub(super) fn new(test: &str) -> Self {
             let name = format!("rts-{}-{test}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("a scratch folder");
             Self(dir)
         }
     }
