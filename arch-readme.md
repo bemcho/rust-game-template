@@ -637,12 +637,13 @@ with the default units beside it and the town to the side.
 **Keys.** W, A, S, D or the window's edge pan, the middle button turns, the
 wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames
 the whole map centred and nearly top-down and again restores the view before it
-(a focus moved in the overview is kept), M toggles the full map, and Esc closes
-the full map first or opens settings. Left-click picks a unit, left-drag boxes
-any on screen, Shift adds to the selection, right-click orders the selected units
-to the ground under the pointer, B places a 20 m x 12 m building at it and X
-removes the building under it. A building is never moved: it is razed and built,
-or the solid index would report the move as one rectangle over both places.
+(only a left click or drag on a map made in the overview keeps its new focus), M
+toggles the full map, and Esc closes the full map first or opens settings.
+Left-click picks a unit, left-drag boxes any on screen, Shift adds to the
+selection, right-click orders the selected units to the ground under the pointer,
+B places a 20 m x 12 m building at it and X removes the building under it. A
+building is never moved: it is razed and built, or the solid index would report
+the move as one rectangle over both places.
 
 **Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
 12 px from the bottom-right edges, coloured from the ground height and slope,

@@ -39,6 +39,7 @@ use gt_terrain::{Layout, TerrainFocus, TerrainHeights, TerrainPlugin};
 
 use crate::buildings::add_buildings;
 use crate::input::add_input;
+use crate::minimap::ClickedFocus;
 use crate::nav::{GridReady, add_nav};
 use crate::play::add_play;
 use crate::show::{COLUMNS, add_show};
@@ -395,14 +396,15 @@ fn jump(
     }
 }
 
-/// Toggles a centred overview and the view before it. A focus moved while in
-/// the overview, as by a click on a map, is kept.
+/// Toggles a centred overview and the view before it. Leaving it restores that
+/// whole view, except that a map click made in the overview keeps its focus.
 fn whole_map(
     actions: Res<Actions<Action>>,
     heights: Res<TerrainHeights>,
     mut cameras: Query<(&mut OrbitCamera, &mut Projection)>,
-    // The view and far plane before the overview, and where the overview looked.
-    mut before: Local<Option<(Orbit, f32, Vec2)>>,
+    // Not there under `--no-map`.
+    clicked: Option<ResMut<ClickedFocus>>,
+    mut before: Local<Option<(Orbit, f32)>>,
 ) {
     if !actions.just_pressed(Action::WholeMap) {
         return;
@@ -414,17 +416,20 @@ fn whole_map(
         return;
     };
     let orbit = &mut camera.0;
-    if let Some((previous, far, centre)) = before.take() {
-        let moved = Vec2::new(orbit.focus[0], orbit.focus[2]) != centre;
-        let focus = if moved { orbit.focus } else { previous.focus };
-        *orbit = Orbit { focus, ..previous };
+    // Taken on entering too, so that an earlier click does not count.
+    let clicked = clicked.and_then(|mut clicked| clicked.0.take());
+    if let Some((previous, far)) = before.take() {
+        *orbit = previous;
+        if let Some(at) = clicked {
+            (orbit.focus[0], orbit.focus[2]) = (at.x, at.y);
+        }
         p.far = far;
         return;
     }
+    *before = Some((*orbit, p.far));
+
     let (min, max) = heights.bounds();
     let centre = (Vec2::from_array(min) + Vec2::from_array(max)) / 2.0;
-    *before = Some((*orbit, p.far, centre));
-
     orbit.focus = [centre.x, heights.height_at(centre.to_array()), centre.y];
     // Put the map's axes along the screen, as nearly top-down as the rig allows.
     orbit.yaw = 0.0;
@@ -704,14 +709,14 @@ mod tests {
     }
 
     /// Presses `key_code` for a frame and lets it go in the next.
-    fn tap(app: &mut App, key_code: KeyCode) {
+    pub(super) fn tap(app: &mut App, key_code: KeyCode) {
         key(app, key_code, ButtonState::Pressed);
         app.update();
         key(app, key_code, ButtonState::Released);
         app.update();
     }
 
-    fn orbit(app: &mut App) -> Orbit {
+    pub(super) fn orbit(app: &mut App) -> Orbit {
         let world = app.world_mut();
         let mut cameras = world.query::<&OrbitCamera>();
         cameras.single(world).expect("one camera").0
@@ -903,34 +908,6 @@ mod tests {
             };
             assert_eq!(p.far, FAR_PLANE);
         }
-    }
-
-    #[test]
-    fn leaving_the_overview_keeps_a_focus_moved_in_it() {
-        let scratch = Scratch::new("moved-in-overview");
-        let mut app = keys_app(&scratch);
-        let far = |app: &mut App| {
-            let world = app.world_mut();
-            let mut query = world.query::<&Projection>();
-            let Projection::Perspective(p) = query.single(world).unwrap() else {
-                panic!("perspective")
-            };
-            p.far
-        };
-        let (before, far_before) = (orbit(&mut app), far(&mut app));
-        tap(&mut app, KeyCode::Home);
-        // As a minimap or full-map click does.
-        let world = app.world_mut();
-        let mut cameras = world.query::<&mut OrbitCamera>();
-        let focus = &mut cameras.single_mut(world).unwrap().0.focus;
-        (focus[0], focus[2]) = (20.0, -30.0);
-        tap(&mut app, KeyCode::Home);
-
-        let after = orbit(&mut app);
-        assert_eq!([after.focus[0], after.focus[2]], [20.0, -30.0]);
-        let focus = before.focus;
-        assert_eq!(Orbit { focus, ..after }, before);
-        assert_eq!(far(&mut app), far_before);
     }
 
     #[test]

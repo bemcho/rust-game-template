@@ -40,6 +40,11 @@ pub fn map_colour(height: f32, slope: f32) -> [u8; 4] {
     Color::from(colour).to_srgba().to_u8_array()
 }
 
+/// Where the latest left click on a map put the focus, until [`crate::whole_map`]
+/// takes it.
+#[derive(Resource, Default)]
+pub(crate) struct ClickedFocus(pub Option<Vec2>);
+
 /// The no-map comparison and headless input tests have no map pointer.
 pub(crate) fn world_pointer() -> impl SystemCondition<()> {
     map_closed().and_then(not(resource_exists::<MapPointer>).or_else(pointer_off_map()))
@@ -51,6 +56,7 @@ pub(crate) fn add_minimap(app: &mut App, args: &[String]) {
         return;
     }
     app.add_plugins(MapPlugin::new(MapArea::centred(Layout::default().size)))
+        .init_resource::<ClickedFocus>()
         .configure_sets(PreUpdate, MapSystems::Input.run_if(settings_closed()))
         .add_systems(OnEnter(AppState::Playing), make_minimap)
         .add_systems(
@@ -135,6 +141,7 @@ fn map_clicks(
     selected: Query<Entity, (With<UnitKind>, With<Selected>)>,
     mut orders: MessageWriter<MoveOrder>,
     mut close: MessageWriter<CloseFullMap>,
+    mut clicked: ResMut<ClickedFocus>,
 ) {
     for click in clicks.read() {
         let [x, z] = click.at.to_array();
@@ -143,6 +150,7 @@ fn map_clicks(
                 for mut camera in &mut cameras {
                     (camera.0.focus[0], camera.0.focus[2]) = (x, z);
                 }
+                clicked.0 = Some(click.at);
                 // A drag sends one message a frame: only a click is logged.
                 if !click.drag {
                     info!("Map click at {x:.0}, {z:.0} ({:?})", click.panel);
@@ -237,7 +245,10 @@ mod tests {
         .add_systems(Update, crate::open_settings.run_if(settings_closed()));
         add_minimap(&mut app, &[]);
         app.world_mut().spawn((Window::default(), PrimaryWindow));
-        app.world_mut().spawn(OrbitCamera(crate::start_orbit()));
+        app.world_mut().spawn((
+            OrbitCamera(crate::start_orbit()),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
         app.update();
         app
     }
@@ -283,6 +294,49 @@ mod tests {
         let world = app.world_mut();
         let orbit = world.query::<&OrbitCamera>().single(world).unwrap().0;
         assert_eq!([orbit.focus[0], orbit.focus[2]], at.to_array());
+    }
+
+    #[test]
+    fn only_a_map_click_made_in_the_overview_survives_leaving_it() {
+        use crate::tests::{orbit, tap};
+
+        let scratch = crate::tests::Scratch::new("map-overview");
+        let mut app = app(&scratch);
+        app.add_systems(PostUpdate, crate::whole_map);
+        let click = |app: &mut App, x, z| {
+            app.world_mut().write_message(MapClicked {
+                at: Vec2::new(x, z),
+                button: MouseButton::Left,
+                panel: MapPanel::Minimap,
+                drag: false,
+            });
+            app.update();
+        };
+        // As the keys, edge panning and camera drags do.
+        let pan = |app: &mut App, x, z| {
+            let world = app.world_mut();
+            let mut cameras = world.query::<&mut OrbitCamera>();
+            let focus = &mut cameras.single_mut(world).unwrap().0.focus;
+            (focus[0], focus[2]) = (x, z);
+        };
+
+        // A click before the overview does not count in it.
+        click(&mut app, 20.0, -30.0);
+        pan(&mut app, 40.0, -60.0);
+        let before = orbit(&mut app);
+        tap(&mut app, KeyCode::Home);
+        pan(&mut app, 1.0, 2.0);
+        tap(&mut app, KeyCode::Home);
+        assert_eq!(orbit(&mut app), before);
+
+        // A click in it does, whatever pans the camera afterwards.
+        tap(&mut app, KeyCode::Home);
+        click(&mut app, 25.0, -35.0);
+        pan(&mut app, 1.0, 2.0);
+        tap(&mut app, KeyCode::Home);
+        let mut clicked = before;
+        (clicked.focus[0], clicked.focus[2]) = (25.0, -35.0);
+        assert_eq!(orbit(&mut app), clicked);
     }
 
     #[test]
