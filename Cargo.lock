@@ -4902,6 +4902,7 @@ dependencies = [
  "bevy",
  "gt_camera",
  "gt_collision",
+ "gt_cutscene",
  "gt_gpu",
  "gt_map",
  "gt_path",

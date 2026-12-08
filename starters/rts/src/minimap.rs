@@ -6,6 +6,7 @@ use bevy::color::{ColorToPacked, Mix};
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use gt_camera::{OrbitCamera, OrbitCameraSystems};
+use gt_cutscene::cutscene_idle;
 use gt_map::{
     CloseFullMap, FullMapOpen, MapArea, MapBackground, MapClicked, MapDot, MapPanel, MapPlugin,
     MapPointer, MapSystems, Minimap, OpenFullMap, SetMapBackground, map_closed, pointer_off_map,
@@ -65,7 +66,8 @@ pub(crate) fn add_minimap(app: &mut App, args: &[String]) {
                 .before(PathSystems)
                 .in_set(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing))
-                .run_if(settings_closed()),
+                .run_if(settings_closed())
+                .run_if(cutscene_idle()),
         )
         .add_systems(PostUpdate, mark_dots.before(MapSystems::Paint))
         .add_systems(PostUpdate, log_minimap_wheel.after(OrbitCameraSystems));
