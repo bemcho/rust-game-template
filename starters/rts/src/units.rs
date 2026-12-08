@@ -317,6 +317,8 @@ mod tests {
     use crate::walk::Rect;
 
     const FRAME: Duration = Duration::from_millis(50);
+    /// Some 90 times what the wall test takes, planning included.
+    const MAX_UPDATES: u32 = 30_000;
 
     fn flat(_: [f32; 2]) -> f32 {
         0.0
@@ -524,7 +526,15 @@ mod tests {
 
         let mut arrived = HashSet::new();
         let mut frames = 0;
+        let mut updates = 0_u32;
         while frames < 1500 && app.world().resource::<Arrivals>().announced == 0 {
+            // A plan that never ends lets no frame count, so count updates too.
+            updates += 1;
+            assert!(
+                updates <= MAX_UPDATES,
+                "still under way after {MAX_UPDATES} updates, {frames} of them frames: \
+                 is a path plan stuck?"
+            );
             frames += u32::from(step(&mut app));
             assert_clear_of(&mut app, &wall, 0.05);
             assert_eq!(move_stats(&app), (0, 0));
