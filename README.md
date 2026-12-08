@@ -14,6 +14,7 @@ no `gt_*` crate depends on another.
 | [`gt_settings`](crates/gt_settings) | A settings file and screen: display, volumes, graphics preset, rebindable keys |
 | [`gt_collision`](crates/gt_collision) | Solid footprints and a spatial index, soft separation between many units, "what is near" queries |
 | [`gt_path`](crates/gt_path) | A walk grid for the whole map and group move orders planned off the main thread |
+| [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, and a timed notice line |
 | [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using five of them; copy it to start a game |
 | [`starters/rts`](starters/rts) | A 4 km map of hills, a mesa and a ridge under a top-down camera; copy it to start a strategy game |
 
