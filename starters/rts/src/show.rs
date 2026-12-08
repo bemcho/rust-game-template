@@ -10,6 +10,7 @@ use gt_path::{NavOrder, NavStats, PathSystems};
 use gt_playtest::{FrameTraceSystems, TraceColumns};
 use gt_terrain::{TerrainHeights, TerrainStats, TerrainSystems};
 
+use crate::BeforePathPlanning;
 use crate::nav::{RefillStats, millis_since};
 use crate::units::{MoveStats, move_units};
 
@@ -74,7 +75,11 @@ pub(crate) struct Spans {
     main: Span,
     /// [`CollisionSystems`], which run before anything moves.
     collision: Span,
-    /// [`PathSystems`]: the main thread's share of planning and steering.
+    /// [`PathSystems`]: from the end of the starter's own pre-path work
+    /// ([`BeforePathPlanning`]) to the end of planning and steering. The rest
+    /// of a frame's work is in it only when the executor runs something else in
+    /// between, so it is an elapsed scheduling interval, not the isolated CPU
+    /// time of planning.
     path: Span,
     /// The whole per-unit CPU: from the start of [`CollisionSystems`] to the
     /// end of `move_units`.
@@ -83,18 +88,26 @@ pub(crate) struct Spans {
 
 /// Adds the trace columns, their stamps and, with `--show-paths`, the paths
 /// drawn on the ground.
+///
+/// The stamps are ordered so that each span brackets one pass: the path span
+/// starts after [`BeforePathPlanning`], where the starter's grid refill, script
+/// and input run, and ends before anything moves.
 pub(crate) fn add_show(app: &mut App, args: &[String]) {
     app.init_resource::<Spans>()
         .add_systems(First, begin_main)
         .add_systems(PreUpdate, begin_collision.before(CollisionSystems))
         .add_systems(PreUpdate, end_collision.after(CollisionSystems))
-        .add_systems(Update, begin_path.before(PathSystems))
+        .add_systems(
+            Update,
+            begin_path.after(BeforePathPlanning).before(PathSystems),
+        )
         .add_systems(Update, end_path.after(PathSystems).before(move_units))
         .add_systems(Update, end_sim.after(move_units))
         .add_systems(PostUpdate, fill_trace_columns.after(TerrainSystems))
         .add_systems(Last, end_main.before(FrameTraceSystems));
     if paths_shown(args) {
-        app.add_systems(Update, draw_paths.after(PathSystems));
+        // After the end stamp, so that drawing is not charged to `path_ms`.
+        app.add_systems(Update, draw_paths.after(end_path));
     }
 }
 
@@ -369,16 +382,26 @@ mod tests {
 
         let rows = rows(&path);
         assert_eq!(rows.len(), 3, "{rows:?}");
-        let last = &rows[2];
-        let ms = |name: &str| {
-            let text = cell(last, name);
+        let ms = |row: &[String], name: &str| {
+            let text = cell(row, name);
             text.parse::<f32>()
                 .unwrap_or_else(|_| panic!("{name} is not a number: {text:?}"))
         };
-        for name in ["main_ms", "sim_ms", "collision_ms", "path_ms"] {
-            assert!(ms(name) >= 0.0, "{name} = {}", ms(name));
+        // Every frame, the first one included, fills every span.
+        for (index, row) in rows.iter().enumerate() {
+            for name in ["main_ms", "sim_ms", "collision_ms", "path_ms"] {
+                assert!(
+                    ms(row, name) >= 0.0,
+                    "row {index}: {name} = {}",
+                    ms(row, name)
+                );
+            }
+            assert!(
+                ms(row, "sim_ms") <= ms(row, "main_ms"),
+                "row {index}: {}",
+                row.join(",")
+            );
         }
-        assert!(ms("sim_ms") <= ms("main_ms"), "{}", last.join(","));
     }
 
     #[test]

@@ -7,12 +7,12 @@ use gt_collision::SolidIndex;
 use gt_path::{MoveOrder, NavGrid, PathSystems};
 use gt_terrain::TerrainHeights;
 
-use crate::AppState;
 use crate::buildings::{Building, BuildingLook, building_at, spawn_building};
 use crate::script::{Act, Event, Who};
 use crate::sites::{Site, WANDER_HIGH, WANDER_LOW};
 use crate::spawn::wander_targets;
 use crate::units::{UnitKind, UnitLook, spawn_units};
+use crate::{AppState, BeforePathPlanning};
 
 /// How many units wander to one point.
 const WANDER_GROUP: usize = 100;
@@ -41,6 +41,7 @@ pub(crate) fn add_play(app: &mut App, events: Vec<Event>) {
         Update,
         run_script
             .before(PathSystems)
+            .in_set(BeforePathPlanning)
             .run_if(in_state(AppState::Playing)),
     );
 }

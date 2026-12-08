@@ -85,6 +85,12 @@ pub enum Action {
     Raze,
 }
 
+/// The starter's own work that runs before `gt_path` plans a frame: the walk
+/// grid's refill, the script's events and the player's input. The trace's path
+/// span starts after all of it, so `path_ms` holds `gt_path`'s work alone.
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct BeforePathPlanning;
+
 /// Carries the [`TerrainFocus`]: the point on the ground the camera looks at.
 #[derive(Component)]
 pub struct FocusMarker;

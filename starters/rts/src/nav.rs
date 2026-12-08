@@ -7,9 +7,9 @@ use gt_collision::{CollisionStats, Footprint, SolidIndex, SolidsChanged};
 use gt_path::{Grid, NavGrid, PathSystems};
 use gt_terrain::{Heightfield, TerrainHeights};
 
-use crate::AppState;
 use crate::buildings::SitesBuilt;
 use crate::walk::{Rect, cell_cost, merge_meeting, tiles, touches};
+use crate::{AppState, BeforePathPlanning};
 
 /// The side of the squares the map is filled in while loading, in metres.
 pub(crate) const LOAD_TILE: f32 = 128.0;
@@ -28,7 +28,10 @@ pub(crate) struct RefillStats {
     /// How many rectangles it filled.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "the frame trace will report it")
+        expect(
+            dead_code,
+            reason = "only the refill tests read it; the trace has no column for it"
+        )
     )]
     pub rects: u32,
 }
@@ -61,6 +64,7 @@ pub(crate) fn add_nav(app: &mut App) {
             Update,
             refill_changed
                 .before(PathSystems)
+                .in_set(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing)),
         );
 }

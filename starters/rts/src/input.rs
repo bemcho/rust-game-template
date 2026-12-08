@@ -14,7 +14,7 @@ use crate::buildings::{Building, BuildingLook, building_at, spawn_building};
 use crate::select::{PICK_SLACK, in_box, is_drag, pick};
 use crate::sites::Site;
 use crate::units::{UnitKind, UnitLook};
-use crate::{Action, AppState, FAR_PLANE};
+use crate::{Action, AppState, BeforePathPlanning, FAR_PLANE};
 
 /// The pointer's position in the window and the ground point it looks at.
 #[derive(Resource, Default)]
@@ -44,6 +44,7 @@ pub(crate) fn add_input(app: &mut App) {
         aim_pointer
             .before(select)
             .before(PathSystems)
+            .in_set(BeforePathPlanning)
             .run_if(in_state(AppState::Playing))
             .run_if(settings_closed()),
     );
@@ -64,6 +65,7 @@ fn add_interactions(app: &mut App) {
             )
                 .chain()
                 .before(PathSystems)
+                .in_set(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing))
                 .run_if(settings_closed()),
         )
@@ -71,6 +73,7 @@ fn add_interactions(app: &mut App) {
             Update,
             cancel_drag
                 .before(select)
+                .in_set(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing))
                 .run_if(not(settings_closed())),
         );
