@@ -44,6 +44,8 @@ pub enum Act {
     },
     /// `order <X> <Z> [all|small|large]`: sends those units to the point.
     Order { to: [f32; 2], who: Who },
+    /// `herd <N> <X> <Z>`: deer on small loops round the point, in a herd.
+    Herd { count: usize, at: [f32; 2] },
     /// `wander`: sends all units, in groups, to seeded points of the wander area.
     Wander,
     /// `build <X> <Z> <W> <D> [YAW=0]`: a building of `size` metres, turned by
@@ -156,6 +158,10 @@ fn parse_act(verb: &str, words: &[&str]) -> Result<Act, String> {
             },
         },
         ("wander", []) => Act::Wander,
+        ("herd", [count, x, z]) => Act::Herd {
+            count: unit_count(count)?,
+            at: point(x, z)?,
+        },
         ("map", ["open"]) => Act::Map { open: true },
         ("map", ["close"]) => Act::Map { open: false },
         ("build", [x, z, width, depth, rest @ ..]) if rest.len() <= 1 => {
@@ -244,6 +250,26 @@ mod tests {
             ]
         );
         assert_eq!(parse(" ").unwrap(), Vec::<Event>::new());
+    }
+
+    #[test]
+    fn herd_parses() {
+        assert_eq!(
+            parse("1 herd 50 10 -20").unwrap(),
+            [event(
+                1.0,
+                Act::Herd {
+                    count: 50,
+                    at: [10.0, -20.0]
+                }
+            )]
+        );
+        // A bad count names itself, as the other verbs' do.
+        let error = parse("1 herd many 10 -20").unwrap_err();
+        assert!(error.contains("many"), "{error}");
+        let error = parse("1 herd 20001 10 -20").unwrap_err();
+        assert!(error.contains("20000"), "{error}");
+        assert!(parse("1 herd 5 10").is_err());
     }
 
     #[test]

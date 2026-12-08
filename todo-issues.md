@@ -107,3 +107,14 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Found:** 2026-12-08, the final review of the RTS polish.
 - **Suggested fix:** write `Cue::flat` from both: `Select` when Deselect empties a selection, and a stop cue (or
   `Order`) when Stop took at least one order.
+
+## gt_npc: the ignored timing test measures only the body grid, not steering
+
+- **What:** the crate's one ignored timing test times the index's rebuild and its `near` queries. Nothing times the
+  steering systems, though the design asks for "index and steer for 1,000 NPCs among 5,000 bodies" and its cost
+  targets are for the whole of `NpcSystems`.
+- **Shows:** `cargo test -p gt_npc --release -- --ignored timing --nocapture` prints rebuild and query times only.
+- **Where:** `crates/gt_npc/src/grid.rs` (`timing`).
+- **Found:** 2026-12-08, writing the crate's docs.
+- **Suggested fix:** a second ignored timing test that steers a crowd of 1,000 NPCs among 5,000 bodies in a headless
+  app and prints the mean and max of `NpcStats::ms`.

@@ -8,8 +8,9 @@ use gt_map::{CloseFullMap, OpenFullMap};
 use gt_path::{MoveOrder, NavGrid, PathSystems};
 use gt_terrain::TerrainHeights;
 
-use crate::buildings::{Building, BuildingLook, building_at, spawn_building};
+use crate::buildings::{Building, BuildingLook, building_at, placed_building, spawn_building};
 use crate::cues::CueKind;
+use crate::npc::{NpcLook, spawn_herd};
 use crate::script::{Act, Event, Who};
 use crate::sites::{Site, WANDER_HIGH, WANDER_LOW};
 use crate::sound::Cue;
@@ -69,6 +70,7 @@ struct Stage<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     unit_look: Option<Res<'w, UnitLook>>,
     building_look: Option<Res<'w, BuildingLook>>,
+    npc_look: Option<Res<'w, NpcLook>>,
     grid: Res<'w, NavGrid>,
     heights: Res<'w, TerrainHeights>,
     solids: Res<'w, SolidIndex>,
@@ -92,6 +94,7 @@ impl Stage<'_, '_> {
                 self.order(units, to);
             }
             Act::Wander => self.wander(index),
+            Act::Herd { count, at } => self.herd(count, at),
             Act::Build { at, size, yaw_deg } => self.build(Site {
                 at,
                 half: size.map(|side| side / 2.0),
@@ -167,14 +170,30 @@ impl Stage<'_, '_> {
         }
     }
 
+    /// Puts `count` deer on small loops round `at`: the load test's herd.
+    fn herd(&mut self, count: usize, at: [f32; 2]) {
+        let placed = spawn_herd(
+            &mut self.commands,
+            self.npc_look.as_deref(),
+            &self.grid,
+            &self.heights.0,
+            count,
+            at,
+        );
+        let [x, z] = at;
+        info!("Herd: {placed} of {count} deer at ({x:.0}, {z:.0})");
+    }
+
     fn build(&mut self, site: Site) {
-        spawn_building(
+        let building = spawn_building(
             &mut self.commands,
             &mut self.meshes,
             self.building_look.as_deref(),
             &self.heights.0,
             site,
         );
+        // What walks by may see it and gather at it, for a while.
+        placed_building(&mut self.commands, building, site);
         let [x, z] = site.at;
         info!("Placed a building at ({x:.0}, {z:.0})");
         self.cues.write(Cue::flat(CueKind::Build));
@@ -336,6 +355,38 @@ pub(crate) mod tests {
             .map(|transform| transform.translation.xz())
             .collect();
         assert_eq!(places, vec![Vec2::new(20.0, -30.0); 10]);
+    }
+
+    #[test]
+    fn the_herd_puts_deer_on_small_loops() {
+        use crate::npc::Cast;
+        use crate::npcs::NpcKind;
+        use gt_npc::WalkRoute;
+
+        let mut app = app("0 herd 5 0 0");
+        run(&mut app, 1);
+        let world = app.world_mut();
+        let mut walkers = world.query::<(&Cast, &WalkRoute, &Transform)>();
+        let deer: Vec<(Vec<[f32; 2]>, [f32; 2])> = walkers
+            .iter(world)
+            .filter(|(cast, ..)| cast.0 == NpcKind::Deer)
+            .map(|(_, walk, transform)| {
+                (
+                    walk.route().points().to_vec(),
+                    transform.translation.xz().to_array(),
+                )
+            })
+            .collect();
+        assert_eq!(deer.len(), 5);
+        for (points, at) in deer {
+            assert_eq!(points.len(), 4, "{points:?}");
+            let mut length = 0.0;
+            for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+                length += (b[0] - a[0]).hypot(b[1] - a[1]);
+            }
+            assert!((length - 24.0).abs() < 1e-4, "{length} m round");
+            assert_eq!(at, points[0], "not at its loop's first point");
+        }
     }
 
     fn buildings(app: &mut App) -> Vec<(Shape, Transform)> {

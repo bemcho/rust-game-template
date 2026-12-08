@@ -11,6 +11,7 @@ use gt_sound::{Loudness, PlaySound, SoundPlugin, SoundSystems, ears};
 
 use crate::AppState;
 use crate::cues::{CueKind, RATE, encode_wav};
+use crate::units::UnitKind;
 
 /// How far apart the ears are, in metres.
 pub const EAR_GAP: f32 = 4.0;
@@ -106,10 +107,11 @@ fn place_ears(
     }
 }
 
-/// A cue where each unit whose order ended stands, if it still does.
+/// A cue where each unit whose order ended stands, if it still does. The ends
+/// of other orders, as the caravan leader's, are silent.
 fn play_arrivals(
     mut arrived: MessageReader<Arrived>,
-    units: Query<&GlobalTransform>,
+    units: Query<&GlobalTransform, With<UnitKind>>,
     mut cues: MessageWriter<Cue>,
 ) {
     for &Arrived { unit, .. } in arrived.read() {
@@ -340,6 +342,7 @@ mod tests {
     fn unit_at(app: &mut App, at: Vec3) -> Entity {
         app.world_mut()
             .spawn((
+                UnitKind::Small,
                 Transform::from_translation(at),
                 GlobalTransform::from_translation(at),
             ))
@@ -371,6 +374,26 @@ mod tests {
         assert_eq!(app.world().resource::<SoundStats>().requested, 4990);
         // The 24 voices less the 8 kept for the player's cues.
         assert_eq!(played(&mut app), [CueKind::Arrive; 16]);
+    }
+
+    #[test]
+    fn only_a_unit_s_arrival_plays() {
+        let scratch = Scratch::new("cue-npc");
+        let mut app = app(&scratch);
+        let at = Vec3::new(PAD[0], 0.0, PAD[1]);
+        // The paths steer others too, which are not the player's.
+        let walker = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(at),
+                GlobalTransform::from_translation(at),
+            ))
+            .id();
+        arrive(&mut app, &[walker]);
+        assert_eq!(played(&mut app), []);
+        let unit = unit_at(&mut app, at);
+        arrive(&mut app, &[unit]);
+        assert_eq!(played(&mut app), [CueKind::Arrive]);
     }
 
     #[test]

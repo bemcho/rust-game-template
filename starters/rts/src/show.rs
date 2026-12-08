@@ -7,18 +7,19 @@ use bevy::prelude::*;
 use gt_collision::{CollisionStats, CollisionSystems};
 use gt_gpu::{GpuFrameTime, GpuQuality};
 use gt_map::{MapStats, MapSystems};
+use gt_npc::{Npc, NpcStats};
 use gt_path::{NavOrder, NavStats, PathSystems};
 use gt_playtest::{FrameTraceSystems, TraceColumns};
 use gt_sound::SoundStats;
 use gt_terrain::{TerrainHeights, TerrainStats, TerrainSystems};
 
 use crate::nav::{RefillStats, millis_since};
-use crate::units::{MoveStats, move_units};
+use crate::units::{MoveStats, UnitKind, move_units};
 use crate::{AppState, BeforePathPlanning};
 
 /// The `--trace-frames` columns, in the order they are written: the frame and
 /// the GPU first, then what the world held, then what the CPU spent, then what
-/// the movement did, then the map and the sound.
+/// the movement did, then the map, the sound and the NPCs.
 pub(crate) const COLUMNS: &[&str] = &[
     "frame_ms",
     "gpu_ms",
@@ -46,6 +47,9 @@ pub(crate) const COLUMNS: &[&str] = &[
     "sound_ms",
     "sound_requested",
     "voices",
+    "npc_ms",
+    "npcs",
+    "npcs_reacting",
 ];
 
 /// The flag that draws the paths the units are following.
@@ -89,7 +93,8 @@ pub(crate) struct Spans {
     /// time of planning.
     path: Span,
     /// The whole per-unit CPU: from the start of [`CollisionSystems`] to the
-    /// end of `move_units`.
+    /// end of `move_units`, with the NPCs' steering and motor, which run
+    /// before it.
     sim: Span,
 }
 
@@ -191,7 +196,9 @@ fn fill_trace_columns(
     refill: Res<RefillStats>,
     map: Option<Res<MapStats>>,
     sound: Option<Res<SoundStats>>,
-    ordered: Query<(), With<NavOrder>>,
+    npc_stats: Res<NpcStats>,
+    any_npc: Query<(), With<Npc>>,
+    ordered: Query<(), (With<UnitKind>, With<NavOrder>)>,
     spans: Res<Spans>,
     mut columns: ResMut<TraceColumns>,
     mut planned: Local<u64>,
@@ -239,6 +246,16 @@ fn fill_trace_columns(
         columns.set("sound_requested", sound.requested);
         columns.set("voices", sound.voices);
     }
+    // `NpcSystems` runs only while there is an `Npc`: without one, as under
+    // `--no-npcs`, the stats are not of this frame.
+    let npcs = if any_npc.is_empty() {
+        NpcStats::default()
+    } else {
+        *npc_stats
+    };
+    columns.set("npc_ms", format_args!("{:.3}", npcs.ms));
+    columns.set("npcs", npcs.npcs);
+    columns.set("npcs_reacting", npcs.reacting);
 }
 
 /// Draws each planned path once, 0.6 m over the ground: units of one order
@@ -270,13 +287,13 @@ mod tests {
     use bevy::state::app::StatesPlugin;
     use bevy::transform::TransformPlugin;
     use gt_collision::CollisionPlugin;
-    use gt_path::PathPlugin;
+    use gt_path::{MoveOrder, NavAgent, PathPlugin};
     use gt_playtest::FrameTracePlugin;
     use gt_terrain::{Heightfield, Layout};
 
     use super::*;
     use crate::tests::Scratch;
-    use crate::units::add_units;
+    use crate::units::{add_units, unit_bundle};
 
     /// A headless app that traces [`COLUMNS`] to a scratch file while playing,
     /// with the resources the columns read. `flags` are the command line that
@@ -305,6 +322,7 @@ mod tests {
             .insert_resource(CollisionStats::default())
             .insert_resource(NavStats::default())
             .init_resource::<MoveStats>()
+            .init_resource::<NpcStats>()
             .insert_resource(RefillStats::default());
         extra(&mut app);
         let flags: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
@@ -313,6 +331,21 @@ mod tests {
             .resource_mut::<NextState<AppState>>()
             .set(AppState::Playing);
         (app, path)
+    }
+
+    /// Adds the units and what they move by, on a flat map of 128 m.
+    fn with_paths_and_units(app: &mut App) {
+        let map = Layout {
+            size: 128.0,
+            ..Layout::default()
+        };
+        app.add_plugins((
+            TransformPlugin,
+            CollisionPlugin::new(),
+            PathPlugin::new(map.min_corner(), map.size),
+        ))
+        .insert_resource(TerrainHeights(Heightfield::build(map, &|_| 0.0)));
+        add_units(app);
     }
 
     /// The traced rows, each a cell per [`COLUMNS`] entry.
@@ -365,8 +398,76 @@ mod tests {
                 "sound_ms",
                 "sound_requested",
                 "voices",
+                "npc_ms",
+                "npcs",
+                "npcs_reacting",
             ]
         );
+    }
+
+    #[test]
+    fn moving_counts_only_units() {
+        let scratch = Scratch::new("moving-units");
+        let (mut app, path) = trace_app(&scratch, &[], with_paths_and_units);
+        let unit = app
+            .world_mut()
+            .spawn(unit_bundle(UnitKind::Small, Vec3::ZERO))
+            .id();
+        let walker = app
+            .world_mut()
+            .spawn((
+                NavAgent { radius: 0.5 },
+                Transform::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        app.world_mut().write_message(MoveOrder {
+            units: vec![unit, walker],
+            to: Vec2::new(10.0, 0.0),
+        });
+        // An order is in the frame it is read; its plan is looked at later.
+        app.update();
+
+        for ordered in [unit, walker] {
+            assert!(app.world().get::<NavOrder>(ordered).is_some());
+        }
+        assert_eq!(cell(&rows(&path)[0], "moving"), "1");
+    }
+
+    #[test]
+    fn npc_columns_report_the_work_and_the_no_npcs_baseline() {
+        let scratch = Scratch::new("npc-columns");
+        let (mut app, path) = trace_app(&scratch, &[], |_| {});
+        app.update();
+        let npc = app.world_mut().spawn(Npc::new(1.0, 2.0)).id();
+        let worked = NpcStats {
+            npcs: 25,
+            reacting: 3,
+            ms: 0.125,
+        };
+        app.world_mut().insert_resource(worked);
+        app.update();
+        // The set ran and steered nobody, every NPC being unusable: its time
+        // is still reported.
+        app.world_mut().insert_resource(NpcStats {
+            npcs: 0,
+            reacting: 0,
+            ms: 0.031,
+        });
+        app.update();
+        // With no NPC the set does not run, and what it left is not reported.
+        app.world_mut().despawn(npc);
+        app.world_mut().insert_resource(worked);
+        app.update();
+
+        let rows = rows(&path);
+        fn npc_cells(row: &[String]) -> [&str; 3] {
+            ["npc_ms", "npcs", "npcs_reacting"].map(|name| cell(row, name))
+        }
+        assert_eq!(npc_cells(&rows[0]), ["0.000", "0", "0"]);
+        assert_eq!(npc_cells(&rows[1]), ["0.125", "25", "3"]);
+        assert_eq!(npc_cells(&rows[2]), ["0.031", "0", "0"]);
+        assert_eq!(npc_cells(&rows[3]), ["0.000", "0", "0"]);
     }
 
     #[test]
@@ -439,19 +540,7 @@ mod tests {
     #[test]
     fn the_spans_are_filled_each_frame() {
         let scratch = Scratch::new("spans");
-        let map = Layout {
-            size: 128.0,
-            ..Layout::default()
-        };
-        let (mut app, path) = trace_app(&scratch, &[], |app| {
-            app.add_plugins((
-                TransformPlugin,
-                CollisionPlugin::new(),
-                PathPlugin::new(map.min_corner(), map.size),
-            ))
-            .insert_resource(TerrainHeights(Heightfield::build(map, &|_| 0.0)));
-            add_units(app);
-        });
+        let (mut app, path) = trace_app(&scratch, &[], with_paths_and_units);
         for _ in 0..3 {
             app.update();
         }

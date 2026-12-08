@@ -818,9 +818,9 @@ The doc comments there are the reference; this is the map.
 
 ## `starters/rts`: the starter game
 
-Selection, orders, buildings and the load test, built on `gt_terrain`,
-`gt_collision`, `gt_path`, `gt_camera`, `gt_map`, `gt_hud`, `gt_sound` and
-`gt_cutscene`. The map is a 4 km square of rolling hills, a mesa with a 60 m
+Selection, orders, buildings, walkers of its own and the load test, built on
+`gt_terrain`, `gt_collision`, `gt_path`, `gt_npc`, `gt_camera`, `gt_map`,
+`gt_hud`, `gt_sound` and `gt_cutscene`. The map is a 4 km square of rolling hills, a mesa with a 60 m
 cliff, a 230 m ridge with a walkable pass through it at z = -400 (so the land
 west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
@@ -859,16 +859,19 @@ with the default units beside it and the town to the side.
   Without the flag, 200 stand by the start view.
 - `--script <EVENTS>`: what to do and when, so a walk or a load test repeats
   exactly. Events are separated by `;`, each `<seconds> <verb> <arguments>`, in
-  seconds of real time since the game began to play. Eight verbs:
+  seconds of real time since the game began to play. Nine verbs:
   `spawn N X Z [EVERY=5]` (a lattice of 5 m spots), `stack N X Z [EVERY=5]` (all
   on one point), `order X Z [all|small|large]`, `wander` (all units, in groups
   of 100, to seeded points of the area around the pad), `build X Z W D [YAW]`,
-  `raze X Z`, `look X Z DIST` (the camera's focus and distance), and
-  `map open|close` (the full map).
+  `raze X Z`, `look X Z DIST` (the camera's focus and distance),
+  `map open|close` (the full map) and `herd N X Z` (N deer, each on its own 6 m
+  loop, the loops 10 m apart round the point; a spot with no room is skipped).
 - `--show-paths`: draws each order's plan on the ground as a line 0.6 m above it,
   once per shared field. In `Update`, after the path span's end stamp, so the
   drawing is not charged to `path_ms`.
 - `--show-collision`: `gt_collision`'s overlay of solids and unit discs.
+- `--no-npcs`: leaves the demo's walkers out, for comparison; `NpcPlugin` stays,
+  so `herd` still works, and `NpcSystems` does not run until there is an NPC.
 - `--no-map`: omits the map plugin, panels and marker tagging for comparison.
 - `--no-sound`: omits `gt_sound`, the clips and the ears for comparison; the game
   still asks for its cues, and nothing reads them.
@@ -904,12 +907,48 @@ the notice line and the minimap are hidden (they are marked `GameUi`), no key,
 click, map or HUD command acts (`cutscene_idle()`; a new input or notice system
 needs it too), and the fine tiles follow the scene's view.
 
+**NPCs** ([npcs.rs](starters/rts/src/npcs.rs): kinds, tags and layout, with no
+Bevy; [npc.rs](starters/rts/src/npc.rs): the rest): put out on entering
+`Playing`, round the town and a meadow beside the start view.
+
+| Who | Does |
+|---|---|
+| 10 townsfolk, green | Eight walk a loop outside the town's houses, four each way; two walk the street there and back, resting 3 s at its ends. All gather at a building placed within 30 m of them, for at most 25 s |
+| A caravan, purple | A large leader on a loop of three points round the town, and four followers in a chain on its trail, 4 m apart |
+| 12 deer, tan | Each on its own 10 m loop round the meadow; they flee player units and wolves within 20 m |
+| 2 wolves, dark red | On an 80 m loop round the meadow; they chase a deer within 23 m, for at most 8.5 s |
+
+- **Bodies and tags.** Every player unit has a `Body` tagged `PLAYER`. A building
+  placed during play (B or `build`) is a `Body` too, a disc of its
+  half-diagonal, tagged `BUILDING` for 20 s; then the tag goes, so nobody
+  gathers at it again. The load's own sites have none, or walkers would wait
+  for them.
+- **Order.** `NpcSystems` (before the starter's pre-path work, so none of it is
+  in `path_ms`), the bridge, `PathSystems`, the motor. The motor is the units'
+  own (`move_body`), by `NpcMove`, or along `NavDirection` while an order steers.
+- **When they run.** `NpcSystems` runs only in `Playing` and while an `Npc`
+  exists, so a game without NPCs does not index its units' bodies. A game that
+  takes the last `Npc` off a living entity must drop that condition, or the crate
+  never stands it (`gt_npc` zeroes its `NpcMove` in that set).
+- **The bridge** sends the leader's every route point through `gt_path`, as
+  [`gt_npc`](#gt_npc-routes-trails-and-reactions) describes: its first leg would
+  cut through the houses.
+- **A blocked walker turns back** to the point it came from: the street's other
+  way, or the loop the other way round.
+- **NPCs are not units**: they are not selected, take no orders and are left out
+  of the `Every unit has arrived` line, the arrival cue and the `moving` column.
+  They show on the maps in their colours.
+- **Log lines**, `<npc>` being `NPC <entity> (<kind>)`: `<npc> flees from |
+  chases | gathers at <entity> (<kind>)`, `<npc> reaction | route | follow
+  ended: <end>` (`; turns back` after a route's `Blocked`) and `Caravan reached
+  point <i>`.
+
 **Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
 12 px from the bottom-right edges, coloured from the ground height and slope,
-with blue small units, orange large units, grey buildings and the camera
-outline at the orbit focus height. The minimap jumps on left press or drag;
-the full map jumps and closes on left click, pans on drag and zooms on wheel.
-Right click on either orders the selection. Over the minimap, as over a HUD
+with blue small units, orange large units, grey buildings, the NPCs in their
+colours and the camera outline at the orbit focus height. The minimap jumps on
+left press or drag; the full map jumps and closes on left click, pans on drag
+and zooms on wheel. Right click on either orders the selection. Over the minimap, as over a HUD
 panel, selection, orders, building and camera mouse input are held. The full map
 and settings hold the entire orbit rig; settings also hold map input.
 
@@ -929,14 +968,14 @@ order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
 `pair_tests`, `max_overlap`, `plans_queued`, `plan_ms`, `field_mb`, `steer_ms`,
 `main_ms`, `sim_ms`, `collision_ms`, `path_ms`, `move_ms`, `refill_ms`, `moving`,
 `in_blocked`, `stuck`, `map_ms`, `map_dots`, `sound_ms`, `sound_requested`,
-`voices`.
+`voices`, `npc_ms`, `npcs`, `npcs_reacting`.
 
 - `main_ms` is the whole main-world update, `First` to `Last`, wall time: the
   render world and its wait for presentation are **not** in it, while any wait
   between its own systems is, so it is not a sum of CPU use.
 - `sim_ms` runs from the start of `CollisionSystems` to the end of `move_units`,
   so it nests inside `main_ms` and holds the units' systems: separation, planning
-  and steering, and the movement itself. The walk grid's refill of a changed
+  and steering, and the movement itself, with the NPCs' steering and motor. The walk grid's refill of a changed
   solid runs in that window too (it must happen before planning), so on a frame
   that refills, `sim_ms` is not the units alone.
 - `path_ms` runs from the end of the starter's own pre-path work (the grid
@@ -955,6 +994,11 @@ order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
 - `sound_ms` is `gt_sound`'s pick of the frame's voices, `sound_requested` the
   requests it read and `voices` those alive. All three are empty with
   `--no-sound`.
+- `npcs` is the NPCs `gt_npc` steered, `npcs_reacting` those in a reaction and
+  `npc_ms` the time of `NpcSystems`; all three are 0 while no `Npc` exists, when
+  the set does not run. `units`,
+  `pair_tests` and `max_overlap` are `gt_collision`'s, so they count the NPCs'
+  discs too; `moving` counts units only.
 
 ## The shape of a game
 

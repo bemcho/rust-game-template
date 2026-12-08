@@ -4921,6 +4921,7 @@ dependencies = [
  "gt_gpu",
  "gt_hud",
  "gt_map",
+ "gt_npc",
  "gt_path",
  "gt_playtest",
  "gt_settings",
