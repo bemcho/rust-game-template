@@ -423,6 +423,49 @@ The doc comments there are the reference; this is the map.
   exhaustive coverage for planning time and memory; measure before adding
   complexity.
 
+### `gt_cutscene`: cut scenes over the running world
+
+| | |
+|---|---|
+| Plugin | `CutscenePlugin { style }` (`new()`) |
+| Component | `CutsceneCamera`, on each camera a scene moves |
+| Send | `PlayCutscene(Cutscene)`, `SkipCutscene`, `StopCutscene` |
+| Receive | `ShotStarted`, `CutsceneEnded { outcome }` |
+| Resources | `CutscenePlaying` |
+| Hooks | `cutscene_idle()`, `cutscene_playing()`, `CutsceneSystems::{Control, Roll}`, `CutsceneOverlay` |
+| Also | `Cutscene`, `Shot`, `Mark`, `Outcome`, `CutsceneStyle`, `Words` |
+| Flags | none |
+
+- Ported from Roadside's engine: a shot eases the eye and look between two
+  marks with smoothstep. A mark is a point or an entity plus an offset, read
+  from the last propagation.
+- Hold `gt_camera`'s rig with `cutscene_idle()`. No end moves the camera; the rig
+  takes it back the next frame, so end the last shot on `orbit.eye()` and
+  `orbit.focus` for a seamless finish.
+- The crate reads no keys: gate your input on `cutscene_idle()` and send
+  `SkipCutscene` from your one Escape owner.
+- One frame's control messages apply as stop, then play, then skip: a stop and
+  a play in one frame end the old scene `Stopped` and play the new one, and a
+  skip in that frame ends the new one at once.
+- Pause by holding `CutsceneSystems::Roll` or with `Time<Virtual>`; never hold
+  `Control`.
+- Exactly one `CutsceneEnded` per `PlayCutscene`: do the state that must follow
+  a scene there.
+- Per-shot looks of your own (grading, interiors, ground clearance) go in a
+  system after `Roll`, before propagation, reading `CutscenePlaying`.
+- Sounds go on `ShotStarted` and `CutsceneEnded`, with `VolumeChannel` and
+  `BaseVolume`.
+- Saves: do not hold autosaves while a scene plays: a game closed mid-scene
+  would then fall back to an older save. If a scene must not be lost to a save,
+  keep an "owed" fact in the game state that the save writes. Clear it on the
+  scene's `CutsceneEnded`, any outcome, and replay the scene on load (Roadside's
+  `chapter1 epilogue`).
+- Spawn a mark's entity at least a frame before its scene starts.
+- The overlay is full-window at `style.z` (950 by default: over `gt_map`'s full
+  map, under `gt_settings`' screen). Picking sees it unless you add
+  `Pickable::IGNORE` in an `On<Add, CutsceneOverlay>` observer. It needs
+  `bevy_ui_render` and a font to be seen.
+
 ## The shape of a game
 
 A game is three things:
@@ -476,6 +519,8 @@ update the `keep` pattern.
   your `game.*` values, the screen's `ScreenStyle`, what sends `OpenSettings`
   and what is held by `settings_closed()`.
 - The camera you spawn, and when the rig is held.
+- Your scenes, the skip key and the hint text, what is held while one plays,
+  and what happens on `CutsceneEnded`.
 - Your own plugins, content and menus.
 
 ## How to add a stock crate
