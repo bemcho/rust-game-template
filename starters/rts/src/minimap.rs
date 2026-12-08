@@ -207,6 +207,7 @@ mod tests {
     use bevy::picking::hover::HoverMap;
     use bevy::state::app::StatesPlugin;
     use bevy::window::PrimaryWindow;
+    use gt_cutscene::CutscenePlaying;
     use gt_map::MapStats;
     use gt_settings::SettingsOpen;
 
@@ -404,13 +405,24 @@ mod tests {
     fn a_cut_scene_hides_the_minimap() {
         let scratch = crate::tests::Scratch::new("map-scene-hidden");
         let mut app = app(&scratch);
+        crate::scene::add_intro(&mut app, &["--no-intro".into()]);
         let world = app.world_mut();
         let frame = world
             .query_filtered::<&ChildOf, With<Minimap>>()
             .single(world)
             .expect("one minimap")
             .parent();
-        assert!(world.get::<GameUi>(frame).is_some());
+        let shown = |app: &mut App| {
+            app.update();
+            *app.world()
+                .get::<Visibility>(frame)
+                .expect("a node's visibility")
+        };
+        assert_eq!(shown(&mut app), Visibility::Inherited);
+        app.insert_resource(crate::scene::tests::some_scene());
+        assert_eq!(shown(&mut app), Visibility::Hidden);
+        app.world_mut().remove_resource::<CutscenePlaying>();
+        assert_eq!(shown(&mut app), Visibility::Inherited);
     }
 
     #[test]

@@ -250,14 +250,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn no_intro_plays_none() {
-        let scratch = Scratch::new("intro-off");
-        let (mut app, _) = app(&scratch, &["rts", "--no-intro"]);
-        for _ in 0..30 {
-            app.update();
-            assert!(playing(&app).is_none());
+    fn the_no_intro_flag_alone_keeps_the_intro_off() {
+        let cases: [(&[&str], bool); 2] = [(&["rts"], true), (&["rts", "--no-intro"], false)];
+        for (args, plays) in cases {
+            let scratch = Scratch::new("intro-flag");
+            let (mut app, _) = app(&scratch, args);
+            // Within the title card, so a scene that started is still on.
+            run(&mut app, 2);
+            assert_eq!(playing(&app).is_some(), plays, "{args:?}");
+            assert!(ends(&app).is_empty());
         }
-        assert!(ends(&app).is_empty());
     }
 
     #[test]
