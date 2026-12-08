@@ -34,7 +34,8 @@ mod way;
 
 pub use plugin::{
     Body, BodyIndex, Follow, FollowEnded, Notice, Noticed, Npc, NpcMove, NpcPlugin, NpcState,
-    NpcStats, NpcSystems, PointReached, ReactionEnded, Reacts, RouteBlocked, RouteEnded, WalkRoute,
+    NpcStats, NpcSystems, PointReached, ReactionEnded, Reacts, RouteBlocked, RouteEnded, TrailMark,
+    WalkRoute,
 };
 pub use react::{React, Reaction, ReactionEnd};
 pub use route::{Ends, Route, RouteEnd, WhenBlocked};

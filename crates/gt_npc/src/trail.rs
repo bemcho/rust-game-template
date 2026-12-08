@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use crate::route::distance;
+use crate::route::{distance, lerp};
 
 /// Why following a leader ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,25 +25,32 @@ pub(crate) const STEP: f32 = 0.5;
 /// gap.
 pub(crate) const CATCH_UP: f32 = 1.2;
 
+/// How much more than its gap a follower kept to the trail counts as caught up
+/// with, metres: rounding would otherwise leave it creeping a hair short for
+/// ever.
+const CLOSE_ENOUGH: f32 = 1e-3;
+
 /// A leader's trail ahead of its follower, oldest point first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Trail {
-    points: VecDeque<[f32; 2]>,
+    /// Each point with the mark the leader had there.
+    points: VecDeque<([f32; 2], u32)>,
     /// Metres from the first point to the last, kept as a running sum so that
     /// nothing walks the queue.
     length: f32,
 }
 
 impl Trail {
-    /// Adds where the leader is, once it is a step past the last point.
-    pub fn record(&mut self, at: [f32; 2]) {
-        let Some(&last) = self.points.back() else {
-            self.points.push_back(at);
+    /// Adds where the leader is, and its mark there, once it is a step past
+    /// the last point.
+    pub fn record(&mut self, at: [f32; 2], mark: u32) {
+        let Some(&(last, _)) = self.points.back() else {
+            self.points.push_back((at, mark));
             return;
         };
         let step = distance(last, at);
         if step >= STEP {
-            self.points.push_back(at);
+            self.points.push_back((at, mark));
             self.length += step;
         }
     }
@@ -55,7 +62,7 @@ impl Trail {
 
     /// The points still ahead of the follower, in order.
     pub fn points(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
-        self.points.iter().copied()
+        self.points.iter().map(|&(point, _)| point)
     }
 
     /// Metres from `from` along the trail to its end; 0 when it is empty.
@@ -68,34 +75,71 @@ impl Trail {
     /// farther off, and gives how many.
     pub fn spend(&mut self, at: [f32; 2], reach: f32) -> usize {
         let mut spent = 0;
-        while let Some(first) = self.first().filter(|&first| distance(at, first) <= reach) {
-            self.points.pop_front();
-            if let Some(next) = self.first() {
-                self.length -= distance(first, next);
-            }
-            // With one point or none there is no segment, nor what rounding
-            // left in the sum.
-            if self.points.len() < 2 {
-                self.length = 0.0;
-            }
+        while self
+            .first()
+            .is_some_and(|first| distance(at, first) <= reach)
+        {
+            self.drop_first();
             spent += 1;
         }
         spent
     }
 
+    /// Walks from `from` along the trail, through its points in order, at most
+    /// `budget` metres: where that lands, and how many points it spent by
+    /// reaching or passing them.
+    pub fn walk(&mut self, from: [f32; 2], mut budget: f32) -> ([f32; 2], usize) {
+        let mut at = from;
+        let mut spent = 0;
+        while let Some(next) = self.first() {
+            let left = distance(at, next);
+            if left > budget {
+                return (lerp(at, next, budget / left), spent);
+            }
+            at = next;
+            budget -= left;
+            self.drop_first();
+            spent += 1;
+        }
+        (at, spent)
+    }
+
     /// The point the follower heads for.
     pub fn first(&self) -> Option<[f32; 2]> {
-        self.points.front().copied()
+        self.points.front().map(|&(point, _)| point)
+    }
+
+    /// The leader's mark at the point the follower heads for.
+    pub fn first_mark(&self) -> Option<u32> {
+        self.points.front().map(|&(_, mark)| mark)
+    }
+
+    fn drop_first(&mut self) {
+        let Some((first, _)) = self.points.pop_front() else {
+            return;
+        };
+        if let Some(next) = self.first() {
+            self.length -= distance(first, next);
+        }
+        // With one point or none there is no segment, nor what rounding left
+        // in the sum.
+        if self.points.len() < 2 {
+            self.length = 0.0;
+        }
     }
 }
 
 /// What a follower does this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum FollowStep {
-    /// Stand: no more than the gap and the reach is ahead.
+    /// Stand: no more than the gap and the reach is ahead, or just the gap for
+    /// one kept to the trail.
     CaughtUp,
     /// Head for `point` at `speed` m/s.
     Toward { point: [f32; 2], speed: f32 },
+    /// Kept to the trail: be at `landing` by the frame's end, which is on
+    /// along it at `speed` m/s.
+    Along { landing: [f32; 2], speed: f32 },
     /// Following is over.
     Ended(FollowEnd),
 }
@@ -115,6 +159,9 @@ pub(crate) struct FollowLimits {
     pub run: f32,
     /// The longest time on its way without reaching a point, seconds.
     pub stuck_s: f32,
+    /// Whether it walks along the trail, rather than straight to its first
+    /// point.
+    pub keep_to_trail: bool,
 }
 
 /// The trail one follower walks, and the clock that ends a walk along it that
@@ -133,8 +180,9 @@ impl Follower {
     }
 
     /// One frame of `dt` seconds for a follower at `at`: spends the points
-    /// within reach, then says to stand, where to head and how fast (walk to
-    /// run by how far it lags), or why following ends. It ends
+    /// within reach (or, kept to the trail, those its step walks over), then
+    /// says to stand, where to head or to be and how fast (walk to run by how
+    /// far it lags), or why following ends. It ends
     /// [`FollowEnd::FellBehind`] when the trail is too long, checked first, and
     /// [`FollowEnd::Stuck`] when it walks too long without reaching a point.
     pub fn step(&mut self, at: [f32; 2], limits: &FollowLimits, dt: f32) -> FollowStep {
@@ -145,10 +193,12 @@ impl Follower {
             walk,
             run,
             stuck_s,
+            keep_to_trail,
         } = *limits;
         // A paused frame spends no point and changes no clock.
         let paused = dt == 0.0;
-        let spent = if paused {
+        // One kept to the trail spends its points as it walks over them, below.
+        let mut spent = if paused || keep_to_trail {
             0
         } else {
             self.trail.spend(at, reach)
@@ -159,12 +209,34 @@ impl Follower {
 
         let ahead = self.trail.ahead(at);
         // The whole reach past the gap is close enough: every walk is then on
-        // the clock. An empty trail has nothing ahead, so it is caught up too.
-        let Some(point) = self.trail.first().filter(|_| ahead > gap + reach) else {
+        // the clock. One kept to the trail stops at the gap itself. An empty
+        // trail has nothing ahead, so it is caught up too.
+        let slack = if keep_to_trail { CLOSE_ENOUGH } else { reach };
+        let Some(point) = self.trail.first().filter(|_| ahead > gap + slack) else {
             if !paused {
                 self.since_spent = 0.0;
             }
             return FollowStep::CaughtUp;
+        };
+
+        let lag = ahead - gap;
+        let speed = if paused {
+            0.0
+        } else {
+            // Never so fast that one step closes more than the lag. Not
+            // `clamp`, which would panic on a `run` below `walk`.
+            (CATCH_UP * lag).max(walk).min(run).min(lag / dt)
+        };
+        let told = if keep_to_trail {
+            let (landing, passed) = if paused {
+                (at, 0)
+            } else {
+                self.trail.walk(at, speed * dt)
+            };
+            spent = passed;
+            FollowStep::Along { landing, speed }
+        } else {
+            FollowStep::Toward { point, speed }
         };
 
         if spent > 0 {
@@ -175,16 +247,7 @@ impl Follower {
         if self.since_spent >= stuck_s {
             return FollowStep::Ended(FollowEnd::Stuck);
         }
-
-        let lag = ahead - gap;
-        let speed = if paused {
-            0.0
-        } else {
-            // Never so fast that one step closes more than the lag. Not
-            // `clamp`, which would panic on a `run` below `walk`.
-            (CATCH_UP * lag).max(walk).min(run).min(lag / dt)
-        };
-        FollowStep::Toward { point, speed }
+        told
     }
 }
 
@@ -210,7 +273,29 @@ mod tests {
             walk: WALK,
             run: RUN,
             stuck_s: STUCK_S,
+            keep_to_trail: false,
         }
+    }
+
+    /// The same, keeping to the trail.
+    fn keeping(gap: f32) -> FollowLimits {
+        FollowLimits {
+            keep_to_trail: true,
+            ..limits(gap)
+        }
+    }
+
+    /// Metres from `at` to the line through `points`.
+    fn off(points: &[[f32; 2]], at: [f32; 2]) -> f32 {
+        points
+            .windows(2)
+            .map(|pair| {
+                let (a, b) = (pair[0], pair[1]);
+                let (x, y) = (b[0] - a[0], b[1] - a[1]);
+                let t = ((at[0] - a[0]) * x + (at[1] - a[1]) * y) / (x * x + y * y);
+                distance(at, lerp(a, b, t.clamp(0.0, 1.0)))
+            })
+            .fold(f32::INFINITY, f32::min)
     }
 
     /// One frame of `dt` seconds keeping `gap`.
@@ -218,23 +303,22 @@ mod tests {
         follower.step(at, &limits(gap), dt)
     }
 
-    /// The leader's walk from `from` to `to`, recorded every 10 cm.
-    fn lead(trail: &mut Trail, from: [f32; 2], to: [f32; 2]) {
+    /// The leader's walk from `from` to `to` under `mark`, recorded every
+    /// 10 cm.
+    fn lead(trail: &mut Trail, from: [f32; 2], to: [f32; 2], mark: u32) {
         let steps = (distance(from, to) / 0.1).ceil() as usize;
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
-            trail.record([
-                from[0] + (to[0] - from[0]) * t,
-                from[1] + (to[1] - from[1]) * t,
-            ]);
+            trail.record(lerp(from, to, t), mark);
         }
     }
 
-    /// A follower of a trail with a point at each of `xs`, along the x axis.
-    fn follower_of(xs: impl IntoIterator<Item = u16>) -> Follower {
+    /// A follower of a trail with a point at each of `xs`, along the x axis,
+    /// each under `mark`.
+    fn follower_of(xs: impl IntoIterator<Item = u16>, mark: u32) -> Follower {
         let mut follower = Follower::default();
         for x in xs {
-            follower.trail.record([f32::from(x), 0.0]);
+            follower.trail.record([f32::from(x), 0.0], mark);
         }
         follower
     }
@@ -279,7 +363,7 @@ mod tests {
     #[test]
     fn the_trail_keeps_the_gap() {
         let mut follower = Follower::default();
-        lead(&mut follower.trail, [0.0, 0.0], [30.0, 0.0]);
+        lead(&mut follower.trail, [0.0, 0.0], [30.0, 0.0], 0);
         let length = follower.trail.length();
         assert!((length - 30.0).abs() < STEP, "{length}");
 
@@ -295,7 +379,7 @@ mod tests {
     #[test]
     fn it_stands_when_caught_up() {
         let mut follower = Follower::default();
-        lead(&mut follower.trail, [0.0, 0.0], [8.0, 0.0]);
+        lead(&mut follower.trail, [0.0, 0.0], [8.0, 0.0], 0);
 
         assert_eq!(
             step(&mut follower, [0.0, 0.0], GAP, DT),
@@ -311,20 +395,20 @@ mod tests {
     #[test]
     fn no_step_is_faster_than_allowed() {
         // 30 m ahead, 20 m behind its gap.
-        let far = speed(&mut follower_of(1..=30), [0.0, 0.0]);
+        let far = speed(&mut follower_of(1..=30, 0), [0.0, 0.0]);
         assert_eq!(far, RUN);
 
         // 12 m ahead: the lag of 2 m sets the pace.
-        let lagging = speed(&mut follower_of(1..=12), [0.0, 0.0]);
+        let lagging = speed(&mut follower_of(1..=12, 0), [0.0, 0.0]);
         assert!((lagging - 2.0 * CATCH_UP).abs() < 1e-4, "{lagging}");
 
         // 10.75 m ahead: 0.9 m/s by the lag, lifted to a walk.
-        let mut near = follower_of(1..=10);
-        near.trail.record([10.75, 0.0]);
+        let mut near = follower_of(1..=10, 0);
+        near.trail.record([10.75, 0.0], 0);
         assert_eq!(speed(&mut near, [0.0, 0.0]), WALK);
 
         // A frame of 1 s at 2.4 m/s would step 0.4 m into the gap.
-        let told = step(&mut follower_of(1..=12), [0.0, 0.0], GAP, 1.0);
+        let told = step(&mut follower_of(1..=12, 0), [0.0, 0.0], GAP, 1.0);
         assert_eq!(
             told,
             FollowStep::Toward {
@@ -337,7 +421,7 @@ mod tests {
     #[test]
     fn a_fresh_trail_starts_from_the_leader() {
         let mut follower = Follower::default();
-        lead(&mut follower.trail, [2.0, 1.0], [2.0, 30.0]);
+        lead(&mut follower.trail, [2.0, 1.0], [2.0, 30.0], 0);
 
         let (at, told) = follow(&mut follower, [2.0, 0.0]);
 
@@ -348,7 +432,7 @@ mod tests {
 
     #[test]
     fn points_are_spent_only_when_reached() {
-        let mut follower = follower_of(0..=20);
+        let mut follower = follower_of(0..=20, 0);
 
         // 2 s beside the middle of the trail, past its first points.
         for _ in 0..40 {
@@ -374,7 +458,7 @@ mod tests {
     fn the_running_length_matches_the_points() {
         let mut trail = Trail::default();
         for i in 0..500u16 {
-            trail.record([0.7 * f32::from(i), 0.3 * f32::from(i % 3)]);
+            trail.record([0.7 * f32::from(i), 0.3 * f32::from(i % 3)], 0);
         }
         for _ in 0..300 {
             let first = trail.first().unwrap();
@@ -394,7 +478,7 @@ mod tests {
     #[test]
     fn a_held_follower_ends_stuck() {
         // 20 m ahead of it, and a gap of 5.
-        let mut follower = follower_of(1..=20);
+        let mut follower = follower_of(1..=20, 0);
         hold(&mut follower, [0.0, 0.0], 5.0, 59);
         assert_eq!(
             step(&mut follower, [0.0, 0.0], 5.0, SLOW_DT),
@@ -405,7 +489,7 @@ mod tests {
     #[test]
     fn the_whole_band_past_the_gap_is_caught_up() {
         // 5.5 m ahead: the gap of 5 and all of the reach.
-        let mut follower = follower_of(1..=5);
+        let mut follower = follower_of(1..=5, 0);
         for _ in 0..200 {
             assert_eq!(
                 step(&mut follower, [-0.5, 0.0], 5.0, SLOW_DT),
@@ -425,7 +509,7 @@ mod tests {
     fn one_point_has_no_length() {
         let mut trail = Trail::default();
         for x in [0.0, 0.7, 1.4, 2.1] {
-            trail.record([x, 0.0]);
+            trail.record([x, 0.0], 0);
         }
 
         assert_eq!(trail.spend([0.7, 0.0], 0.75), 3);
@@ -436,7 +520,7 @@ mod tests {
 
     #[test]
     fn reaching_a_point_restarts_the_stuck_clock() {
-        let mut follower = follower_of(1..=20);
+        let mut follower = follower_of(1..=20, 0);
 
         hold(&mut follower, [0.0, 0.0], 5.0, 59);
         // Onto the first point, then held there.
@@ -450,7 +534,7 @@ mod tests {
 
     #[test]
     fn catching_up_restarts_the_stuck_clock() {
-        let mut follower = follower_of(1..=20);
+        let mut follower = follower_of(1..=20, 0);
 
         hold(&mut follower, [0.0, 0.0], 5.0, 59);
         assert_eq!(
@@ -462,7 +546,7 @@ mod tests {
 
     #[test]
     fn a_paused_frame_changes_nothing() {
-        let mut follower = follower_of(1..=20);
+        let mut follower = follower_of(1..=20, 0);
         hold(&mut follower, [0.0, 0.0], 5.0, 59);
         let before = follower.clone();
 
@@ -483,8 +567,94 @@ mod tests {
     }
 
     #[test]
+    fn marks_ride_with_their_points() {
+        let mut follower = follower_of(0..=4, 1);
+        for x in 5..=9u8 {
+            follower.trail.record([f32::from(x), 0.0], 2);
+        }
+        let trail = &mut follower.trail;
+        assert_eq!(trail.first_mark(), Some(1));
+
+        // The points at 0 to 3, then the one at 4.
+        assert_eq!(trail.spend([1.5, 0.0], 1.6), 4);
+        assert_eq!(trail.first_mark(), Some(1));
+        assert_eq!(trail.spend([4.0, 0.0], 0.1), 1);
+        assert_eq!(trail.first_mark(), Some(2));
+        assert_eq!(trail.spend([7.0, 0.0], 3.0), 5);
+        assert_eq!(trail.first_mark(), None);
+    }
+
+    #[test]
+    fn keep_to_trail_stays_on_the_polyline_and_stands_at_the_gap() {
+        let mut follower = Follower::default();
+        lead(&mut follower.trail, [0.0, 0.0], [20.0, 0.0], 0);
+        lead(&mut follower.trail, [20.0, 0.0], [20.0, 20.0], 0);
+        let line: Vec<[f32; 2]> = follower.trail.points().collect();
+
+        let mut at = [0.0, 0.0];
+        let told = (0..2000).find_map(|_| match follower.step(at, &keeping(GAP), DT) {
+            FollowStep::Along { landing, .. } => {
+                let off = off(&line, landing);
+                assert!(off < 1e-4, "{off} m off the trail at {landing:?}");
+                at = landing;
+                None
+            }
+            other => Some(other),
+        });
+
+        assert_eq!(told, Some(FollowStep::CaughtUp));
+        // Round the corner, with the gap of trail ahead.
+        assert!(at[1] > 5.0, "it stops at {at:?}");
+        let ahead = follower.trail.ahead(at);
+        assert!((ahead - GAP).abs() <= 1e-3, "{ahead}");
+    }
+
+    #[test]
+    fn walk_lands_on_points_within_the_budget_and_spends_them() {
+        let mut follower = follower_of(1..=3, 0);
+
+        let walked = follower.trail.walk([0.0, 0.0], 2.5);
+
+        assert_eq!(walked, ([2.5, 0.0], 2));
+        assert_eq!(follower.trail.first(), Some([3.0, 0.0]));
+    }
+
+    #[test]
+    fn a_paused_frame_keeps_to_trail_without_moving() {
+        let mut follower = follower_of(1..=20, 0);
+        let before = follower.clone();
+
+        // Standing on a point, which a paused frame does not spend.
+        let told = follower.step([1.0, 0.0], &keeping(5.0), 0.0);
+
+        assert_eq!(
+            told,
+            FollowStep::Along {
+                landing: [1.0, 0.0],
+                speed: 0.0
+            }
+        );
+        assert_eq!(follower, before);
+    }
+
+    #[test]
+    fn a_follower_kept_to_the_trail_that_gets_nowhere_ends_stuck() {
+        // A step of 1 m, short of the first point 2 m off.
+        let mut follower = follower_of(2..=21, 0);
+        let walk_on = |follower: &mut Follower| follower.step([0.0, 0.0], &keeping(5.0), SLOW_DT);
+        for frame in 1..60 {
+            let told = walk_on(&mut follower);
+            assert!(
+                matches!(told, FollowStep::Along { .. }),
+                "frame {frame}: {told:?}"
+            );
+        }
+        assert_eq!(walk_on(&mut follower), FollowStep::Ended(FollowEnd::Stuck));
+    }
+
+    #[test]
     fn a_long_trail_ends_fell_behind() {
-        let mut follower = follower_of(0..=600);
+        let mut follower = follower_of(0..=600, 0);
 
         // One frame is long enough to be stuck too: falling behind comes first.
         let hasty = FollowLimits {

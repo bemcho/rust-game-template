@@ -476,7 +476,7 @@ The doc comments there are the reference; this is the map.
 | | |
 |---|---|
 | Plugin | `NpcPlugin { cell, sense_every }`: `new()` (16 m cells, a look around every 0.25 s), `validate()`; `build` panics naming the field the config is refused for |
-| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `leader`, `trail`), `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
+| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `keep_to_trail`, `hold`, `is_held`, `mark_ahead`, `leader`, `trail`), `TrailMark(u32)` on a leader, `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
 | Send | `Notice { npc, what }` |
 | Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `RouteBlocked { npc, index, then }` (`WaitOn`, `TurnBack`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
 | Resources | `BodyIndex` (`near(at, reach)`: entity, position, radius, tags), `NpcStats { npcs, reacting, ms }` |
@@ -564,9 +564,22 @@ The doc comments there are the reference; this is the map.
   needs no pathfinding. Following ends `LeaderGone` when the leader or its
   `GlobalTransform` is gone (at once), `FellBehind` past `max_trail` (500 m by
   default, also while a route or a reaction keeps the follower from walking the
-  trail), and `Stuck` after `stuck_s` without reaching a point. Removing
-  `Follow` is how the game says "wait here"; a new one starts a fresh trail, and
-  a chain is N followers.
+  trail), and `Stuck` after `stuck_s` without reaching a point. A chain is N
+  followers.
+- `keep_to_trail()` walks the recorded line itself instead of heading straight
+  for its next point (which cuts corners by up to the reach): each frame's
+  velocity lands on the line, and it stands with just the `gap` of trail ahead
+  (to 1 mm). Off by default.
+- `hold(true)` is how the game says "wait here": the follower stands
+  (`Resting`), the trail goes on growing and the `Stuck` clock stops, while
+  `LeaderGone` and `FellBehind` still end it. Removing `Follow` drops the trail,
+  and a new one starts a fresh one.
+- A `TrailMark(u32)` on the leader (a gait, say; 0 without one) is recorded with
+  each point, and `mark_ahead()` reads the one of the point the follower heads
+  for. The crate reads it with the leader's `GlobalTransform`, which is as the
+  last frame left it: write the mark where the game moves the leader, and run
+  `NpcSystems` before that move, so a point and its mark come from the same
+  frame.
 
 **Noticing and reacting**
 

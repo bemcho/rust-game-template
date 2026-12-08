@@ -8,7 +8,7 @@ mod follow;
 mod react;
 mod route;
 
-pub use follow::{Follow, FollowEnded};
+pub use follow::{Follow, FollowEnded, TrailMark};
 pub use react::{Notice, Noticed, ReactionEnded, Reacts};
 pub use route::WalkRoute;
 
@@ -213,7 +213,7 @@ pub enum NpcState {
     Walking,
     /// On a route, the way ahead taken.
     Waiting,
-    /// On a route, paused at a point.
+    /// On a route, paused at a point; or a follower that is held.
     Resting,
     /// Walking its leader's trail.
     Following,
