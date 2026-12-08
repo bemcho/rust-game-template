@@ -296,7 +296,9 @@ mod tests {
     use crate::scene::tests::some_scene;
     use crate::tests::{Scratch, key};
 
-    /// Activates the panel's button for `command`, as a click on it does.
+    /// Activates the panel's button for `command`, as a click on it does. The
+    /// flush applies what the observer queued: in the game the click's `Activate`
+    /// is itself a command, whose flush does that.
     fn activate(app: &mut App, command: Command) {
         let world = app.world_mut();
         let (entity, _) = world
@@ -305,6 +307,7 @@ mod tests {
             .find(|&(_, &of)| of == command)
             .expect("a button for the command");
         world.trigger(Activate { entity });
+        world.flush();
     }
 
     fn notice(app: &mut App) -> String {
