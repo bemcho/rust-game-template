@@ -2,10 +2,15 @@
 //! row-major from the top-left, and colours are written as given.
 
 use crate::area::MapArea;
-use crate::view::View;
+use crate::view::MapView;
 
 /// Where a world point lies in a layer, in pixels from its top-left corner.
-pub(crate) fn layer_point(area: &MapArea, view: &View, pixels: u32, world: [f32; 2]) -> [f32; 2] {
+pub(crate) fn layer_point(
+    area: &MapArea,
+    view: &MapView,
+    pixels: u32,
+    world: [f32; 2],
+) -> [f32; 2] {
     view.to_frame(area.to_share(world))
         .map(|share| share * pixels as f32)
 }
@@ -36,7 +41,7 @@ pub(crate) fn paint_dots(
     data: &mut [u8],
     pixels: u32,
     area: &MapArea,
-    view: &View,
+    view: &MapView,
     dot: u32,
     dots: impl IntoIterator<Item = ([f32; 2], [u8; 4])>,
 ) -> usize {
@@ -68,7 +73,7 @@ pub(crate) fn paint_quad(
     data: &mut [u8],
     pixels: u32,
     area: &MapArea,
-    view: &View,
+    view: &MapView,
     quad: [[f32; 2]; 4],
     colour: [u8; 4],
 ) {
@@ -167,7 +172,7 @@ mod tests {
     }
 
     /// `paint_dots` of the whole map into a fresh 256 pixel layer.
-    fn dots_of(view: View, dots: &[[f32; 2]]) -> (Vec<u8>, usize) {
+    fn dots_of(view: MapView, dots: &[[f32; 2]]) -> (Vec<u8>, usize) {
         let mut d = layer(256);
         let dots = dots.iter().map(|&at| (at, RED));
         let n = paint_dots(&mut d, 256, &area(), &view, 2, dots);
@@ -176,7 +181,7 @@ mod tests {
 
     fn quad_of(pixels: u32, quad: [[f32; 2]; 4]) -> Vec<u8> {
         let mut d = layer(pixels);
-        paint_quad(&mut d, pixels, &area(), &View::default(), quad, RED);
+        paint_quad(&mut d, pixels, &area(), &MapView::default(), quad, RED);
         d
     }
 
@@ -200,7 +205,7 @@ mod tests {
 
     #[test]
     fn a_dot_lands_on_the_pinned_pixels() {
-        let (d, n) = dots_of(View::default(), &[[0.0, 0.0]]);
+        let (d, n) = dots_of(MapView::default(), &[[0.0, 0.0]]);
         assert_eq!(n, 1);
         for (x, y) in [(127, 127), (128, 127), (127, 128), (128, 128)] {
             assert_eq!(px(&d, 256, x, y), RED);
@@ -214,7 +219,7 @@ mod tests {
         let blue = [0, 0, 255, 128];
         let dots = [([0.0, 0.0], RED), ([0.0, 0.0], blue)];
         assert_eq!(
-            paint_dots(&mut d, 256, &area(), &View::default(), 2, dots),
+            paint_dots(&mut d, 256, &area(), &MapView::default(), 2, dots),
             2
         );
         assert_eq!(px(&d, 256, 127, 127), blue); // as given, not blended
@@ -224,7 +229,7 @@ mod tests {
 
     #[test]
     fn edge_dots_clip_to_the_layer() {
-        let (d, n) = dots_of(View::default(), &[[-128.0, -128.0], [128.0, 128.0]]);
+        let (d, n) = dots_of(MapView::default(), &[[-128.0, -128.0], [128.0, 128.0]]);
         assert_eq!(n, 2);
         assert_eq!((px(&d, 256, 0, 0), px(&d, 256, 255, 255)), (RED, RED));
         // One pixel left of the square at the min corner; all of the one around
@@ -236,7 +241,7 @@ mod tests {
     fn a_one_pixel_dot_on_the_max_edge_is_drawn() {
         let mut d = layer(256);
         let edges = [([128.0, 0.0], RED), ([0.0, 128.0], RED)];
-        let n = paint_dots(&mut d, 256, &area(), &View::default(), 1, edges);
+        let n = paint_dots(&mut d, 256, &area(), &MapView::default(), 1, edges);
         assert_eq!(n, 2);
         assert_eq!((px(&d, 256, 255, 128), px(&d, 256, 128, 255)), (RED, RED));
         assert_eq!(painted(&d), 2);
@@ -245,16 +250,17 @@ mod tests {
     #[test]
     fn off_map_and_non_finite_dots_are_skipped() {
         let off = [[200.0, 0.0], [f32::NAN, 0.0], [0.0, f32::INFINITY]];
-        let (d, n) = dots_of(View::default(), &off);
+        let (d, n) = dots_of(MapView::default(), &off);
         assert_eq!(n, 0);
         assert!(d.iter().all(|&b| b == 0));
     }
 
     #[test]
     fn a_zoomed_view_skips_dots_outside_it() {
-        let v = View {
+        let v = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         let (d, n) = dots_of(v, &[[0.0, 0.0], [-100.0, 0.0]]);
         assert_eq!(n, 1);
@@ -354,7 +360,7 @@ mod tests {
     #[ignore = "prints timings; run with --release -- --ignored timing --nocapture"]
     fn timing() {
         let area = MapArea::centred(4096.0);
-        let view = View::default();
+        let view = MapView::default();
         // A fixed xorshift sequence, so every run paints the same dots.
         let mut seed = 0x2545_f491_u32;
         let mut random = move || {

@@ -8,8 +8,7 @@ use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
 use bevy::prelude::*;
 
 use super::layers::{MapImages, Sheet, fill_parent, spawn_panel};
-use super::repaint::FullView;
-use super::{Config, MapStyle};
+use super::{Config, FullMapView, MapStyle};
 use crate::pointer::MapPanel;
 
 /// Over the game's UI, and under a settings screen at 1000.
@@ -49,7 +48,7 @@ pub(super) fn open_and_close(
     mut closes: MessageReader<CloseFullMap>,
     (roots, parents): (Query<(Entity, &FullMapRoot)>, Query<&ChildOf>),
     (images, config): (Res<MapImages>, Res<Config>),
-    mut view: ResMut<FullView>,
+    mut view: ResMut<FullMapView>,
     mut focus: ResMut<InputFocus>,
 ) {
     // Bevy numbers each message type apart, so which of the two was sent first
@@ -136,7 +135,7 @@ fn close_on_escape(
 }
 
 /// Grows and moves the full map's background as its view says.
-pub(super) fn place_sheet(view: Res<FullView>, mut sheets: Query<&mut Node, With<Sheet>>) {
+pub(super) fn place_sheet(view: Res<FullMapView>, mut sheets: Query<&mut Node, With<Sheet>>) {
     let (low, high) = (view.0.to_frame([0.0; 2]), view.0.to_frame([1.0; 2]));
     let percent = |share: f32| Val::Percent(share * 100.0);
     for mut node in &mut sheets {

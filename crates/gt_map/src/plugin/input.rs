@@ -8,13 +8,12 @@ use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
 
-use super::Config;
 use super::full::{FullMapOpen, map_closed};
 use super::layers::Panel;
-use super::repaint::FullView;
+use super::{Config, FullMapView};
 use crate::area::MapArea;
 use crate::pointer::{Gesture, Hold, MapPanel, owner};
-use crate::view::View;
+use crate::view::MapView;
 
 /// A click or drag on a map. What it means is the game's.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
@@ -67,7 +66,7 @@ impl UnderMouse<'_, '_> {
     }
 }
 
-fn world_at(area: &MapArea, view: View, frame: [f32; 2]) -> Vec2 {
+fn world_at(area: &MapArea, view: MapView, frame: [f32; 2]) -> Vec2 {
     Vec2::from_array(area.to_world(view.to_map(frame)))
 }
 
@@ -86,15 +85,15 @@ fn new_button(buttons: &ButtonInput<MouseButton>) -> Option<MouseButton> {
         })
 }
 
-/// The wheel zooms the full map, a left drag pans it, and a press released
-/// without a drag is a click.
+/// The wheel zooms the full map, a drag with its pan button pans it, and a
+/// press released without a drag is a click.
 pub(super) fn drive_full_map(
     mut followed: Local<Option<(MouseButton, Gesture)>>,
     open: Option<Res<FullMapOpen>>,
     under: UnderMouse,
     buttons: Res<ButtonInput<MouseButton>>,
     (scroll, pixels_per_line): (Res<AccumulatedMouseScroll>, Res<MouseScrollPixelsPerLine>),
-    mut view: ResMut<FullView>,
+    mut view: ResMut<FullMapView>,
     (config, mut clicks): (Res<Config>, MessageWriter<MapClicked>),
 ) {
     if open.is_none() {
@@ -107,7 +106,7 @@ pub(super) fn drive_full_map(
         && lines != 0.0
     {
         let zoomed = view.0.zoomed(lines, at, config.0.zoom_max);
-        view.set_if_neq(FullView(zoomed));
+        view.set_if_neq(FullMapView(zoomed));
     }
     if followed.is_none()
         && let Some(at) = at
@@ -123,10 +122,10 @@ pub(super) fn drive_full_map(
         gesture.leave_panel();
     }
     if let Some(delta) = at.and_then(|at| gesture.moved(at))
-        && button == MouseButton::Left
+        && config.0.full.drag_pan == Some(button)
     {
         let panned = view.0.panned(delta);
-        view.set_if_neq(FullView(panned));
+        view.set_if_neq(FullMapView(panned));
     }
     if buttons.pressed(button) {
         *followed = Some((button, gesture));
@@ -149,13 +148,13 @@ pub(super) fn track_pointer(
     open: Option<Res<FullMapOpen>>,
     under: UnderMouse,
     buttons: Res<ButtonInput<MouseButton>>,
-    full_view: Res<FullView>,
+    full_view: Res<FullMapView>,
     config: Res<Config>,
     mut pointer: ResMut<MapPointer>,
 ) {
     let (shown, view) = match open {
         Some(_) => (MapPanel::Full, full_view.0),
-        None => (MapPanel::Minimap, View::default()),
+        None => (MapPanel::Minimap, MapView::default()),
     };
     let at = under.frame(shown);
     let pressed = buttons.get_pressed().next().is_some();
@@ -218,15 +217,17 @@ mod tests {
 
     use super::super::full::{CloseFullMap, FullMapOpen, OpenFullMap};
     use super::super::layers::{Panel, Sheet};
-    use super::super::repaint::FullView;
-    use super::super::{MapPlugin, MapSystems, Minimap, headless};
+    use super::super::{FullMap, MapPlugin, MapSystems, Minimap, headless};
     use super::*;
     use crate::area::MapArea;
-    use crate::view::View;
 
     /// A 4096 m map with a minimap, one update in.
     fn app() -> App {
-        let mut app = headless(MapPlugin::new(MapArea::centred(4096.0)));
+        app_with(MapPlugin::new(MapArea::centred(4096.0)))
+    }
+
+    fn app_with(plugin: MapPlugin) -> App {
+        let mut app = headless(plugin);
         app.world_mut().spawn((Minimap, Node::default()));
         app.update();
         app
@@ -493,9 +494,10 @@ mod tests {
     fn a_left_drag_pans_and_a_short_press_clicks() {
         let mut app = app();
         open(&mut app);
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         app.update();
         assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
@@ -526,13 +528,58 @@ mod tests {
         assert_sheet(&mut app, [-40.0, -50.0, 200.0]);
     }
 
+    /// The full map open at zoom 2, with `button` as its pan button.
+    fn zoomed_with_pan(button: Option<MouseButton>) -> App {
+        let mut app = app_with(MapPlugin {
+            full: FullMap {
+                drag_pan: button,
+                ..FullMap::default()
+            },
+            ..MapPlugin::new(MapArea::centred(4096.0))
+        });
+        open(&mut app);
+        app.world_mut().resource_mut::<FullMapView>().0.zoom = 2.0;
+        app.update();
+        assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
+        app
+    }
+
+    /// A drag across the full map with `button`, from its middle.
+    fn drag(app: &mut App, button: MouseButton) {
+        point(app, MapPanel::Full, Some([0.5, 0.5]));
+        press(app, button);
+        point(app, MapPanel::Full, Some([0.6, 0.5]));
+        frame(app);
+        release(app, button);
+    }
+
+    #[test]
+    fn without_drag_pan_a_left_drag_leaves_the_view() {
+        let mut app = zoomed_with_pan(None);
+        drag(&mut app, MouseButton::Left);
+        assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
+        assert!(clicks(&mut app).is_empty(), "a drag is still no click");
+        click_in_one_frame(&mut app, MouseButton::Right);
+        assert_eq!(clicks(&mut app).len(), 1);
+    }
+
+    #[test]
+    fn another_drag_pan_button_pans() {
+        let mut app = zoomed_with_pan(Some(MouseButton::Right));
+        drag(&mut app, MouseButton::Left);
+        assert_sheet(&mut app, [-50.0, -50.0, 200.0]);
+        drag(&mut app, MouseButton::Right);
+        assert_sheet(&mut app, [-40.0, -50.0, 200.0]);
+    }
+
     #[test]
     fn a_full_map_click_reports_the_world_point_at_press() {
         let mut app = app();
         open(&mut app);
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         point(&mut app, MapPanel::Full, Some([0.25, 0.5]));
         press(&mut app, MouseButton::Right);
@@ -570,9 +617,10 @@ mod tests {
     fn another_button_cannot_interrupt_a_full_map_pan() {
         let mut app = app();
         open(&mut app);
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
         press(&mut app, MouseButton::Left);

@@ -761,24 +761,33 @@ The doc comments there are the reference; this is the map.
 
 | | |
 |---|---|
-| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style }`, built with `MapPlugin::new(area)` |
+| Plugin | `MapPlugin { area, repaint_every, background_pixels, minimap, full_map, zoom_max, style, full }`, built with `MapPlugin::new(area)` |
 | Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }` |
 | Send | `OpenFullMap`, `CloseFullMap`, `SetMapBackground` |
 | Receive | `MapClicked { at, button, panel, drag }` |
-| Resources | `FullMapOpen`, `MapPointer`, `MapStats { dots, paint_ms }` |
+| Resources | `FullMapOpen`, `FullMapView`, `MapPointer`, `MapStats { dots, paint_ms }` |
 | Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Paint}` sets |
-| Also | `MapArea`, `MapPanel`, `Layers`, `MapStyle`, `MapBackground` |
+| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `Layers`, `MapStyle`, `MapBackground` |
 | Flags | none |
 
 - **One conversion.** The map shows a square of the world, +X to the right and
-  -Z up. `MapClicked::at` and `MapPointer::at` are (world x, world z).
+  -Z up; `MapArea::turned` turns it half round. `MapClicked::at` and
+  `MapPointer::at` are (world x, world z). A background image of your own is
+  painted as the map shows it.
+- **The full map's view.** `FullMap { span, home, drag_pan }`: `span` is the
+  share of the map the frame shows at zoom 1 (a painted map wider than tall),
+  and the frame's shape and the least zoom (the whole map) follow from it;
+  `home` is the world point it opens on; `drag_pan` is the button that pans, or
+  `None`. `FullMapView` holds the `MapView` (zoom, centre; `to_frame`, `to_map`,
+  `slid`): read it, or write it to move the view. Dots and the camera's outline
+  are painted for a square span; on another they stretch.
 - **The game places it.** Spawn a square UI node with `Minimap`; the crate
   fills it and adds no layout (a node that is not square stretches the map).
   The keys are yours: send `OpenFullMap` and `CloseFullMap`; of both in one
   frame, closing wins.
 - **Clicks.** The minimap answers on the press, and again with `drag: true` as
-  the held pointer moves. The full map answers on the release; there a left
-  drag pans and the wheel zooms. Both maps follow one button at a time, ignoring
+  the held pointer moves. The full map answers on the release; there a drag
+  pans (the left one by default) and the wheel zooms. Both maps follow one button at a time, ignoring
   additional presses during a gesture and preferring Left for simultaneous
   presses. The view is kept between openings.
 - **Hold your input.** Put `map_closed()` on what the full map covers and

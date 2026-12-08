@@ -21,6 +21,7 @@ use bevy::transform::TransformSystems;
 use bevy::ui::UiSystems;
 
 use crate::area::MapArea;
+use crate::view::MapView;
 
 pub use background::{MapBackground, SetMapBackground};
 pub use full::{CloseFullMap, FullMapOpen, OpenFullMap, map_closed};
@@ -53,7 +54,39 @@ pub struct MapPlugin {
     pub zoom_max: f32,
     /// The map's own colours.
     pub style: MapStyle,
+    /// How the full map is framed and driven.
+    pub full: FullMap,
 }
+
+/// How the full map is framed and driven.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FullMap {
+    /// The share of the map the frame shows at zoom 1, on each axis, above 0
+    /// and at most 1. The frame has its shape, and zooming out stops where the
+    /// whole map fits.
+    pub span: [f32; 2],
+    /// The world point (x, z) the view opens on at first; `None` is the area's
+    /// middle.
+    pub home: Option<[f32; 2]>,
+    /// The button whose drag pans; `None` never pans.
+    pub drag_pan: Option<MouseButton>,
+}
+
+impl Default for FullMap {
+    /// The whole square map, panned by a left drag.
+    fn default() -> Self {
+        Self {
+            span: [1.0, 1.0],
+            home: None,
+            drag_pan: Some(MouseButton::Left),
+        }
+    }
+}
+
+/// What the full map shows of the map. A game may read it, and write it to move
+/// the view.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct FullMapView(pub MapView);
 
 /// The dot and outline images of one view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +138,15 @@ impl MapPlugin {
             },
             zoom_max: 4.0,
             style: MapStyle::default(),
+            full: FullMap::default(),
         }
+    }
+
+    /// The full map's view before the game or the player moves it.
+    fn home_view(&self) -> MapView {
+        let MapArea { min, size, .. } = self.area;
+        let home = self.full.home.unwrap_or(min.map(|v| v + size / 2.0));
+        MapView::new(self.full.span, 1.0, self.area.to_share(home)).on_map()
     }
 
     /// An error names the field that is not usable, and its value.
@@ -137,6 +178,19 @@ impl MapPlugin {
             return Err(format!(
                 "MapPlugin.repaint_every must be above zero, not {:?}",
                 self.repaint_every
+            ));
+        }
+        let FullMap { span, home, .. } = self.full;
+        if !span.iter().all(|&share| share > 0.0 && share <= 1.0) {
+            return Err(format!(
+                "MapPlugin.full.span must be above 0 and at most 1, not {span:?}"
+            ));
+        }
+        if let Some(home) = home
+            && !self.area.contains(home)
+        {
+            return Err(format!(
+                "MapPlugin.full.home must be a point on the map, not {home:?}"
             ));
         }
         Ok(())
@@ -198,7 +252,7 @@ impl Plugin for MapPlugin {
             .init_resource::<MapPointer>()
             .insert_resource(Config(self.clone()))
             .init_resource::<MapStats>()
-            .init_resource::<repaint::FullView>()
+            .insert_resource(FullMapView(self.home_view()))
             .configure_sets(
                 PreUpdate,
                 MapSystems::Input
@@ -519,6 +573,59 @@ mod tests {
         app.update();
         outlast_slow_paint(&mut app);
         assert_eq!(background(&app, minimap).image, own);
+    }
+
+    #[test]
+    fn the_default_full_map_is_todays() {
+        let todays = FullMap {
+            span: [1.0, 1.0],
+            home: None,
+            drag_pan: Some(MouseButton::Left),
+        };
+        assert_eq!(MapPlugin::new(MapArea::centred(256.0)).full, todays);
+    }
+
+    #[test]
+    fn the_full_view_opens_at_home() {
+        let view = |span| {
+            let app = app(MapPlugin {
+                full: FullMap {
+                    span,
+                    home: Some([64.0, -64.0]),
+                    ..FullMap::default()
+                },
+                ..small()
+            });
+            app.world().resource::<FullMapView>().0
+        };
+        // At zoom 1 a square frame shows the whole map, so it stays centred.
+        assert_eq!(view([1.0, 1.0]), MapView::default());
+        assert_eq!(
+            view([0.5, 0.5]),
+            MapView::new([0.5, 0.5], 1.0, [0.75, 0.25])
+        );
+    }
+
+    #[test]
+    fn bad_full_map_settings_name_the_field() {
+        let bad = |full: FullMap, needle: &str| {
+            let plugin = MapPlugin { full, ..small() };
+            assert!(plugin.validate().unwrap_err().contains(needle), "{needle}")
+        };
+        for span in [[0.0, 1.0], [1.5, 1.0], [f32::NAN, 1.0]] {
+            let full = FullMap {
+                span,
+                ..FullMap::default()
+            };
+            bad(full, "MapPlugin.full.span");
+        }
+        for home in [[f32::NAN, 0.0], [999.0, 0.0]] {
+            let full = FullMap {
+                home: Some(home),
+                ..FullMap::default()
+            };
+            bad(full, "MapPlugin.full.home");
+        }
     }
 
     #[test]

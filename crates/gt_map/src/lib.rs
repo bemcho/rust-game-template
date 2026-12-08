@@ -10,8 +10,9 @@ mod view;
 
 pub use area::MapArea;
 pub use plugin::{
-    CloseFullMap, FullMapOpen, Layers, MapBackground, MapCamera, MapClicked, MapDot, MapPlugin,
-    MapPointer, MapStats, MapStyle, MapSystems, Minimap, OpenFullMap, SetMapBackground, map_closed,
-    pointer_off_map,
+    CloseFullMap, FullMap, FullMapOpen, FullMapView, Layers, MapBackground, MapCamera, MapClicked,
+    MapDot, MapPlugin, MapPointer, MapStats, MapStyle, MapSystems, Minimap, OpenFullMap,
+    SetMapBackground, map_closed, pointer_off_map,
 };
 pub use pointer::MapPanel;
+pub use view::MapView;

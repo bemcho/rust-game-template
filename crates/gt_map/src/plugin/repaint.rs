@@ -5,11 +5,11 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 
 use super::layers::{MapImages, Panel};
-use super::{Config, MapStats};
+use super::{Config, FullMapView, MapStats};
 use crate::outline::{Ray, ground_quad};
 use crate::paint::{clear, layer_point, paint_dots, paint_quad};
 use crate::pointer::MapPanel;
-use crate::view::View;
+use crate::view::MapView;
 
 /// Shows the entity as a dot on the map, at the (x, z) of its `GlobalTransform`.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -25,10 +25,6 @@ pub struct MapCamera {
     /// The height of that plane, in world metres.
     pub ground: f32,
 }
-
-/// What the full map shows of the map.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct FullView(pub View);
 
 /// The quads an outline layer was last painted with, in its pixels.
 #[derive(Default)]
@@ -49,7 +45,7 @@ impl OutlineMemo {
 #[derive(SystemParam)]
 pub(super) struct Canvas<'w, 's> {
     config: Res<'w, Config>,
-    full_view: Res<'w, FullView>,
+    full_view: Res<'w, FullMapView>,
     layers: Res<'w, MapImages>,
     panels: Query<'w, 's, &'static Panel>,
     images: ResMut<'w, Assets<Image>>,
@@ -80,7 +76,7 @@ impl Canvas<'_, '_> {
         &mut self,
         layer: AssetId<Image>,
         pixels: u32,
-        view: View,
+        view: MapView,
         view_changed: bool,
         quads: &[[[f32; 2]; 4]],
         painted: &mut OutlineMemo,
@@ -130,7 +126,7 @@ pub(super) fn repaint_dots(
     if due && shows_minimap {
         let mut drawn = 0;
         canvas.repaint(canvas.layers.mini_dots.id(), |data| {
-            let view = View::default();
+            let view = MapView::default();
             drawn = paint_dots(data, mini.pixels, &area, &view, mini.dot, dots());
         });
         let counted = MapStats {
@@ -190,7 +186,7 @@ pub(super) fn repaint_outline(
         .collect();
     if canvas.shows(MapPanel::Minimap) {
         let layer = canvas.layers.mini_outline.id();
-        let view = View::default();
+        let view = MapView::default();
         canvas.outline(layer, mini, view, false, &quads, &mut mini_painted);
     }
     if canvas.shows(MapPanel::Full) {
@@ -354,9 +350,10 @@ mod tests {
 
         // No tick is due on the next frame, so only the view can ask for this
         // paint.
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         app.update();
         assert_eq!(pixel(&app, &dots, 911, 511), RED);
@@ -454,9 +451,10 @@ mod tests {
         // The top side, at four pixels a metre.
         assert_eq!(pixel(&app, &outline, 512, 310), WHITE);
 
-        app.world_mut().resource_mut::<FullView>().0 = View {
+        app.world_mut().resource_mut::<FullMapView>().0 = MapView {
             zoom: 2.0,
             centre: [0.5, 0.5],
+            ..MapView::default()
         };
         app.update();
         assert_eq!(pixel(&app, &outline, 512, 107), WHITE);
