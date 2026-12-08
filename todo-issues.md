@@ -76,3 +76,23 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Where:** `starters/rts/src/units.rs` (`note_arrivals`), `starters/rts/src/hud.rs` (`stop`).
 - **Found:** 2026-12-08, the RTS starter's HUD (by reading).
 - **Suggested fix:** announce only when an `Arrived` or `PathFailed` was read since the last announcement.
+
+## starters/rts: keys and clicks still act in the intro's first frame
+
+- **What:** `play_intro` runs in `Update` and `CutscenePlaying` only appears in `PostUpdate`, so the first `Playing`
+  frame is not held. Escape there opens the settings with the intro starting under them, and `--script` events at
+  time 0 run before the scene overrides them.
+- **Shows:** rare, only with input in that one frame; no case seen in a run.
+- **Where:** `starters/rts/src/scene.rs` (`add_intro`, `play_intro`).
+- **Found:** 2026-12-08, the final review of the RTS polish (by reading).
+- **Suggested fix:** start the scene in `OnEnter(Playing)`, after the camera is spawned.
+
+## starters/rts: Stop and the panel's Deselect have no sound
+
+- **What:** every other command has a cue. Stop is silent from H and from its button, and the Deselect button is
+  silent, though clearing the selection with a click on empty ground plays the Select cue.
+- **Shows:** order units, press H: only the notice answers.
+- **Where:** `starters/rts/src/hud.rs` (`stop`, `run_command`), `starters/rts/src/cues.rs` (`CueKind`).
+- **Found:** 2026-12-08, the final review of the RTS polish.
+- **Suggested fix:** write `Cue::flat` from both: `Select` when Deselect empties a selection, and a stop cue (or
+  `Order`) when Stop took at least one order.
