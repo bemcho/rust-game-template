@@ -425,6 +425,11 @@ The doc comments there are the reference; this is the map.
   by default; use 1.0 for the cheapest path) defines the corridor for a
   shared flow field. Straight-line steering shortcuts can cross slow cells
   even when the field prefers a cheaper detour.
+- **Steering** heads straight for the slot once the unit sees it. Slots are
+  spread in sight of the goal's centre, so a unit that sees the centre but
+  not its slot heads for the farthest point it sees on the line from the
+  centre to the slot, not for the centre, where a crowd would keep it.
+  `Field::target` gives the point a unit heads for, for a diagnosis.
 - **Changed ground** refreshes live orders whose fields touch the changed
   rectangles, including when a building is removed or covers a slot.
   Units keep their old fields and slots until a replacement lands. A plan
@@ -445,8 +450,9 @@ The doc comments there are the reference; this is the map.
   An unreachable goal (or a search that hits its expansion cap) sends units
   as close as the search got, spreading slots there.
 - **Arrival:** units arrive within half their radius of the slot, or within
-  four radii after one second without getting closer. One that does neither
-  but stays within its radius of one place for `held_back_s` gives up there,
+  four radii after one second without getting a tenth of their radius
+  closer. One that does neither but stays within its radius of one place
+  for `held_back_s` gives up there,
   and its `Arrived` has `held_back` set: **check it before acting as if the
   unit were at its destination**. That covers a crowd, a lost unit walled in,
   a unit slower than its radius in `held_back_s`, and a motor the game stops

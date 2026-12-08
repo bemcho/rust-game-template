@@ -111,13 +111,8 @@ impl Field {
     }
 
     /// Where a unit of `radius` metres at `at` goes on its way to `slot`, over the `grid` as it
-    /// is now. It brakes over the last two radii before the slot, and before the goal's centre
-    /// while that is where it heads.
-    ///
-    /// A unit that sees its slot, no farther off than slots are spread (and a cell more), heads
-    /// straight for it. Walking a clear line keeps it clear and only brings the slot nearer, so
-    /// it does not turn back; and from at or beside the goal's centre every slot spread in sight
-    /// of it is in range. The straight line may cross slow ground.
+    /// is now: towards its [`Field::target`]. It brakes over the last two radii before the slot,
+    /// and before the goal's centre or a point past it while that is where it heads.
     pub fn direction(&self, grid: &Grid, at: [f32; 2], slot: [f32; 2], radius: f32) -> Steer {
         let Some(cell) = grid.cell_of(at) else {
             return Steer::Direction(back_onto_the_map(grid, at));
@@ -126,25 +121,61 @@ impl Field {
         if to_slot == 0.0 {
             return Steer::Direction([0.0, 0.0]);
         }
-        // A cell more than the spread: a unit beside the goal's centre can be that much farther
-        // from an outermost slot than the centre is.
-        let in_range = to_slot <= self.max_spread + grid.cell_size();
-        let target = if in_range && grid.segment_clear(at, slot, self.class) {
-            slot
-        } else if let Some(aim) = self.aim(grid, at, cell) {
-            grid.center(aim)
-        } else {
+        let Some((target, sight)) = self.heading(grid, at, cell, slot) else {
             return Steer::Lost;
         };
-        // Long steps would bounce over the goal's centre, and a slot whose line from there
-        // grazes a corner is only in sight from very near it: brake for the centre too.
-        let ahead = if target == self.goal {
-            to_slot.min(apart(at, self.goal))
+        // Long steps would bounce over a point the unit must reach to see its slot, and a slot
+        // whose line from the goal's centre grazes a corner is only in sight from very near
+        // that line: brake for such a point too.
+        let ahead = if sight {
+            to_slot.min(apart(at, target))
         } else {
             to_slot
         };
         let speed = (ahead / (2.0 * radius)).min(1.0);
         Steer::Direction(unit_vector(at, target).map(|v| v * speed))
+    }
+
+    /// The point a unit at `at` heads for on its way to `slot`; `None` off the map, where
+    /// [`Field::direction`] leads back onto it, and when the unit is lost.
+    ///
+    /// A unit that sees its slot, no farther off than slots are spread (and a cell more), heads
+    /// straight for it. Walking a clear line keeps it clear and only brings the slot nearer, so
+    /// it does not turn back. The straight line may cross slow ground.
+    ///
+    /// Slots are spread in sight of the goal's centre, but in a crowd no unit stands there for
+    /// long: one that sees the centre and not its slot heads past the centre, for the farthest
+    /// point it sees on the line from the centre to the slot. Heading for the centre itself
+    /// would bring the units that wait for a sight of their slots to one point, where they push
+    /// each other aside for good. Any other unit follows the field.
+    pub fn target(&self, grid: &Grid, at: [f32; 2], slot: [f32; 2]) -> Option<[f32; 2]> {
+        let cell = grid.cell_of(at)?;
+        self.heading(grid, at, cell, slot).map(|(target, _)| target)
+    }
+
+    /// [`Field::target`] from `at`, on `cell`, and whether it is a point the unit must reach to
+    /// see its slot: the goal's centre or a point past it.
+    fn heading(
+        &self,
+        grid: &Grid,
+        at: [f32; 2],
+        cell: [i32; 2],
+        slot: [f32; 2],
+    ) -> Option<([f32; 2], bool)> {
+        // A cell more than the spread: a unit beside the goal's centre can be that much farther
+        // from an outermost slot than the centre is.
+        let in_range = apart(at, slot) <= self.max_spread + grid.cell_size();
+        if in_range && grid.segment_clear(at, slot, self.class) {
+            return Some((slot, false));
+        }
+        if let Some(past) = in_range
+            .then(|| self.past_the_goal(grid, at, slot))
+            .flatten()
+        {
+            return Some((past, true));
+        }
+        let aim = grid.center(self.aim(grid, at, cell)?);
+        Some((aim, aim == self.goal))
     }
 
     /// The centres of the cells of the A* path this field was built round.
@@ -190,6 +221,34 @@ impl Field {
                 max: tile,
             })
         })
+    }
+
+    /// The farthest point on the line from the goal's centre to `slot` that `at` sees, short of
+    /// the slot, if `at` sees the centre, the centre sees the slot and one such point is nearer
+    /// the slot than the centre is.
+    ///
+    /// The points `at` sees on that line are taken to run from the centre up to some point: an
+    /// island inside the triangle of `at`, the centre and the slot would break that, and then
+    /// the point found is still one `at` sees, only not the farthest.
+    fn past_the_goal(&self, grid: &Grid, at: [f32; 2], slot: [f32; 2]) -> Option<[f32; 2]> {
+        let clear = |a, b| grid.segment_clear(a, b, self.class);
+        if !clear(at, self.goal) || !clear(self.goal, slot) {
+            return None;
+        }
+        let along = |t: f32| [0, 1].map(|k| self.goal[k] + t * (slot[k] - self.goal[k]));
+        // The fractions of the way to the slot: `seen` is in sight, `hidden` is not (the caller
+        // found the slot itself out of sight). Halve until they are a cell apart.
+        let (mut seen, mut hidden) = (0.0, 1.0);
+        let length = apart(self.goal, slot);
+        while (hidden - seen) * length > grid.cell_size() {
+            let middle = 0.5 * (seen + hidden);
+            if clear(at, along(middle)) {
+                seen = middle;
+            } else {
+                hidden = middle;
+            }
+        }
+        (seen > 0.0).then(|| along(seen))
     }
 
     /// The cell to head for from `at`, on `cell`: on the field, the farthest one down it that
