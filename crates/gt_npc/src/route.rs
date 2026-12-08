@@ -142,7 +142,8 @@ impl Route {
     }
 }
 
-fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
+/// Metres between two spots on the ground plane.
+pub(crate) fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
     (b[0] - a[0]).hypot(b[1] - a[1])
 }
 

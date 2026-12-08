@@ -8,6 +8,9 @@ mod progress;
 #[cfg_attr(not(test), expect(dead_code))]
 mod route;
 #[cfg_attr(not(test), expect(dead_code))]
+mod trail;
+#[cfg_attr(not(test), expect(dead_code))]
 mod way;
 
 pub use route::{Ends, Route, RouteEnd};
+pub use trail::FollowEnd;
