@@ -162,19 +162,10 @@ fn places(
 #[derive(Resource, Default)]
 pub(crate) struct MoveStats {
     /// The time the pass over the units took, in milliseconds.
-    #[expect(dead_code, reason = "the frame trace will report it")]
     pub ms: f32,
     /// Units that were in blocked ground.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the frame trace will report it")
-    )]
     pub in_blocked: u32,
     /// Those of them that found no way out.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the frame trace will report it")
-    )]
     pub stuck: u32,
 }
 

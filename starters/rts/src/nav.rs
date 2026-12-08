@@ -24,10 +24,6 @@ pub(crate) struct GridReady;
 #[derive(Resource, Default)]
 pub(crate) struct RefillStats {
     /// The time the refill took, in milliseconds; `None` on a frame without one.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the frame trace will report it")
-    )]
     pub ms: Option<f32>,
     /// How many rectangles it filled.
     #[cfg_attr(

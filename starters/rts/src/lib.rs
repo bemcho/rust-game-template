@@ -9,6 +9,7 @@ mod nav;
 mod play;
 mod script;
 mod select;
+mod show;
 pub mod sites;
 mod spawn;
 mod units;
@@ -24,24 +25,20 @@ use gt_camera::{
     PanKeys,
 };
 use gt_collision::CollisionPlugin;
-use gt_gpu::{
-    DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuFrameTime, GpuGovernorPlugin, GpuQuality,
-    QualityCeiling,
-};
+use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
 use gt_path::PathPlugin;
-use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin, TraceColumns};
+use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
 use gt_settings::{
     Actions, Binding, Defaults, DisplayMode, DisplaySettings, OpenSettings, PixelSize,
     PresetChanged, SettingsPlugin, settings_closed,
 };
-use gt_terrain::{
-    Layout, TerrainFocus, TerrainHeights, TerrainPlugin, TerrainStats, TerrainSystems,
-};
+use gt_terrain::{Layout, TerrainFocus, TerrainHeights, TerrainPlugin};
 
 use crate::buildings::add_buildings;
 use crate::input::add_input;
 use crate::nav::{GridReady, add_nav};
 use crate::play::add_play;
+use crate::show::{COLUMNS, add_show};
 use crate::units::add_units;
 
 /// Names the data folder: `<data>/<GAME_ID>/`, with `settings.txt`.
@@ -131,17 +128,7 @@ impl Plugin for RtsPlugin {
             .insert_resource(CameraControls(controls(args)))
             .add_plugins((
                 AgentPlaytestPlugin::from_args(args.clone(), playing),
-                FrameTracePlugin::from_args(
-                    args.clone(),
-                    playing,
-                    vec![
-                        "frame_ms",
-                        "gpu_ms",
-                        "quality",
-                        "fine_tiles",
-                        "fine_pending",
-                    ],
-                ),
+                FrameTracePlugin::from_args(args.clone(), playing, COLUMNS.to_vec()),
                 GpuCheckPlugin::from_args(args.clone()),
                 GpuGovernorPlugin::from_args(args.clone(), playing),
                 OrbitCameraPlugin::default(),
@@ -152,10 +139,7 @@ impl Plugin for RtsPlugin {
             ))
             .add_systems(OnEnter(playing), spawn_scene)
             // In any state: the stored preset is announced once, at startup.
-            .add_systems(Update, apply_preset.before(GovernorSystems))
-            // After the governor has read this frame's GPU time in `Update`,
-            // and after the terrain has counted this frame's tiles.
-            .add_systems(PostUpdate, fill_trace_columns.after(TerrainSystems));
+            .add_systems(Update, apply_preset.before(GovernorSystems));
         add_view_systems(app);
         add_loading(app);
         add_buildings(app);
@@ -163,6 +147,7 @@ impl Plugin for RtsPlugin {
         add_units(app);
         add_play(app, events);
         add_input(app);
+        add_show(app, args);
         // The settings screen takes the mouse and keys, so the camera takes none.
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
     }
@@ -478,23 +463,6 @@ fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<Q
         let rung = preset.checked_sub(1).unwrap_or(DEFAULT_LADDER.len() - 1);
         *ceiling = QualityCeiling(rung);
     }
-}
-
-/// The GPU and terrain columns of the `--trace-frames` row.
-fn fill_trace_columns(
-    gpu: Res<GpuFrameTime>,
-    quality: Res<GpuQuality>,
-    terrain: Res<TerrainStats>,
-    mut columns: ResMut<TraceColumns>,
-) {
-    // Empty on a frame with no new measurement, so a repeat does not pass
-    // for one.
-    if let (true, Some(ms)) = (gpu.fresh, gpu.ms) {
-        columns.set("gpu_ms", format_args!("{ms:.2}"));
-    }
-    columns.set("quality", quality.name);
-    columns.set("fine_tiles", terrain.fine_tiles);
-    columns.set("fine_pending", terrain.fine_pending);
 }
 
 #[cfg(test)]
