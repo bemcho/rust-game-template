@@ -3,6 +3,11 @@
 
 mod buildings;
 mod land;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the movement system will use it")
+)]
+mod motion;
 mod nav;
 pub mod sites;
 mod walk;
