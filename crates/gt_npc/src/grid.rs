@@ -66,26 +66,29 @@ impl BodyGrid {
         let span = reach + self.widest;
         let [west, north] = at.map(|v| index(v - span, self.side));
         let [east, south] = at.map(|v| index(v + span, self.side));
-        // Only the rows that hold bodies, however long the reach.
-        let first = self.entries.first().map_or(0, |&((row, _), _)| row);
-        let last = self.entries.last().map_or(-1, |&((row, _), _)| row);
-        (north.max(first)..=south.min(last))
-            .flat_map(move |row| self.between((row, west), (row, east)))
-            .filter(move |entry| distance(at, entry.at) <= reach + entry.radius)
+        // The cells of the rows in reach are one run of the filing order, from
+        // the first cell to look at to the first cell past the last, so the
+        // rows between that hold nothing cost nothing, however many there are.
+        let first = self
+            .entries
+            .partition_point(|&(cell, _)| cell < (north, west));
+        let last = self
+            .entries
+            .partition_point(|&(cell, _)| cell <= (south, east));
+        let cells = self.entries.get(first..last).unwrap_or(&[]);
+        cells
+            .iter()
+            .filter(move |&&((_, column), entry)| {
+                // The run holds every column of the rows between the first and
+                // the last; only their own columns are cut.
+                column >= west && column <= east && distance(at, entry.at) <= reach + entry.radius
+            })
+            .map(|(_, entry)| entry)
     }
 
     /// How many bodies are filed.
     pub fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    /// The bodies of the cells `from` to `to`, in filing order.
-    fn between(&self, from: Cell, to: Cell) -> impl Iterator<Item = &Entry> {
-        let start = self.entries.partition_point(|&(cell, _)| cell < from);
-        self.entries[start..]
-            .iter()
-            .take_while(move |&&(cell, _)| cell <= to)
-            .map(|(_, entry)| entry)
     }
 }
 
@@ -186,6 +189,25 @@ mod tests {
         ]);
 
         assert_eq!(found(&grid, [0.0, 0.0], 1e9), [1, 2]);
+    }
+
+    #[test]
+    fn a_sparse_grid_does_not_walk_the_rows_between_bodies() {
+        // Cells a thousandth of a millimetre across, and two bodies 20 m
+        // apart: twenty million rows hold nothing. A query that looked at each
+        // row in reach would spend its frame there.
+        let mut grid = BodyGrid::new(0.000001);
+        grid.rebuild([entry(1, [0.0, -10.0], 0.5), entry(2, [0.0, 10.0], 0.5)]);
+
+        for _ in 0..1_000 {
+            assert_eq!(found(&grid, [0.0, 0.0], 23.0), [1, 2]);
+        }
+
+        // One row, with a body beyond the query's columns beside the other.
+        grid.rebuild([entry(3, [0.0, 0.0], 0.5), entry(4, [1000.0, 0.0], 0.5)]);
+        assert_eq!(found(&grid, [0.0, 0.0], 23.0), [3]);
+        // A reach below nothing looks at none of them, and does not panic.
+        assert_eq!(found(&grid, [0.0, 0.0], -1.0), Vec::<u64>::new());
     }
 
     #[test]

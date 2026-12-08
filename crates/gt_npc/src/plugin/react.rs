@@ -5,7 +5,9 @@
 use bevy::ecs::system::ParallelCommands;
 use bevy::prelude::*;
 
-use super::{Body, BodyIndex, Follow, Npc, NpcMove, NpcState, SenseEvery, WalkRoute, usable};
+use super::{
+    Body, BodyIndex, Follow, Npc, NpcMove, NpcState, SenseEvery, WalkRoute, restart_routine, usable,
+};
 use crate::ReactionEnd;
 use crate::react::{Active, React, Reaction, Seen, choose, edge_distance, end};
 
@@ -192,9 +194,15 @@ pub(super) fn look_around(
         if left > 0.0 || dt == 0.0 {
             continue;
         }
-        // The overshoot carries, so a crowd of looks keeps its rate at one
-        // `sense_every` each; no frame takes a second look.
-        reacts.look_left = Some((left + sense.0).max(0.0));
+        // The look takes its interval, and the intervals a long frame was long
+        // by stay on the clock: a crowd due together keeps the spread of its
+        // looks. No frame takes a second look.
+        reacts.look_left = Some(if sense.0 > 0.0 {
+            let phase = left.rem_euclid(sense.0);
+            if phase > 0.0 { phase } else { sense.0 }
+        } else {
+            0.0
+        });
         // `notice` is edge to edge, so the query reaches the NPC's own radius
         // past it (the index adds each body's own radius).
         let seen = index
@@ -246,7 +254,17 @@ pub(super) fn react(
 ) {
     let dt = time.delta_secs();
     reacters.par_iter_mut().for_each(
-        |(entity, npc, body, transform, mut reacts, mut wanted, mut state, walk, follow)| {
+        |(
+            entity,
+            npc,
+            body,
+            transform,
+            mut reacts,
+            mut wanted,
+            mut state,
+            mut walk,
+            mut follow,
+        )| {
             let Some(active) = reacts.active else {
                 return;
             };
@@ -263,15 +281,10 @@ pub(super) fn react(
                 },
             );
             if let Some(ended) = end(&rule, &active, at.to_array(), body.radius, thing) {
-                // The routine's clocks start afresh: a walker that fled far
-                // from its next point must not be declared stuck on the way
-                // back.
-                if let Some(mut walk) = walk {
-                    walk.restart_leg();
-                }
-                if let Some(mut follow) = follow {
-                    follow.restart_clock();
-                }
+                // The routine's clocks start afresh, as they do when the
+                // reaction is cut short: a walker that fled far from its next
+                // point must not be declared stuck on the way back.
+                restart_routine(walk.as_deref_mut(), follow.as_deref_mut());
                 if let Some(report) = reacts.stop(ended, entity) {
                     commands.command_scope(|mut commands| {
                         commands.write_message(report);
@@ -965,6 +978,11 @@ mod tests {
             ..Npc::new(2.0, 7.0)
         };
         let walker = run.walker(hurried, Vec2::ZERO, to_x(20.0));
+        // A walker that may flee: without a `Reacts` it could not react at all.
+        run.app
+            .world_mut()
+            .entity_mut(walker)
+            .insert(Reacts::new(Reaction::flee(THREAT)));
         // 0.5 s of walking, so the leg has a best of its own already.
         run.frames(10);
         assert_eq!(run.reached, []);
@@ -1087,6 +1105,54 @@ mod tests {
         assert_eq!(run.noticed.len(), crowd.len());
         for &npc in &crowd {
             assert_eq!(run.noticed_by(npc).len(), 1, "{npc} looked twice");
+        }
+    }
+
+    #[test]
+    fn a_long_frame_keeps_the_spread_of_the_looks() {
+        let mut run = Run::new();
+        // A look every 0.1 s.
+        run.app.world_mut().resource_mut::<SenseEvery>().0 = 0.1;
+        let crowd: Vec<Entity> = (0..40)
+            .map(|i| {
+                let at = Vec2::new((i % 10) as f32 * 5.0, (i / 10) as f32 * 5.0);
+                run.reacter(Npc::new(1.5, 7.0), at, Reacts::new(Reaction::flee(THREAT)))
+            })
+            .collect();
+        let clock =
+            |run: &Run, npc: Entity| run.get::<Reacts>(npc).look_left.expect("a sensing clock");
+
+        // Three 50 ms frames: each looks as its own phase comes.
+        run.frames(3);
+
+        // A 250 ms frame, two intervals and a half long: the looks it was late
+        // for are done once, and the crowd keeps its phases apart.
+        run.long_frame(250);
+        let clocks: Vec<f32> = crowd.iter().map(|&npc| clock(&run, npc)).collect();
+        let (low, high) = clocks
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), &left| {
+                (low.min(left), high.max(left))
+            });
+        assert!(high - low > 0.05, "{low} to {high}: {clocks:?}");
+
+        // And no frame after it brings them all to look at once.
+        let mut last = clocks;
+        for _ in 0..4 {
+            run.frame();
+            let mut looks = 0;
+            for (i, &npc) in crowd.iter().enumerate() {
+                let left = clock(&run, npc);
+                if left > last[i] {
+                    looks += 1;
+                }
+                last[i] = left;
+            }
+            assert!(
+                looks < crowd.len(),
+                "{looks} of {} looked at once",
+                crowd.len()
+            );
         }
     }
 

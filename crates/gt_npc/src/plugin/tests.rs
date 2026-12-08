@@ -1,10 +1,9 @@
-use std::collections::HashSet;
 use std::time::Duration;
 
 use bevy::time::TimeUpdateStrategy;
 
 use super::*;
-use crate::{Ends, FollowEnd, ReactionEnd, Route, RouteEnd};
+use crate::{Ends, FollowEnd, Reaction, ReactionEnd, Route, RouteEnd};
 
 const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
 
@@ -321,8 +320,9 @@ fn back_and_forth_rests_at_the_ends() {
     for (i, &(state, frames)) in whole.iter().enumerate() {
         if i % 2 == 0 {
             assert_eq!(state, NpcState::Resting, "{runs:?}");
-            // 3 s are 60 frames.
-            assert!((59..=61).contains(&frames), "{runs:?}");
+            // 3 s are 60 frames, the frame that reached the point stands too,
+            // and so does the one the rest runs out in.
+            assert!((59..=62).contains(&frames), "{runs:?}");
         } else {
             assert_eq!(state, NpcState::Walking, "{runs:?}");
         }
@@ -434,6 +434,25 @@ fn two_walkers_head_on_pass() {
 }
 
 #[test]
+fn a_resting_walker_is_no_oncoming_traffic() {
+    let mut run = Run::new();
+    // The lower id heads east, toward one that keeps a route heading west but
+    // stands on it for five seconds.
+    let east = run.walker(walker(), Vec2::new(7.9, 0.0), to_x(20.0));
+    let west = route(&[[0.0, 0.0], [20.0, 0.0]], Ends::BackAndForth);
+    let resting = run.walker(walker(), Vec2::new(10.0, 0.0), west);
+    run.change::<WalkRoute>(resting, |walk| walk.pause(5.0));
+
+    run.frames(2);
+
+    // Its route heads west, but it is resting: it is no walker oncoming, so
+    // the other waits rather than stepping round it.
+    assert_eq!(run.state(resting), NpcState::Resting);
+    assert_eq!(run.state(east), NpcState::Waiting);
+    assert_eq!(run.velocity(east), Vec2::ZERO);
+}
+
+#[test]
 fn pause_holds_a_walker() {
     let mut run = Run::new();
     let npc = run.walker(walker(), Vec2::ZERO, to_x(40.0));
@@ -463,6 +482,31 @@ fn pause_holds_a_walker() {
         run.frame();
         assert_eq!(run.state(npc), NpcState::Walking);
     }
+}
+
+#[test]
+fn a_frame_that_ends_a_rest_does_not_walk() {
+    let mut run = Run::new();
+    // 0.2 s without getting nearer the point ends the leg.
+    let hurried = Npc {
+        stuck_s: 0.2,
+        ..walker()
+    };
+    let npc = run.walker(hurried, Vec2::ZERO, to_x(20.0));
+    run.change::<WalkRoute>(npc, |walk| walk.pause(0.24));
+
+    // A 250 ms frame outlasts the 240 ms rest: it stands out the rest, and the
+    // leg's fresh clock is charged nothing for the time spent resting.
+    run.long_frame(250);
+    assert_eq!(run.state(npc), NpcState::Resting);
+    assert_eq!(run.velocity(npc), Vec2::ZERO);
+    assert_eq!(run.ended, []);
+
+    // From the next frame it walks, and gets nearer the point as it goes.
+    run.frames(2);
+    assert_eq!(run.state(npc), NpcState::Walking);
+    assert_full_pace_along_x(run.velocity(npc));
+    assert_eq!(run.ended, []);
 }
 
 #[test]
@@ -520,6 +564,28 @@ fn a_paused_clock_and_a_held_set_freeze_every_timer() {
     let more = run.frames_to_an_end(200);
     assert!((99..=101).contains(&more), "{more}");
     assert_eq!(run.ended, [(npc, RouteEnd::Blocked)]);
+}
+
+#[test]
+fn a_paused_frame_takes_no_point_and_wants_no_velocity() {
+    let mut run = Run::new();
+    // Both points lie within the arrival tolerance of where it stands: a
+    // paused frame that took points would walk the loop for ever.
+    let beat = route(&[[0.0, 0.0], [0.2, 0.0]], Ends::Loop);
+    let npc = run.walker(walker(), Vec2::ZERO, beat);
+    run.frame();
+    assert_eq!(run.reached, [(npc, 0)]);
+
+    let next = run.get::<WalkRoute>(npc).next_point();
+    run.app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    run.frames(5);
+
+    assert_eq!(run.reached, [(npc, 0)], "a point taken while paused");
+    assert_eq!(run.ended, []);
+    assert_eq!(run.get::<WalkRoute>(npc).next_point(), next);
+    assert_eq!(run.state(npc), NpcState::Walking);
+    assert_eq!(run.velocity(npc), Vec2::ZERO);
+    assert_eq!(run.get::<NpcMove>(npc).toward, Some(Vec2::new(0.2, 0.0)));
 }
 
 #[test]
@@ -605,16 +671,105 @@ fn a_route_taken_away_leaves_it_standing() {
 }
 
 #[test]
-fn every_warning_is_heard_once() {
-    let mut warned = HashSet::new();
-    let (npc, other) = (Entity::from_bits(7), Entity::from_bits(8));
+fn removing_an_npc_stands_it_and_ends_its_reaction() {
+    let mut run = Run::new();
+    let watched = 1;
+    let wolf = run.reacter(
+        Npc::new(1.5, 7.0),
+        Vec2::ZERO,
+        Reacts::new(Reaction::chase(watched)),
+    );
+    let deer = run.tagged(Vec2::new(15.0, 0.0), 0.5, watched);
+    run.frames(10);
+    assert_eq!(run.state(wolf), NpcState::Chasing(deer));
+    assert_eq!(run.reacting(), 1);
 
-    assert!(warn_once(&mut warned, npc, "Npc.walk"));
-    assert!(!warn_once(&mut warned, npc, "Body"));
-    assert!(warn_once(&mut warned, other, "Follow.gap"));
-    // The route-and-follow conflict warning goes by the same set.
-    assert!(!first_time(&mut warned, npc));
-    assert!(first_time(&mut warned, Entity::from_bits(9)));
+    // The `Npc` taken away: nothing is left to steer it, so the crate's own
+    // move is zeroed, it stands, and its reaction ends where it stands.
+    run.app.world_mut().entity_mut(wolf).remove::<Npc>();
+    run.frame();
+
+    assert_eq!(run.reactions_of(wolf), [(deer, ReactionEnd::Gone)]);
+    assert_eq!(run.velocity(wolf), Vec2::ZERO);
+    assert_eq!(run.get::<NpcMove>(wolf).toward, None);
+    assert_eq!(run.state(wolf), NpcState::Idle);
+    assert_eq!(run.reacting(), 0);
+
+    // And the test motor, which moves whatever has a move, has nothing to move.
+    let at = run.at(wolf);
+    run.frames(10);
+    assert_eq!(run.at(wolf), at);
+}
+
+#[test]
+fn an_npc_that_becomes_unusable_restarts_the_routes_clock() {
+    let mut run = Run::new();
+    // 2 m/s, and 1 s without getting nearer the point ends the leg.
+    let hurried = Npc {
+        stuck_s: 1.0,
+        ..Npc::new(2.0, 7.0)
+    };
+    // It cannot see the threat: only the notice starts the flight.
+    let startles = Reaction {
+        notice: 0.0,
+        max_s: 30.0,
+        ..Reaction::flee(1)
+    };
+    let walker = run
+        .app
+        .world_mut()
+        .spawn((
+            hurried,
+            body(0.5),
+            place(Vec2::ZERO),
+            WalkRoute::new(to_x(20.0)),
+            Reacts::new(startles),
+        ))
+        .id();
+    // Half a second on its way, so the leg has a best of its own already.
+    run.frames(10);
+    assert_eq!(run.reached, []);
+
+    // A threat 20 m to its side, noticed now: it flees away from the point.
+    let threat = run.tagged(Vec2::new(0.0, 20.0), 0.5, 1);
+    run.app.world_mut().write_message(Notice {
+        npc: walker,
+        what: threat,
+    });
+    run.frames(30);
+    assert_eq!(run.state(walker), NpcState::Fleeing(threat));
+
+    // Its body taken away mid-flight: the reaction ends `Gone`, and the route
+    // takes its clocks back afresh with it.
+    run.app.world_mut().entity_mut(walker).remove::<Body>();
+    run.frame();
+    assert_eq!(run.reactions_of(walker), [(threat, ReactionEnd::Gone)]);
+    assert_eq!(run.ended, []);
+    run.frames(5);
+
+    // Back on its route with the fresh clock it keeps getting nearer, and the
+    // old clock, 19 m from the point, would have ended it `Stuck` on the way.
+    run.app.world_mut().entity_mut(walker).insert(body(0.5));
+    let back = run.frames_to_an_end(400);
+    assert!(back > 100, "{back} frames back");
+    assert_eq!(run.ended, [(walker, RouteEnd::Finished)]);
+    assert_eq!(run.reached, [(walker, 0)]);
+}
+
+#[test]
+fn a_warning_is_marked_on_its_entity() {
+    let mut run = Run::new();
+    // A speed that is not a number: it is warned about and stands.
+    let bad = run.walker(Npc::new(f32::NAN, 2.0), Vec2::ZERO, to_x(20.0));
+    let good = run.walker(walker(), Vec2::new(0.0, 10.0), to_x(20.0));
+
+    run.frames(2);
+
+    // The record of a warning is the marker on the entity, and it goes when
+    // the entity does: nothing is kept for the ones that are gone.
+    assert!(run.app.world().get::<Warned>(bad).is_some());
+    assert!(run.app.world().get::<Warned>(good).is_none());
+    assert_eq!(run.velocity(bad), Vec2::ZERO);
 }
 
 #[test]

@@ -1,8 +1,6 @@
 //! Bevy integration: the NPCs' components and messages, the index of bodies,
 //! and the systems that say where each NPC wants to go.
 
-use std::collections::HashSet;
-
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 
@@ -84,6 +82,7 @@ impl Plugin for NpcPlugin {
                 Update,
                 (
                     start_clock,
+                    stand_removed,
                     check_npcs,
                     index_bodies,
                     react::look_around,
@@ -105,6 +104,11 @@ impl Plugin for NpcPlugin {
 /// A non-player character: how fast it goes and how long it puts up with
 /// getting nowhere. Needs a [`Body`] and a `GlobalTransform`. One with a bad
 /// number (see each field) or without those stands, with one warning.
+///
+/// Removing it stops the NPC: the crate zeroes its [`NpcMove`], stands it
+/// ([`NpcState::Idle`]) and ends a reaction it had under way with
+/// [`ReactionEnd::Gone`]. [`NpcMove`] and [`NpcState`] are the crate's to
+/// write, and removing either is unsupported.
 #[derive(Component, Clone, Debug)]
 #[require(NpcMove, NpcState)]
 pub struct Npc {
@@ -182,7 +186,7 @@ impl Body {
 }
 
 /// What an NPC wants this frame; the game moves it. Zero velocity: stand.
-#[derive(Component, Clone, Copy, Debug, Default)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct NpcMove {
     /// Metres a second on (world x, z), never longer than [`Npc::run`].
     pub velocity: Vec2,
@@ -301,6 +305,47 @@ fn count_reacting(reacters: Query<&Reacts>, mut stats: ResMut<NpcStats>) {
     stats.reacting = reacters.iter().filter(|reacts| reacts.reacting()).count() as u32;
 }
 
+/// What the crate wrote for an NPC that is gone: its move and state, and the
+/// routine and rule that may be left with it.
+type Leftover<'a> = (
+    Entity,
+    &'a mut NpcMove,
+    &'a mut NpcState,
+    Option<&'a mut Reacts>,
+    Option<&'a mut WalkRoute>,
+    Option<&'a mut Follow>,
+);
+
+/// An [`Npc`] taken away leaves nothing for the crate to steer, but its move
+/// and state stay behind: those are zeroed and stood, and a reaction it had
+/// under way ends with [`ReactionEnd::Gone`], so nothing the crate wrote
+/// outlives the NPC. A zero is only written over a move that is not one, so a
+/// stopped leftover is not marked changed every frame.
+fn stand_removed(mut npcs: Query<Leftover, Without<Npc>>, mut ended: MessageWriter<ReactionEnded>) {
+    for (entity, mut wanted, mut state, reacts, mut walk, mut follow) in &mut npcs {
+        if *wanted != NpcMove::default() {
+            *wanted = NpcMove::default();
+        }
+        state.set_if_neq(NpcState::Idle);
+        if let Some(report) = reacts.and_then(|mut reacts| reacts.stop(ReactionEnd::Gone, entity)) {
+            restart_routine(walk.as_deref_mut(), follow.as_deref_mut());
+            ended.write(report);
+        }
+    }
+}
+
+/// Starts the routine's clocks afresh, however its reaction ended: a walker
+/// that fled far from its next point must not be declared stuck on the way
+/// back.
+fn restart_routine(walk: Option<&mut WalkRoute>, follow: Option<&mut Follow>) {
+    if let Some(walk) = walk {
+        walk.restart_leg();
+    }
+    if let Some(follow) = follow {
+        follow.restart_clock();
+    }
+}
+
 /// Where the NPC stands, or the field that keeps it from being steered.
 fn usable(
     npc: &Npc,
@@ -314,18 +359,24 @@ fn usable(
     body.spot(transform.ok_or("GlobalTransform")?)
 }
 
-/// Whether this is the first warning about `entity`: each is warned about once.
-fn first_time(warned: &mut HashSet<Entity>, entity: Entity) -> bool {
-    warned.insert(entity)
-}
+/// A warning about this entity has been written: one is enough, and the marker
+/// goes with the entity, so nothing is kept for the ones that are gone.
+#[derive(Component)]
+struct Warned;
 
-/// Warns that `entity` is left out for `field`, the first time only: whether it
-/// warned.
-fn warn_once(warned: &mut HashSet<Entity>, entity: Entity, field: &str) -> bool {
-    if !first_time(warned, entity) {
+/// Warns with `message`, which names `entity`, and marks it warned about,
+/// unless it was warned about before: whether it warned this time.
+fn warn_once(
+    commands: &mut Commands,
+    warned: bool,
+    entity: Entity,
+    message: std::fmt::Arguments,
+) -> bool {
+    if warned {
         return false;
     }
-    warn!("{entity} is left out: bad or missing {field}");
+    warn!("{message}");
+    commands.entity(entity).insert(Warned);
     true
 }
 
@@ -334,11 +385,12 @@ type CheckedNpc<'a> = (
     &'a Npc,
     Option<&'a Body>,
     Option<&'a GlobalTransform>,
-    Has<WalkRoute>,
-    Option<&'a Follow>,
+    Option<&'a mut WalkRoute>,
+    Option<&'a mut Follow>,
     Option<&'a mut Reacts>,
     &'a mut NpcMove,
     &'a mut NpcState,
+    Has<Warned>,
 );
 
 /// Warns once about each NPC, follow, reaction rule and body that is left out,
@@ -346,45 +398,72 @@ type CheckedNpc<'a> = (
 /// of them can no longer act from, and counts the usable ones.
 fn check_npcs(
     mut npcs: Query<CheckedNpc>,
-    bodies: Query<(Entity, &Body, &GlobalTransform), Without<Npc>>,
-    mut warned: Local<HashSet<Entity>>,
+    bodies: Query<(Entity, &Body, &GlobalTransform, Has<Warned>), Without<Npc>>,
+    mut commands: Commands,
     mut ended: MessageWriter<ReactionEnded>,
     mut stats: ResMut<NpcStats>,
 ) {
     stats.npcs = 0;
-    for (entity, npc, body, transform, walks, follow, mut reacts, mut wanted, mut state) in
-        &mut npcs
+    for (
+        entity,
+        npc,
+        body,
+        transform,
+        mut walk,
+        mut follow,
+        mut reacts,
+        mut wanted,
+        mut state,
+        marked,
+    ) in &mut npcs
     {
+        // One warning about an NPC is enough, whichever part of it is wrong.
+        let mut warned = marked;
         let checked = usable(npc, body, transform);
         match checked {
             Ok(_) => stats.npcs += 1,
             Err(field) => {
-                warn_once(&mut warned, entity, field);
+                warned |= warn_once(
+                    &mut commands,
+                    warned,
+                    entity,
+                    format_args!("{entity} is left out: bad or missing {field}"),
+                );
             }
         }
-        let bad_follow = follow.and_then(Follow::bad_field);
+        let bad_follow = follow.as_deref().and_then(Follow::bad_field);
         if let Some(field) = bad_follow {
-            warn_once(&mut warned, entity, field);
+            warned |= warn_once(
+                &mut commands,
+                warned,
+                entity,
+                format_args!("{entity} is left out: bad or missing {field}"),
+            );
         }
         // A rule names its own bad field, so it is warned about as it worded it.
         let bad_rule = reacts
             .as_ref()
             .and_then(|reacts| reacts.rule().validate().err());
-        if let Some(error) = &bad_rule
-            && first_time(&mut warned, entity)
-        {
-            warn!("{entity} is left out: {error}");
+        if let Some(error) = &bad_rule {
+            warn_once(
+                &mut commands,
+                warned,
+                entity,
+                format_args!("{entity} is left out: {error}"),
+            );
         }
         // A reaction cannot outlive the body or position it reacts from: left
-        // under way, it would never end.
+        // under way, it would never end. It ends as one that ran its course.
         if checked.is_err()
             && let Some(report) = reacts
                 .as_mut()
                 .and_then(|reacts| reacts.stop(ReactionEnd::Gone, entity))
         {
+            restart_routine(walk.as_deref_mut(), follow.as_deref_mut());
             ended.write(report);
         }
         let follows = follow.is_some() && bad_follow.is_none();
+        let walks = walk.is_some();
         // A rule steers only while its reaction is under way: a `Reacts`
         // waiting for a look has nothing to want.
         let reacting = reacts.as_ref().is_some_and(|reacts| reacts.reacting());
@@ -393,9 +472,14 @@ fn check_npcs(
             state.set_if_neq(NpcState::Idle);
         }
     }
-    for (entity, body, transform) in &bodies {
+    for (entity, body, transform, marked) in &bodies {
         if let Err(field) = body.spot(transform) {
-            warn_once(&mut warned, entity, field);
+            warn_once(
+                &mut commands,
+                marked,
+                entity,
+                format_args!("{entity} is left out: bad or missing {field}"),
+            );
         }
     }
 }
@@ -405,27 +489,34 @@ type FiledBody<'a> = (
     &'a Body,
     &'a GlobalTransform,
     Option<(&'a Npc, &'a WalkRoute)>,
+    Option<&'a Reacts>,
+    Option<&'a NpcState>,
 );
 
-/// Files every good body, a usable NPC on a route with where it heads.
+/// Files every good body, a usable NPC with its route with where it heads.
 fn index_bodies(mut index: ResMut<BodyIndex>, bodies: Query<FiledBody>) {
-    index.0.rebuild(
-        bodies
-            .iter()
-            .filter_map(|(entity, body, transform, walker)| {
-                let at = body.spot(transform).ok()?;
-                let walker = walker.filter(|(npc, _)| npc.bad_field().is_none());
-                let heading = walker.and_then(|(_, walk)| (walk.target() - at).try_normalize());
-                Some(Entry {
-                    id: entity.to_bits(),
-                    at: at.to_array(),
-                    radius: body.radius,
-                    tags: body.tags,
-                    heading: heading.map(|heading| heading.to_array()),
-                    gap: walker.map_or(0.0, |(npc, _)| npc.stop_gap),
-                })
-            }),
-    );
+    index.0.rebuild(bodies.iter().filter_map(
+        |(entity, body, transform, walker, reacts, state)| {
+            let at = body.spot(transform).ok()?;
+            let walker = walker.filter(|(npc, _)| npc.bad_field().is_none());
+            // Only the walker its route steers now heads anywhere: one
+            // resting, or with a reaction under way, is no oncoming
+            // traffic. Its state is a frame old, which is soon enough.
+            let resting = state.is_some_and(|state| *state == NpcState::Resting);
+            let steering = !resting && !reacts.is_some_and(Reacts::reacting);
+            let heading = walker
+                .filter(|_| steering)
+                .and_then(|(_, walk)| (walk.target() - at).try_normalize());
+            Some(Entry {
+                id: entity.to_bits(),
+                at: at.to_array(),
+                radius: body.radius,
+                tags: body.tags,
+                heading: heading.map(|heading| heading.to_array()),
+                gap: walker.map_or(0.0, |(npc, _)| npc.stop_gap),
+            })
+        },
+    ));
 }
 
 #[cfg(test)]

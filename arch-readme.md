@@ -500,8 +500,9 @@ The doc comments there are the reference; this is the map.
   last frame left it, so one spawned without it is read at the origin.
 - **Hold `NpcSystems` with the motor:**
   `app.configure_sets(Update, NpcSystems.run_if(...))`. All timers are virtual
-  time, so a paused `Time<Virtual>` freezes them, but a set held while time runs
-  ends routes the NPC never walked. Nothing is written while the set is held.
+  time, so a paused `Time<Virtual>` freezes them; a motor stopped while time runs
+  and the set let run on, though, ends routes the NPC never walked. Hold the two
+  together: nothing is written while the set is held.
 - **Collision is `gt_collision`'s.** Give each NPC a `Unit::new(r)` with the
   same radius as its `Body`, and move the two together; `gt_npc` waits for what
   stands in the way and passes on the right, and separation does the rest.
@@ -515,11 +516,16 @@ The doc comments there are the reference; this is the map.
   `FollowEnded` the `Follow`; `ReactionEnded` keeps the `Reacts` for the next
   notice and the routine (route or follow) carries on. `PointReached` and
   `Noticed` remove nothing.
+- **An `Npc` removed stops the NPC.** The crate zeroes its `NpcMove`, stands it
+  (`Idle`) and ends a reaction it had under way (`Gone`); its `WalkRoute` and
+  `Follow` stay, and a new `Npc` walks them again. `NpcMove` and `NpcState` are
+  the crate's to write: removing either of them alone is unsupported.
 
 **Walking a route**
 
 - The cursor heads for one point at a time, arriving within `max(radius, 0.5
-  m)`, and at most one point is reached a frame. `Loop` wraps to the first
+  m)`, and at most one point is reached a frame; a frame that passes no time
+  reaches none, and wants no velocity. `Loop` wraps to the first
   point, `BackAndForth` turns and rests `rest_s` at each end, `Stop` ends
   `Finished` at the last point. Pace is `walk`, never a step past the point.
 - It waits (`Waiting`) while another body stands in the corridor ahead: within
@@ -532,8 +538,10 @@ The doc comments there are the reference; this is the map.
   than ever by `max(0.1 radius, 0.05 m)`. Both remove the `WalkRoute`; a `Loop`
   or `BackAndForth` ends only by giving up or by the game's removal.
 - `Resting` covers a `pause` and a `BackAndForth` end's rest, and no clock runs.
-  A pause sent in answer to `PointReached` starts one step late: the frame that
-  reaches the point has walked on past it already.
+  The frame that outlasts a rest stands out the rest, charged nothing for the
+  time rested, and walks from the next. A pause sent in answer to `PointReached`
+  starts one step late: the frame that reaches the point has walked on past it
+  already.
 
 **Following a leader**
 
@@ -544,7 +552,8 @@ The doc comments there are the reference; this is the map.
 - It does not wait for bodies: the trail is where the leader's body went, so it
   needs no pathfinding. Following ends `LeaderGone` when the leader or its
   `GlobalTransform` is gone (at once), `FellBehind` past `max_trail` (500 m by
-  default), and `Stuck` after `stuck_s` without reaching a point. Removing
+  default, also while a route or a reaction keeps the follower from walking the
+  trail), and `Stuck` after `stuck_s` without reaching a point. Removing
   `Follow` is how the game says "wait here"; a new one starts a fresh trail, and
   a chain is N followers.
 
@@ -589,13 +598,15 @@ The doc comments there are the reference; this is the map.
 
 **Bad data and the cost**
 
-- Bad data is skipped, with one warning naming the entity and the field, and the
-  NPC stands: an `Npc` with a speed, `wait_s` or `stuck_s` not finite or not
-  above 0 (`run` below `walk` included), a `stop_gap` not finite or below 0, no
-  `Body` or `GlobalTransform`, a `Body` radius outside (0, 100] or a position
-  that is not finite, a `Follow` with a bad `gap` or `max_trail`, a `Reacts`
-  whose rule fails `validate`. `Route::new` and `resting` return the problem
-  instead.
+- Bad data is skipped, with one warning naming the entity and the field, and
+  only the behaviour it belongs to is left out: an `Npc` with a speed, `wait_s`
+  or `stuck_s` not finite or not above 0 (`run` below `walk` included), a
+  `stop_gap` not finite or below 0, no `Body` or `GlobalTransform`, a `Body`
+  radius outside (0, 100] or a position that is not finite stands the NPC, and
+  ends a reaction it had under way (`Gone`); a `Follow` with a bad `gap` or
+  `max_trail` stands a follower that has nothing else, and leaves its route
+  walking; a `Reacts` whose rule fails `validate` leaves its route and its
+  follow. `Route::new` and `resting` return the problem instead.
 - The body index is rebuilt each frame into reused, cell-sorted buffers; looks
   around scan the cells of a `notice` disc; steering is `par_iter_mut`. Targets,
   measured and reported rather than gated: mean `NpcStats::ms` at most 0.5 ms a

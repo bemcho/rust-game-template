@@ -88,14 +88,15 @@ impl WalkRoute {
     /// One frame of `dt` seconds for the walker `me`: it rests, or takes the
     /// next point when it has reached one (at most one a frame), or walks.
     fn step(&mut self, me: &Mover, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
+        // The frame that outlasts a rest stands out the rest, and walks from
+        // the next: the time spent resting is no time on the way.
         if self.rest_left > 0.0 {
-            self.rest_left -= dt;
-            if self.rest_left > 0.0 {
-                return Step::standing(NpcState::Resting);
-            }
+            self.rest_left = (self.rest_left - dt).max(0.0);
+            return Step::standing(NpcState::Resting);
         }
         let mut reached = None;
-        if Vec2::from_array(me.at).distance(self.target()) <= me.radius.max(ARRIVAL) {
+        // A paused frame takes no point, and starts no leg's clocks.
+        if dt > 0.0 && Vec2::from_array(me.at).distance(self.target()) <= me.radius.max(ARRIVAL) {
             self.leg = None;
             match self.cursor.arrive(&self.route) {
                 Arrival::Finished { reached } => {
@@ -167,8 +168,13 @@ impl WalkRoute {
         }
         Step {
             wanted: NpcMove {
-                // No step carries it past the point.
-                velocity: along * npc.walk.min(distance / dt),
+                // No step carries it past the point, and a paused frame wants
+                // no velocity, as following and reacting do.
+                velocity: if dt > 0.0 {
+                    along * npc.walk.min(distance / dt)
+                } else {
+                    Vec2::ZERO
+                },
                 toward: Some(point),
             },
             state: match doing {

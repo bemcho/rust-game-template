@@ -1,12 +1,10 @@
 //! Following a leader: the component, and the systems that record each
 //! leader's trail and take each follower one frame along it.
 
-use std::collections::HashSet;
-
 use bevy::ecs::system::ParallelCommands;
 use bevy::prelude::*;
 
-use super::{Body, Npc, NpcMove, NpcState, Reacts, WalkRoute, first_time, usable};
+use super::{Body, Npc, NpcMove, NpcState, Reacts, WalkRoute, Warned, usable, warn_once};
 use crate::FollowEnd;
 use crate::trail::{FollowLimits, FollowStep, Follower, STEP};
 
@@ -17,7 +15,9 @@ const MAX_TRAIL: f32 = 500.0;
 /// walks where the leader went, so it needs no pathfinding, and it does not
 /// wait for bodies. The crate removes this, with a [`FollowEnded`], when
 /// following ends. Removing it is how a game says "wait here"; a new one starts
-/// a fresh trail. An NPC that also has a [`WalkRoute`] walks the route.
+/// a fresh trail. An NPC that also has a [`WalkRoute`] walks the route; one
+/// with a bad `gap` or `max_trail` is left out (its route still walks) with one
+/// warning.
 #[derive(Component, Clone, Debug)]
 pub struct Follow {
     leader: Entity,
@@ -98,26 +98,32 @@ type Recorded<'a> = (
     Option<&'a Reacts>,
     &'a mut NpcMove,
     &'a mut NpcState,
+    Has<Warned>,
 );
 
-/// Adds where each leader is to its follower's trail, also while a route has
-/// the follower, ends the follow of a leader that is gone, and holds the trail
-/// limit for a follower a route or bad data holds off.
+/// Adds where each leader is to its follower's trail, also while a route or a
+/// reaction has the follower, ends the follow of a leader that is gone, and
+/// holds the trail limit for a follower a route, a reaction or bad data holds
+/// off.
 pub(super) fn record_trails(
     mut followers: Query<Recorded>,
     leaders: Query<&GlobalTransform>,
-    mut warned: Local<HashSet<Entity>>,
     mut commands: Commands,
 ) {
-    for (entity, npc, body, transform, mut follow, walks, reacts, mut wanted, mut state) in
+    for (entity, npc, body, transform, mut follow, walks, reacts, mut wanted, mut state, marked) in
         &mut followers
     {
         // Warned about already, and skipped.
         if follow.bad_field().is_some() {
             continue;
         }
-        if walks && first_time(&mut warned, entity) {
-            warn!("{entity} has a WalkRoute and a Follow: it walks the route");
+        if walks {
+            warn_once(
+                &mut commands,
+                marked,
+                entity,
+                format_args!("{entity} has a WalkRoute and a Follow: it walks the route"),
+            );
         }
         let Ok(leader) = leaders.get(follow.leader) else {
             commands.write_message(FollowEnded {
@@ -137,11 +143,12 @@ pub(super) fn record_trails(
         if at.is_finite() {
             follow.follower.trail.record(at.to_array());
         }
-        // A route, or an NPC that cannot be steered, is a follower left to
-        // itself this frame: its trail still grows, never past the limit, and
-        // its route's move is left alone.
+        // A route, a reaction or an NPC that cannot be steered has the
+        // follower for this frame: its trail still grows, never past the limit,
+        // and the move belongs to the route or to the reaction.
         let steered = npc.is_some_and(|npc| usable(npc, body, transform).is_ok());
-        if (walks || !steered) && follow.fell_behind() {
+        let reacting = reacts.is_some_and(Reacts::reacting);
+        if (walks || reacting || !steered) && follow.fell_behind() {
             commands.write_message(FollowEnded {
                 npc: entity,
                 end: FollowEnd::FellBehind,
@@ -580,6 +587,47 @@ mod tests {
         assert_eq!(run.state(npc), NpcState::Following);
         assert_eq!(run.get::<NpcMove>(npc).toward, Some(Vec2::new(0.0, 10.0)));
         assert_eq!(run.followed, []);
+    }
+
+    #[test]
+    fn a_reaction_holds_the_follow_to_its_trail_limit() {
+        let mut run = Run::new();
+        let leader = run.parked(Vec2::ZERO, 0.5);
+        // It cannot see the threat: only the notice starts the flight, which
+        // lasts long enough for the leader's trail to run away.
+        let startles = Reaction {
+            notice: 0.0,
+            max_s: 10.0,
+            ..Reaction::flee(THREAT)
+        };
+        let npc = run
+            .app
+            .world_mut()
+            .spawn((
+                Npc::new(1.5, 4.0),
+                body(0.5),
+                place(Vec2::new(0.0, -GAP)),
+                Follow::new(leader, GAP).with_max_trail(10.0),
+                Reacts::new(startles),
+            ))
+            .id();
+        let threat = run.tagged(Vec2::new(0.0, 20.0), 0.5, THREAT);
+        run.app
+            .world_mut()
+            .write_message(Notice { npc, what: threat });
+
+        // The leader walks off at 10 m/s while the flight keeps the wheel: the
+        // trail passes 10 m at its 22nd point, long before the flight ends.
+        for _ in 0..30 {
+            lead(&mut run, leader, Vec2::new(STEP, 0.0));
+        }
+
+        assert_eq!(run.followed, [(npc, FollowEnd::FellBehind)]);
+        assert!(!following(&run, npc));
+        // The flight steered it all along, and still does.
+        assert_eq!(run.reactions_of(npc), []);
+        assert_eq!(run.state(npc), NpcState::Fleeing(threat));
+        assert!(run.velocity(npc).length() > 1.0, "{}", run.velocity(npc));
     }
 
     #[test]
