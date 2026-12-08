@@ -124,6 +124,8 @@ pub(crate) fn spawn_units(
     }
     if places.len() < count {
         warn!("placed {} of {count} units", places.len());
+    } else {
+        info!("placed {} of {count} units", places.len());
     }
     places.len()
 }

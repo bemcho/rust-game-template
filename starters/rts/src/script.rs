@@ -62,12 +62,16 @@ pub enum Act {
 /// Which units an order is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Who {
+    /// Every unit.
     All,
+    /// Only small units.
     Small,
+    /// Only large units.
     Large,
 }
 
 /// The events of a script, by time; those of one time keep their order.
+/// Events due in the same frame do not see each other's units or buildings.
 pub fn parse(script: &str) -> Result<Vec<Event>, String> {
     let mut events = script
         .split(';')
