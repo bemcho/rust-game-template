@@ -3,13 +3,11 @@
 
 mod buildings;
 mod land;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the movement system will use it")
-)]
 mod motion;
 mod nav;
 pub mod sites;
+mod spawn;
+mod units;
 mod walk;
 
 pub use land::height;
@@ -38,6 +36,7 @@ use gt_terrain::{
 
 use crate::buildings::add_buildings;
 use crate::nav::{GridReady, add_nav};
+use crate::units::add_units;
 
 /// Names the data folder: `<data>/<GAME_ID>/`, with `settings.txt`.
 pub const GAME_ID: &str = "rust-game-template-rts";
@@ -148,6 +147,7 @@ impl Plugin for RtsPlugin {
         add_loading(app);
         add_buildings(app);
         add_nav(app);
+        add_units(app);
         // The settings screen takes the mouse and keys, so the camera takes none.
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
     }

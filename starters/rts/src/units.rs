@@ -1,0 +1,628 @@
+//! The units: two sizes, put on the ground and moved over it along `gt_path`'s
+//! directions, kept apart and out of solids.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use bevy::platform::time::Instant;
+use bevy::prelude::*;
+use gt_collision::{Separation, SolidIndex, Unit};
+use gt_path::{Arrived, BLOCKED, Grid, NavAgent, NavDirection, NavGrid, NavOrder};
+use gt_path::{PathFailed, PathSystems};
+use gt_terrain::{Heightfield, TerrainHeights};
+
+use crate::AppState;
+use crate::motion::{advance, clamp_to_map, escape, toward, wanted_step};
+use crate::nav::millis_since;
+use crate::spawn::{SPACING, is_large, spots};
+
+/// What a unit is: its size says how fast it is and where it fits.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UnitKind {
+    /// A person's size: it fits through the town's lanes.
+    Small,
+    /// A vehicle's size.
+    Large,
+}
+
+impl UnitKind {
+    /// How much ground it takes, in metres.
+    pub const fn radius(self) -> f32 {
+        match self {
+            Self::Small => 0.5,
+            Self::Large => 2.0,
+        }
+    }
+
+    /// How fast it goes on open ground, in metres a second.
+    pub const fn speed(self) -> f32 {
+        match self {
+            Self::Small => 6.0,
+            Self::Large => 8.0,
+        }
+    }
+
+    /// The kind of the unit with this `index`, where every `every`th is large.
+    pub fn of(index: usize, every: usize) -> Self {
+        if is_large(index, every) {
+            Self::Large
+        } else {
+            Self::Small
+        }
+    }
+}
+
+/// How each kind of unit is drawn. Without it, as in headless tests, a unit has
+/// no mesh.
+#[derive(Resource)]
+pub(crate) struct UnitLook {
+    small: KindLook,
+    large: KindLook,
+}
+
+impl UnitLook {
+    /// The look of one kind.
+    pub fn of(&self, kind: UnitKind) -> &KindLook {
+        match kind {
+            UnitKind::Small => &self.small,
+            UnitKind::Large => &self.large,
+        }
+    }
+}
+
+/// The mesh of a kind, standing on the unit's ground point, and its materials.
+pub(crate) struct KindLook {
+    /// Its shape.
+    pub mesh: Handle<Mesh>,
+    /// Its colour.
+    pub material: Handle<StandardMaterial>,
+    /// Its colour while selected.
+    #[expect(dead_code, reason = "selection will use it")]
+    pub selected: Handle<StandardMaterial>,
+}
+
+/// Everything a unit is made of but its look, at `at`.
+pub(crate) fn unit_bundle(kind: UnitKind, at: Vec3) -> impl Bundle {
+    let radius = kind.radius();
+    (
+        kind,
+        Unit::new(radius),
+        NavAgent { radius },
+        Transform::from_translation(at),
+        // So that collision and paths see the pose in the next frame, not the origin.
+        GlobalTransform::from_translation(at),
+    )
+}
+
+/// Puts up to `count` units on the ground around `centre`, every `every`th of
+/// them large, and returns how many found room. They stand on a lattice of
+/// spots where their kind fits, or, when `stacked`, all on `centre`.
+#[cfg_attr(not(test), expect(dead_code, reason = "the script will use it"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what to place, where and on what"
+)]
+pub(crate) fn spawn_units(
+    commands: &mut Commands,
+    look: Option<&UnitLook>,
+    grid: &Grid,
+    heights: &Heightfield,
+    centre: [f32; 2],
+    count: usize,
+    every: usize,
+    stacked: bool,
+) -> usize {
+    let places = places(grid, centre, count, every, stacked);
+    for &(kind, at) in &places {
+        let ground = Vec3::new(at[0], heights.height_at(at), at[1]);
+        let mut unit = commands.spawn(unit_bundle(kind, ground));
+        if let Some(look) = look {
+            let look = look.of(kind);
+            unit.insert((
+                Mesh3d(look.mesh.clone()),
+                MeshMaterial3d(look.material.clone()),
+            ));
+        }
+    }
+    if places.len() < count {
+        warn!("placed {} of {count} units", places.len());
+    }
+    places.len()
+}
+
+/// Which units [`spawn_units`] puts where.
+fn places(
+    grid: &Grid,
+    centre: [f32; 2],
+    count: usize,
+    every: usize,
+    stacked: bool,
+) -> Vec<(UnitKind, [f32; 2])> {
+    // The kind of the unit with this index, if it fits at `at`.
+    let fitting = |index: usize, at: [f32; 2]| {
+        let kind = UnitKind::of(index, every);
+        grid.passable(at, kind.radius()).then_some((kind, at))
+    };
+    if stacked {
+        return (0..count)
+            .filter_map(|index| fitting(index, centre))
+            .collect();
+    }
+    let mut places = Vec::new();
+    // Blocked spots are passed over, but not for ever.
+    for at in spots(centre, SPACING).take(4 * count + 64) {
+        if places.len() == count {
+            break;
+        }
+        places.extend(fitting(places.len(), at));
+    }
+    places
+}
+
+/// What the last frame's movement did and cost.
+#[derive(Resource, Default)]
+pub(crate) struct MoveStats {
+    /// The time the pass over the units took, in milliseconds.
+    #[expect(dead_code, reason = "the frame trace will report it")]
+    pub ms: f32,
+    /// Units that were in blocked ground.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the frame trace will report it")
+    )]
+    pub in_blocked: u32,
+    /// Those of them that found no way out.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the frame trace will report it")
+    )]
+    pub stuck: u32,
+}
+
+/// What became of the orders given so far.
+#[derive(Resource, Default)]
+pub(crate) struct Arrivals {
+    /// Units that arrived.
+    pub arrived: u32,
+    /// Units for which no path was found.
+    pub failed: u32,
+    /// How often the last unit under way has stopped.
+    pub announced: u32,
+}
+
+/// Moves the units after `gt_path` has steered them, and keeps count of the
+/// orders that ended.
+pub(crate) fn add_units(app: &mut App) {
+    app.init_resource::<MoveStats>()
+        .init_resource::<Arrivals>()
+        .add_systems(
+            Startup,
+            make_look.run_if(resource_exists::<Assets<StandardMaterial>>),
+        )
+        .add_systems(
+            Update,
+            (
+                move_units.run_if(in_state(AppState::Playing)),
+                note_arrivals,
+            )
+                .after(PathSystems),
+        );
+}
+
+fn make_look(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let selected = materials.add(Color::srgb(1.0, 0.9, 0.3));
+    // Both meshes are 2 m tall around their middle, so they go up by 1 m.
+    let mut look = |mesh: Mesh, colour: Color| KindLook {
+        mesh: meshes.add(mesh.translated_by(Vec3::Y)),
+        material: materials.add(colour),
+        selected: selected.clone(),
+    };
+    commands.insert_resource(UnitLook {
+        small: look(
+            Capsule3d::new(UnitKind::Small.radius(), 1.0).into(),
+            Color::srgb(0.25, 0.55, 0.95),
+        ),
+        large: look(
+            Cylinder::new(UnitKind::Large.radius(), 2.0).into(),
+            Color::srgb(0.95, 0.45, 0.2),
+        ),
+    });
+}
+
+/// Steps every unit along its direction and away from its neighbours, never
+/// into blocked ground or a solid, and sets it on the ground. One that is in
+/// blocked ground anyway, as under a new building, walks out of it first.
+pub(crate) fn move_units(
+    time: Res<Time>,
+    grid: Res<NavGrid>,
+    solids: Res<SolidIndex>,
+    heights: Res<TerrainHeights>,
+    mut units: Query<(&UnitKind, &NavDirection, &Separation, &mut Transform)>,
+    mut stats: ResMut<MoveStats>,
+) {
+    let started = Instant::now();
+    let dt = time.delta_secs();
+    let blocked = |at: [f32; 2]| grid.cost_at(at) == BLOCKED;
+    let in_blocked = AtomicU32::new(0);
+    let stuck = AtomicU32::new(0);
+    units
+        .par_iter_mut()
+        .for_each(|(kind, direction, separation, mut transform)| {
+            let at = transform.translation.xz().to_array();
+            let (radius, speed) = (kind.radius(), kind.speed());
+            let cost = grid.cost_at(at);
+            let step = if cost == BLOCKED {
+                in_blocked.fetch_add(1, Ordering::Relaxed);
+                match escape(at, grid.low(), grid.cell_size(), blocked) {
+                    Some(out) => toward(at, out, speed * dt),
+                    None => {
+                        stuck.fetch_add(1, Ordering::Relaxed);
+                        [0.0, 0.0]
+                    }
+                }
+            } else {
+                let speed = speed / f32::from(cost);
+                wanted_step(direction.0.to_array(), speed, dt, separation.0.to_array())
+            };
+            let end = advance(at, step, radius, blocked, |p| {
+                solids.push_out(p.into(), radius).into()
+            });
+            let [x, z] = clamp_to_map(end, grid.low(), grid.size());
+            transform.translation = Vec3::new(x, heights.height_at([x, z]), z);
+        });
+    *stats = MoveStats {
+        ms: millis_since(started),
+        in_blocked: in_blocked.into_inner(),
+        stuck: stuck.into_inner(),
+    };
+}
+
+/// Counts how the orders end, and says when no unit is under way any more.
+fn note_arrivals(
+    mut arrived: MessageReader<Arrived>,
+    mut failed: MessageReader<PathFailed>,
+    ordered: Query<(), With<NavOrder>>,
+    mut arrivals: ResMut<Arrivals>,
+    mut under_way: Local<bool>,
+) {
+    arrivals.arrived += arrived.read().count() as u32;
+    arrivals.failed += failed.read().count() as u32;
+    let still_under_way = !ordered.is_empty();
+    if *under_way && !still_under_way {
+        info!(
+            "Every unit has arrived: {} arrived, {} failed",
+            arrivals.arrived, arrivals.failed
+        );
+        arrivals.announced += 1;
+    }
+    *under_way = still_under_way;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    use bevy::state::app::StatesPlugin;
+    use bevy::time::TimeUpdateStrategy;
+    use gt_collision::{CollisionPlugin, Footprint, Shape, Solid};
+    use gt_path::{BLOCKED, MoveOrder, NavStats, PathPlugin};
+    use gt_terrain::Layout;
+
+    use super::*;
+    use crate::nav::{add_nav, fill_rect};
+    use crate::walk::Rect;
+
+    const FRAME: Duration = Duration::from_millis(50);
+
+    fn flat(_: [f32; 2]) -> f32 {
+        0.0
+    }
+
+    /// A map of 128 m in play, with the walk grid's refills and the units'
+    /// systems, in frames of 50 ms.
+    fn app(height: fn([f32; 2]) -> f32) -> App {
+        let map = Layout {
+            size: 128.0,
+            ..Layout::default()
+        };
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            StatesPlugin,
+            CollisionPlugin::new(),
+            PathPlugin::new(map.min_corner(), map.size),
+        ))
+        .insert_state(AppState::Playing)
+        .insert_resource(TerrainHeights(Heightfield::build(map, &height)))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        add_nav(&mut app);
+        add_units(&mut app);
+        app
+    }
+
+    /// One frame; returns whether time passed in it. While paths are being
+    /// planned none does, so that nothing here depends on how long that takes.
+    fn step(app: &mut App) -> bool {
+        let stats = app.world().resource::<NavStats>();
+        let planning = stats.queued + stats.running > 0;
+        let frame = if planning {
+            std::thread::yield_now();
+            Duration::ZERO
+        } else {
+            FRAME
+        };
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+        app.update();
+        !planning
+    }
+
+    fn spawn_solid(app: &mut App, half: [f32; 2]) -> Footprint {
+        let shape = Shape::Rect { half };
+        let transform = Transform::IDENTITY;
+        app.world_mut()
+            .spawn((Solid(shape), transform, GlobalTransform::from(transform)));
+        Footprint::new(shape, [0.0, 0.0], 0.0)
+    }
+
+    /// Places `count` units as the game does, every fifth large, and returns
+    /// how many found room.
+    fn place(app: &mut App, centre: [f32; 2], count: usize, stacked: bool) -> usize {
+        app.world_mut()
+            .run_system_cached_with(
+                |In((centre, count, stacked)): In<([f32; 2], usize, bool)>,
+                 mut commands: Commands,
+                 grid: Res<NavGrid>,
+                 heights: Res<TerrainHeights>| {
+                    spawn_units(
+                        &mut commands,
+                        None,
+                        &grid,
+                        &heights,
+                        centre,
+                        count,
+                        5,
+                        stacked,
+                    )
+                },
+                (centre, count, stacked),
+            )
+            .expect("the system runs")
+    }
+
+    fn units(app: &mut App) -> Vec<(Entity, UnitKind, Vec3)> {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &UnitKind, &Transform)>()
+            .iter(world)
+            .map(|(entity, &kind, transform)| (entity, kind, transform.translation))
+            .collect()
+    }
+
+    fn move_stats(app: &App) -> (u32, u32) {
+        let stats = app.world().resource::<MoveStats>();
+        (stats.in_blocked, stats.stuck)
+    }
+
+    /// No unit's centre is closer to `solid` than its radius, less `slack`.
+    fn assert_clear_of(app: &mut App, solid: &Footprint, slack: f32) {
+        for (unit, kind, at) in units(app) {
+            let distance = solid.distance([at.x, at.z]);
+            assert!(
+                distance >= kind.radius() - slack,
+                "{unit} {kind:?} at {at} is {distance} m from the solid"
+            );
+        }
+    }
+
+    #[test]
+    fn unit_kinds_have_radii_in_the_wave_range() {
+        for kind in [UnitKind::Small, UnitKind::Large] {
+            assert!((0.3..=3.0).contains(&kind.radius()), "{kind:?}");
+            assert!(kind.speed() > 0.0, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_unit_s_mesh_stands_on_its_ground_point() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>();
+        app.world_mut()
+            .run_system_cached(make_look)
+            .expect("the system runs");
+        let look = app.world().resource::<UnitLook>();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        for kind in [UnitKind::Small, UnitKind::Large] {
+            let mesh = meshes.get(&look.of(kind).mesh).expect("a mesh");
+            let positions = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .and_then(|values| values.as_float3())
+                .expect("positions");
+            let lowest = positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+            assert!(lowest.abs() < 1e-4, "{kind:?} starts {lowest} m up");
+        }
+    }
+
+    #[test]
+    fn units_are_not_spawned_on_blocked_ground() {
+        let mut app = app(flat);
+        app.world_mut()
+            .resource_mut::<NavGrid>()
+            .fill([-10.0, -10.0], [10.0, 10.0], |_| BLOCKED);
+        assert_eq!(place(&mut app, [0.0, 0.0], 50, false), 50);
+        let spawned = units(&mut app);
+        assert_eq!(spawned.len(), 50);
+        let large = spawned
+            .iter()
+            .filter(|(_, kind, _)| *kind == UnitKind::Large);
+        assert_eq!(large.count(), 10);
+        let grid = app.world().resource::<NavGrid>();
+        for (_, kind, at) in &spawned {
+            assert!(grid.passable([at.x, at.z], kind.radius()), "{kind:?} {at}");
+        }
+        let spots: HashSet<[i32; 2]> = spawned
+            .iter()
+            .map(|(_, _, at)| [at.x as i32, at.z as i32])
+            .collect();
+        assert_eq!(spots.len(), 50);
+    }
+
+    #[test]
+    fn with_no_room_the_lattice_gives_up() {
+        let mut app = app(flat);
+        app.world_mut()
+            .resource_mut::<NavGrid>()
+            .fill([-64.0, -64.0], [64.0, 64.0], |_| BLOCKED);
+        assert_eq!(place(&mut app, [0.0, 0.0], 3, false), 0);
+        assert!(units(&mut app).is_empty());
+    }
+
+    #[test]
+    fn stacked_units_stand_on_one_point_if_their_kind_fits_there() {
+        let mut app = app(flat);
+        // A blocked cell next but one to the centre: no room for a large unit.
+        app.world_mut()
+            .resource_mut::<NavGrid>()
+            .fill([2.0, 0.0], [3.0, 1.0], |_| BLOCKED);
+        assert_eq!(place(&mut app, [0.5, 0.5], 10, true), 8);
+        for (_, kind, at) in units(&mut app) {
+            assert_eq!((kind, at.x, at.z), (UnitKind::Small, 0.5, 0.5));
+        }
+    }
+
+    #[test]
+    fn units_go_round_a_wall_and_arrive() {
+        let mut app = app(flat);
+        let wall = spawn_solid(&mut app, [1.0, 20.0]);
+        step(&mut app);
+        step(&mut app);
+        app.world_mut()
+            .run_system_cached(
+                |mut grid: ResMut<NavGrid>,
+                 heights: Res<TerrainHeights>,
+                 solids: Res<SolidIndex>| {
+                    let whole = Rect {
+                        min: [-64.0, -64.0],
+                        max: [64.0, 64.0],
+                    };
+                    fill_rect(&mut grid, &heights, &solids, whole);
+                },
+            )
+            .expect("the system runs");
+        assert_eq!(place(&mut app, [-30.0, 0.0], 10, false), 10);
+        let walkers: Vec<Entity> = units(&mut app).iter().map(|(unit, ..)| *unit).collect();
+        let to = Vec2::new(30.0, 0.0);
+        app.world_mut().write_message(MoveOrder {
+            units: walkers.clone(),
+            to,
+        });
+
+        let mut arrived = HashSet::new();
+        let mut frames = 0;
+        while frames < 1500 && app.world().resource::<Arrivals>().announced == 0 {
+            frames += u32::from(step(&mut app));
+            assert_clear_of(&mut app, &wall, 0.05);
+            assert_eq!(move_stats(&app), (0, 0));
+            let mut messages = app.world_mut().resource_mut::<Messages<Arrived>>();
+            arrived.extend(messages.drain().map(|message| message.unit));
+        }
+        assert_eq!(arrived, walkers.into_iter().collect::<HashSet<_>>());
+        for (unit, _, at) in units(&mut app) {
+            let off = Vec2::new(at.x, at.z).distance(to);
+            assert!(off <= 20.0, "{unit} ended {off} m from the target");
+        }
+        for _ in 0..5 {
+            step(&mut app);
+        }
+        let arrivals = app.world().resource::<Arrivals>();
+        assert_eq!(
+            (arrivals.arrived, arrivals.failed, arrivals.announced),
+            (10, 0, 1)
+        );
+    }
+
+    #[test]
+    fn a_building_dropped_on_units_leaves_none_inside() {
+        let mut app = app(flat);
+        for row in 0..4 {
+            for column in 0..5 {
+                let at = Vec3::new(column as f32 * 1.2 - 2.4, 0.0, row as f32 * 1.2 - 1.8);
+                app.world_mut().spawn(unit_bundle(UnitKind::Small, at));
+            }
+        }
+        step(&mut app);
+        let building = spawn_solid(&mut app, [2.0, 2.0]);
+        step(&mut app);
+        assert!(move_stats(&app).0 > 0, "no unit was caught");
+        for _ in 0..99 {
+            step(&mut app);
+        }
+        assert_clear_of(&mut app, &building, 0.01);
+        assert_eq!(move_stats(&app), (0, 0));
+    }
+
+    #[test]
+    fn units_stand_on_the_ground() {
+        fn plane(p: [f32; 2]) -> f32 {
+            0.1 * p[0] - 0.05 * p[1] + 3.0
+        }
+        let mut app = app(plane);
+        for (kind, x) in [(UnitKind::Small, -20.0), (UnitKind::Large, 30.0)] {
+            app.world_mut()
+                .spawn(unit_bundle(kind, Vec3::new(x, 0.0, 10.0)));
+        }
+        app.update();
+        for (_, _, at) in units(&mut app) {
+            let ground = app
+                .world()
+                .resource::<TerrainHeights>()
+                .height_at([at.x, at.z]);
+            assert!((at.y - ground).abs() < 1e-4, "{at} not on {ground}");
+        }
+    }
+
+    #[test]
+    fn a_unit_moves_at_its_speed_and_slower_on_slow_ground() {
+        let mut app = app(flat);
+        // Every unit is told to walk along x, after `gt_path` has had its say.
+        app.add_systems(
+            Update,
+            (|mut directions: Query<&mut NavDirection>| {
+                for mut direction in &mut directions {
+                    direction.0 = Vec2::X;
+                }
+            })
+            .after(PathSystems)
+            .before(move_units),
+        );
+        app.world_mut()
+            .resource_mut::<NavGrid>()
+            .fill([-64.0, 8.0], [64.0, 12.0], |_| 3);
+        let walkers = [
+            (UnitKind::Small, 0.0, 0.3),
+            (UnitKind::Large, -10.0, 0.4),
+            (UnitKind::Small, 10.0, 0.1),
+        ]
+        .map(|(kind, z, step)| {
+            let unit = app
+                .world_mut()
+                .spawn(unit_bundle(kind, Vec3::new(0.0, 0.0, z)))
+                .id();
+            (unit, step)
+        });
+        // The first frame of an app takes no time.
+        app.update();
+        let x = |app: &App, unit| app.world().get::<Transform>(unit).unwrap().translation.x;
+        let before = walkers.map(|(unit, _)| x(&app, unit));
+        app.update();
+        for ((unit, step), from) in walkers.into_iter().zip(before) {
+            let moved = x(&app, unit) - from;
+            assert!((moved - step).abs() < 1e-4, "{moved} not {step}");
+        }
+    }
+}

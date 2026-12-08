@@ -170,7 +170,8 @@ fn refill_changed(
     };
 }
 
-fn millis_since(start: Instant) -> f32 {
+/// The time since `start`, in milliseconds.
+pub(crate) fn millis_since(start: Instant) -> f32 {
     start.elapsed().as_secs_f32() * 1000.0
 }
 
