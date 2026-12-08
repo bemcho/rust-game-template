@@ -66,24 +66,35 @@ impl BodyGrid {
         let span = reach + self.widest;
         let [west, north] = at.map(|v| index(v - span, self.side));
         let [east, south] = at.map(|v| index(v + span, self.side));
-        // The cells of the rows in reach are one run of the filing order, from
-        // the first cell to look at to the first cell past the last, so the
-        // rows between that hold nothing cost nothing, however many there are.
-        let first = self
-            .entries
-            .partition_point(|&(cell, _)| cell < (north, west));
-        let last = self
-            .entries
-            .partition_point(|&(cell, _)| cell <= (south, east));
-        let cells = self.entries.get(first..last).unwrap_or(&[]);
-        cells
-            .iter()
-            .filter(move |&&((_, column), entry)| {
-                // The run holds every column of the rows between the first and
-                // the last; only their own columns are cut.
-                column >= west && column <= east && distance(at, entry.at) <= reach + entry.radius
-            })
-            .map(|(_, entry)| entry)
+        // Only the rows that hold something are looked at, jumped to by search
+        // rather than stepped through, and each is cut to its own columns: a
+        // row that holds a body every metre across the map costs its cells in
+        // reach, not all of them.
+        let entries = &self.entries;
+        // The first cell to look at, and then the row after the one in hand.
+        let mut next = entries.partition_point(|&(cell, _)| cell < (north, west));
+        // The cells of the row in hand that are in reach, left to visit.
+        let mut run = next..next;
+        std::iter::from_fn(move || {
+            loop {
+                if run.is_empty() {
+                    let &((row, _), _) = entries.get(next)?;
+                    if row > south {
+                        return None;
+                    }
+                    let first = entries.partition_point(|&(cell, _)| cell < (row, west));
+                    let last = entries.partition_point(|&(cell, _)| cell <= (row, east));
+                    next = entries.partition_point(|&(cell, _)| cell.0 <= row);
+                    run = first..last;
+                } else {
+                    let entry = &entries[run.start].1;
+                    run.start += 1;
+                    if distance(at, entry.at) <= reach + entry.radius {
+                        return Some(entry);
+                    }
+                }
+            }
+        })
     }
 
     /// How many bodies are filed.
@@ -208,6 +219,40 @@ mod tests {
         assert_eq!(found(&grid, [0.0, 0.0], 23.0), [3]);
         // A reach below nothing looks at none of them, and does not panic.
         assert_eq!(found(&grid, [0.0, 0.0], -1.0), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_wide_map_returns_only_the_bodies_in_reach() {
+        // Nine rows of a map, each holding a body beside the query and one a
+        // kilometre along x, plus a body in the cells but out of the discs and
+        // one far along the other way. Each row is cut to its own columns: the
+        // far bodies of the rows in reach are never returned, and the near ones
+        // are, whichever columns the row's bodies were filed in.
+        let mut grid = BodyGrid::new(1.0);
+        let bodies: Vec<Entry> = (-4i32..=4)
+            .flat_map(|row| {
+                let id = (row + 4) as u64 * 2;
+                let z = row as f32;
+                [entry(id, [0.0, z], 0.5), entry(id + 1, [1_000.0, z], 0.5)]
+            })
+            .chain([
+                entry(100, [2.0, 2.0], 0.5),
+                entry(101, [-1_000.0, 0.0], 0.5),
+            ])
+            .collect();
+        grid.rebuild(bodies);
+
+        // Five of the nine near bodies are in reach, and the one filed in the
+        // cells but past the discs is not.
+        assert_eq!(found(&grid, [0.0, 0.0], 2.0), [4, 6, 8, 10, 12]);
+        // A metre short of the far bodies: only the near ones and the one in
+        // the cells at [2, 2] are in reach.
+        let near: Vec<u64> = (0..9u64).map(|id| id * 2).chain([100]).collect();
+        assert_eq!(found(&grid, [0.0, 0.0], 999.0), near);
+        // Their cells are just in reach now, and so are their discs: cut the
+        // columns a cell short and these are lost.
+        let all: Vec<u64> = (0..18u64).chain([100, 101]).collect();
+        assert_eq!(found(&grid, [0.0, 0.0], 1_000.0), all);
     }
 
     #[test]
