@@ -3,7 +3,7 @@ use std::time::Duration;
 use bevy::time::TimeUpdateStrategy;
 
 use super::*;
-use crate::{Ends, FollowEnd, Reaction, ReactionEnd, Route, RouteEnd};
+use crate::{Ends, FollowEnd, Reaction, ReactionEnd, Route, RouteEnd, WhenBlocked};
 
 const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
 /// Two legs, 10 m and 30 m.
@@ -57,6 +57,7 @@ pub(super) struct Run {
     pub app: App,
     pub reached: Vec<(Entity, usize)>,
     pub ended: Vec<(Entity, RouteEnd)>,
+    pub blocked: Vec<(Entity, usize, WhenBlocked)>,
     pub followed: Vec<(Entity, FollowEnd)>,
     pub noticed: Vec<(Entity, Entity)>,
     pub reactions: Vec<(Entity, Entity, ReactionEnd)>,
@@ -76,6 +77,7 @@ impl Run {
             app,
             reached: Vec::new(),
             ended: Vec::new(),
+            blocked: Vec::new(),
             followed: Vec::new(),
             noticed: Vec::new(),
             reactions: Vec::new(),
@@ -90,6 +92,9 @@ impl Run {
             .extend(reached.drain().map(|m| (m.npc, m.index)));
         let mut ended = world.resource_mut::<Messages<RouteEnded>>();
         self.ended.extend(ended.drain().map(|m| (m.npc, m.end)));
+        let mut blocked = world.resource_mut::<Messages<RouteBlocked>>();
+        self.blocked
+            .extend(blocked.drain().map(|m| (m.npc, m.index, m.then)));
         let mut followed = world.resource_mut::<Messages<FollowEnded>>();
         self.followed
             .extend(followed.drain().map(|m| (m.npc, m.end)));
@@ -136,6 +141,23 @@ impl Run {
     pub fn walker(&mut self, npc: Npc, at: Vec2, route: Route) -> Entity {
         let walk = (npc, body(0.5), place(at), WalkRoute::new(route));
         self.app.world_mut().spawn(walk).id()
+    }
+
+    /// A [`walker`] of radius 0.5 m at `at`, on `walk`.
+    fn on(&mut self, walk: WalkRoute, at: Vec2) -> Entity {
+        let walk = (walker(), body(0.5), place(at), walk);
+        self.app.world_mut().spawn(walk).id()
+    }
+
+    /// Steps until a blocked walk goes on, at most `limit` frames.
+    fn frames_to_a_block(&mut self, limit: u32) {
+        for _ in 0..limit {
+            self.frame();
+            if !self.blocked.is_empty() {
+                return;
+            }
+        }
+        panic!("no walk was blocked in {limit} frames");
     }
 
     /// A body that is not an NPC.
@@ -491,6 +513,122 @@ fn a_body_parked_ahead_ends_the_route_blocked() {
     assert_eq!(run.ended, [(npc, RouteEnd::Blocked)]);
     assert!(!run.walking_a_route(npc));
     assert_eq!(run.state(npc), NpcState::Idle);
+}
+
+#[test]
+fn wait_on_keeps_waiting_and_walks_on_once_clear() {
+    let mut run = Run::new();
+    let walk = WalkRoute::new(to_x(20.0)).when_blocked(WhenBlocked::WaitOn);
+    assert_eq!(walk.blocked(), WhenBlocked::WaitOn);
+    let npc = run.on(walk, Vec2::ZERO);
+    let parked = run.parked(Vec2::new(5.0, 0.0), 0.5);
+
+    // 25 s: it waits from the second on, and 10 s run out twice.
+    run.frames(500);
+
+    assert_eq!(run.ended, []);
+    assert!(run.walking_a_route(npc));
+    assert_eq!(run.state(npc), NpcState::Waiting);
+    assert_eq!(run.blocked, [(npc, 0, WhenBlocked::WaitOn); 2]);
+
+    run.app.world_mut().despawn(parked);
+    run.frames_to_an_end(400);
+    assert_eq!(run.ended, [(npc, RouteEnd::Finished)]);
+    let short = run.at(npc).distance(Vec2::new(20.0, 0.0));
+    assert!(short <= 0.5 + 1e-3, "{short}");
+}
+
+#[test]
+fn turn_back_heads_for_the_point_it_left_and_walks_on() {
+    let mut run = Run::new();
+    let street = route(&[[-10.0, 0.0], [10.0, 0.0]], Ends::BackAndForth);
+    let (walk, spot) = WalkRoute::part_way(street, 0.25);
+    let npc = run.on(
+        walk.when_blocked(WhenBlocked::TurnBack),
+        Vec2::from_array(spot),
+    );
+    run.parked(Vec2::ZERO, 0.5);
+
+    run.frames_to_a_block(300);
+
+    assert_eq!(run.blocked, [(npc, 1, WhenBlocked::TurnBack)]);
+    assert_eq!(run.get::<WalkRoute>(npc).next_point(), 0);
+    assert_eq!(run.velocity(npc), Vec2::ZERO);
+    assert_eq!(run.reached, []);
+    run.frames(100);
+    assert_eq!(run.reached, [(npc, 0)]);
+    assert_eq!(run.ended, []);
+}
+
+#[test]
+fn turn_back_on_a_loop_walks_the_other_way() {
+    let mut run = Run::new();
+    let walk = WalkRoute::new(route(&SQUARE, Ends::Loop)).when_blocked(WhenBlocked::TurnBack);
+    let npc = run.on(walk, Vec2::ZERO);
+    let parked = run.parked(Vec2::new(5.0, 0.0), 0.5);
+
+    run.frames_to_a_block(300);
+    assert_eq!(run.blocked, [(npc, 1, WhenBlocked::TurnBack)]);
+    run.app.world_mut().despawn(parked);
+    for _ in 0..400 {
+        run.frame();
+        if run.reached.len() == 4 {
+            break;
+        }
+    }
+
+    // Point 0 again, then down the points.
+    assert_eq!(run.reached, [0, 0, 3, 2].map(|index| (npc, index)));
+    assert_eq!(run.ended, []);
+}
+
+#[test]
+fn turn_back_on_a_stop_route_finishes_at_its_first_point() {
+    let mut run = Run::new();
+    // 24 m along: 14 m up the second leg, heading for point 2.
+    let (walk, spot) = WalkRoute::part_way(route(&BENT, Ends::Stop), 0.6);
+    let npc = run.on(
+        walk.when_blocked(WhenBlocked::TurnBack),
+        Vec2::from_array(spot),
+    );
+    run.parked(Vec2::new(10.0, 19.0), 0.5);
+
+    run.frames_to_a_block(300);
+    assert_eq!(run.blocked, [(npc, 2, WhenBlocked::TurnBack)]);
+    run.frames_to_an_end(400);
+
+    assert_eq!(run.reached, [(npc, 1), (npc, 0)]);
+    assert_eq!(run.ended, [(npc, RouteEnd::Finished)]);
+    let short = run.at(npc).length();
+    assert!(short <= 0.5 + 1e-3, "{short}");
+}
+
+#[test]
+fn turn_back_before_leaving_any_point_waits_on() {
+    let mut run = Run::new();
+    let walk = WalkRoute::new(to_x(20.0)).when_blocked(WhenBlocked::TurnBack);
+    let npc = run.on(walk, Vec2::new(-5.0, 0.0));
+    run.parked(Vec2::new(-2.0, 0.0), 0.5);
+
+    run.frames_to_a_block(300);
+
+    assert_eq!(run.blocked, [(npc, 0, WhenBlocked::WaitOn)]);
+    assert_eq!(run.get::<WalkRoute>(npc).next_point(), 0);
+    assert_eq!(run.state(npc), NpcState::Waiting);
+    assert_eq!(run.ended, []);
+}
+
+#[test]
+fn stuck_still_ends_a_turn_back_walk() {
+    let mut run = Run::new();
+    let walk = WalkRoute::new(to_x(20.0)).when_blocked(WhenBlocked::TurnBack);
+    let npc = run.on(walk, Vec2::ZERO);
+    run.wall_in();
+
+    run.frames_to_an_end(400);
+
+    assert_eq!(run.ended, [(npc, RouteEnd::Stuck)]);
+    assert_eq!(run.blocked, []);
 }
 
 #[test]

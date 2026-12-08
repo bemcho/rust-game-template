@@ -1,7 +1,7 @@
 //! The demo's walkers on the ground: the cast put out when the game starts to
 //! play, the motor that moves each one as `gt_npc` asks, the bridge that sends
-//! the caravan's long legs through `gt_path`, the walk that turns back when it
-//! is blocked, the log the walks read, and a new building's time as news.
+//! the caravan's long legs through `gt_path`, the log the walks read, and a new
+//! building's time as news.
 
 use std::fmt::Debug;
 
@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use gt_collision::{Separation, SolidIndex, Unit};
 use gt_npc::{
     Body, Ends, Follow, FollowEnded, Noticed, Npc, NpcMove, NpcState, NpcSystems, PointReached,
-    React, ReactionEnded, Reacts, Route, RouteEnd, RouteEnded, WalkRoute,
+    React, ReactionEnded, Reacts, Route, RouteBlocked, RouteEnded, WalkRoute, WhenBlocked,
 };
 use gt_path::{Grid, MoveOrder, NavAgent, NavDirection, NavGrid, NavOrder, PathSystems};
 use gt_terrain::{Heightfield, TerrainHeights};
@@ -39,15 +39,6 @@ const WOLF_STARTS: [f32; 2] = [0.0, 0.5];
 /// Which kind of walker an NPC is, for the starter's own hooks.
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct Cast(pub NpcKind);
-
-/// What turning a blocked walk back takes.
-#[derive(Component, Clone, Debug)]
-pub(crate) struct HomeRoute {
-    /// The route it walks, the way round it walks it now.
-    pub route: Route,
-    /// The index in the route of the point it came from.
-    pub came_from: usize,
-}
 
 /// The caravan's leader: its long legs go through `gt_path`.
 #[derive(Component)]
@@ -157,8 +148,7 @@ impl Placement<'_> {
     }
 
     /// An NPC walking `route` from `partway` of its first pass along it, or from
-    /// its first point; it keeps the route and the point behind it, for turning
-    /// back.
+    /// its first point; it turns back when its way stays blocked.
     fn walker(
         &self,
         commands: &mut Commands,
@@ -167,16 +157,16 @@ impl Placement<'_> {
         partway: Option<f32>,
     ) -> Option<Entity> {
         let (walk, at) = match partway {
-            Some(fraction) => WalkRoute::part_way(route.clone(), fraction),
-            None => (WalkRoute::new(route.clone()), route.points()[0]),
+            Some(fraction) => WalkRoute::part_way(route, fraction),
+            None => {
+                let first = route.points()[0];
+                (WalkRoute::new(route), first)
+            }
         };
         let npc = self.npc(commands, kind, at)?;
-        // The walk starts forward, so the point behind is the one before.
-        let points = route.points().len();
-        let came_from = (walk.next_point() + points - 1) % points;
         commands
             .entity(npc)
-            .insert((walk, HomeRoute { route, came_from }));
+            .insert(walk.when_blocked(WhenBlocked::TurnBack));
         Some(npc)
     }
 
@@ -259,7 +249,6 @@ pub(crate) fn add_npcs(app: &mut App, spawn_demo: bool) {
             // The bridge asks for what the crate wanted this frame, and the
             // paths plan from what it sends; the motor moves by the plan.
             bridge_paths.after(NpcSystems).before(PathSystems),
-            turn_back.after(NpcSystems),
             log_npcs.after(NpcSystems),
             // Before the units' motor, so that the trace's `sim_ms` holds it.
             move_npcs.after(PathSystems).before(move_units),
@@ -436,36 +425,6 @@ fn walking_point(state: &NpcState, wanted: &NpcMove) -> Option<Vec2> {
     }
 }
 
-/// Turns a walk whose way was blocked back to the point it came from, which
-/// the points it reaches keep up to date: `gt_npc` has taken the `WalkRoute`
-/// away, so it is put on again, the other way round.
-fn turn_back(
-    mut commands: Commands,
-    mut reached: MessageReader<PointReached>,
-    mut ended: MessageReader<RouteEnded>,
-    mut homes: Query<&mut HomeRoute>,
-) {
-    for point in reached.read() {
-        if let Ok(mut home) = homes.get_mut(point.npc) {
-            home.came_from = point.index;
-        }
-    }
-    for report in ended.read() {
-        if report.end != RouteEnd::Blocked {
-            continue;
-        }
-        let Ok(mut home) = homes.get_mut(report.npc) else {
-            continue;
-        };
-        home.route = npcs::turned_back(&home.route, home.came_from);
-        // It now comes from where it was heading: the new route's last point.
-        home.came_from = home.route.points().len() - 1;
-        commands
-            .entity(report.npc)
-            .try_insert(WalkRoute::new(home.route.clone()));
-    }
-}
-
 /// What an NPC is moved from: its body, the move it was given, the order and
 /// the field's direction when it has them, its push away from other bodies, and
 /// the pose to move.
@@ -514,19 +473,19 @@ fn move_npcs(
 }
 
 /// Writes the log lines a walk's evidence is read from: what an NPC noticed
-/// and did about it, why its reaction, route or trail ended, and the caravan's
-/// points, which the walk greps for.
+/// and did about it, why its reaction, route or trail ended, a blocked walk,
+/// and the caravan's points, which the walk greps for.
 fn log_npcs(
     mut noticed: MessageReader<Noticed>,
     mut reactions: MessageReader<ReactionEnded>,
     mut routes: MessageReader<RouteEnded>,
+    mut blocked: MessageReader<RouteBlocked>,
     mut follows: MessageReader<FollowEnded>,
     mut reached: MessageReader<PointReached>,
-    reacts: Query<&Reacts>,
     kinds: Kinds,
 ) {
     for notice in noticed.read() {
-        let Ok(reacts) = reacts.get(notice.npc) else {
+        let Ok(reacts) = kinds.rules.get(notice.npc) else {
             continue;
         };
         let line = noticed_line(&kinds, reacts.rule().react, notice.npc, notice.what);
@@ -537,7 +496,11 @@ fn log_npcs(
         info!("{line}");
     }
     for report in routes.read() {
-        let line = route_end_line(&kinds, report.npc, report.end);
+        let line = ended_line(&kinds, report.npc, "route", &report.end);
+        info!("{line}");
+    }
+    for report in blocked.read() {
+        let line = blocked_line(&kinds, report.npc, report.then);
         info!("{line}");
     }
     for report in follows.read() {
@@ -552,13 +515,13 @@ fn log_npcs(
 }
 
 /// Who the log's entities are: an NPC's kind, or what else the demo gives a
-/// body to.
+/// body to; and each NPC's reaction rule.
 #[derive(SystemParam)]
 struct Kinds<'w, 's> {
     npcs: Query<'w, 's, (&'static Cast, Has<Pathed>)>,
     units: Query<'w, 's, &'static UnitKind>,
     buildings: Query<'w, 's, (), With<Building>>,
-    homes: Query<'w, 's, (), With<HomeRoute>>,
+    rules: Query<'w, 's, &'static Reacts>,
 }
 
 impl Kinds<'_, '_> {
@@ -574,12 +537,6 @@ impl Kinds<'_, '_> {
         } else {
             "unknown"
         }
-    }
-
-    /// Whether a blocked walk of `entity` is turned back: it has the way home
-    /// that [`turn_back`] takes.
-    fn turns_back(&self, entity: Entity) -> bool {
-        self.homes.contains(entity)
     }
 
     /// Whether `entity` is the caravan's leader, whose points the log names.
@@ -608,14 +565,15 @@ fn ended_line(kinds: &Kinds, npc: Entity, what: &str, end: &impl Debug) -> Strin
     format!("NPC {npc} ({}) {what} ended: {end:?}", kinds.name(npc))
 }
 
-/// A route's end, saying when the starter turned the walk back.
-fn route_end_line(kinds: &Kinds, npc: Entity, end: RouteEnd) -> String {
-    let line = ended_line(kinds, npc, "route", &end);
-    if end == RouteEnd::Blocked && kinds.turns_back(npc) {
-        format!("{line}; turns back")
-    } else {
-        line
-    }
+/// A blocked walk that goes on. A turn back reads as a route's end with more to
+/// say, which is what the walk greps for.
+fn blocked_line(kinds: &Kinds, npc: Entity, then: WhenBlocked) -> String {
+    let what = match then {
+        WhenBlocked::TurnBack => "route ended: Blocked; turns back",
+        // `End` ends the route instead, with a line of its own.
+        WhenBlocked::WaitOn | WhenBlocked::End => "route blocked; waits on",
+    };
+    format!("NPC {npc} ({}) {what}", kinds.name(npc))
 }
 
 /// Counts down each building's time as news, and takes its `BUILDING` tag when
@@ -647,7 +605,7 @@ mod tests {
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use gt_collision::{CollisionPlugin, Footprint, Shape, Solid};
-    use gt_npc::{FollowEnd, NpcPlugin, NpcStats, ReactionEnd};
+    use gt_npc::{FollowEnd, NpcPlugin, NpcStats, ReactionEnd, RouteEnd};
     use gt_path::{Arrived, MoveOrder, NavStats, PathFailed, PathPlugin};
     use gt_terrain::Layout;
 
@@ -832,15 +790,14 @@ mod tests {
             .collect();
         assert_eq!(followers, [NpcKind::Caravan; 4]);
 
-        // Every walker keeps the route it was given, for turning back: the ten
-        // townsfolk, the leader, the twelve deer and the two wolves.
-        let homes: Vec<usize> = world
-            .query::<&HomeRoute>()
+        // Every walker turns back when blocked: the ten townsfolk, the leader,
+        // the twelve deer and the two wolves.
+        let turning = world
+            .query::<&WalkRoute>()
             .iter(world)
-            .map(|home| home.route.points().len())
-            .collect();
-        assert_eq!(homes.len(), 25);
-        assert!(homes.iter().all(|&points| points >= 2), "{homes:?}");
+            .filter(|walk| walk.blocked() == WhenBlocked::TurnBack)
+            .count();
+        assert_eq!(turning, 25);
 
         let mut app = demo_app(false);
         play_to_playing(&mut app);
@@ -1139,10 +1096,12 @@ mod tests {
         reached: usize,
         /// How a walk ended this frame, wherever it was.
         ends: Vec<(Entity, RouteEnd)>,
+        /// What a walk blocked this frame does, wherever it was.
+        blocked: Vec<(Entity, WhenBlocked)>,
     }
 
     /// Updates the app one frame and reads what it left on `npc`, with every
-    /// order and walk end the frame sent.
+    /// order, walk end and blocked walk the frame sent.
     fn step(app: &mut App, npc: Entity) -> Leg {
         app.update();
         let world = app.world_mut();
@@ -1162,6 +1121,11 @@ mod tests {
             .drain()
             .map(|ended| (ended.npc, ended.end))
             .collect();
+        let blocked: Vec<(Entity, WhenBlocked)> = world
+            .resource_mut::<Messages<RouteBlocked>>()
+            .drain()
+            .map(|blocked| (blocked.npc, blocked.then))
+            .collect();
         Leg {
             toward: world.get::<NpcMove>(npc).and_then(|wanted| wanted.toward),
             state: *world.get::<NpcState>(npc).expect("a state"),
@@ -1170,6 +1134,7 @@ mod tests {
             ordered_to,
             reached,
             ends,
+            blocked,
         }
     }
 
@@ -1312,22 +1277,23 @@ mod tests {
         park(&mut app, [5.0, 0.0], 0.5);
         park(&mut app, [3.0, 40.0], 0.5);
 
-        // 12 s: the wait a walk ends with is 10.
+        // 12 s: the wait that blocks a walk is 10.
         let mut ends = Vec::new();
+        let mut blocked = Vec::new();
         for _ in 0..240 {
             let leg = step(&mut app, leader);
             ends.extend(leg.ends.iter().copied());
+            blocked.extend(leg.blocked.iter().copied());
             assert_ne!(leg.state, NpcState::Waiting, "the pathed leg waited");
             if leg.ordered {
                 assert_eq!(leg.stop_gap, 0.0, "the gap of a pathed leg");
             }
         }
-        let blocked: Vec<RouteEnd> = ends
-            .iter()
-            .filter(|(npc, _)| *npc == plain)
-            .map(|(_, end)| *end)
-            .collect();
-        assert_eq!(blocked, [RouteEnd::Blocked], "the plain walker: {ends:?}");
+        assert_eq!(
+            blocked,
+            [(plain, WhenBlocked::TurnBack)],
+            "the plain walker"
+        );
         assert!(
             ends.iter().all(|(npc, _)| *npc != leader),
             "the pathed walker ended a walk: {ends:?}"
@@ -1350,23 +1316,23 @@ mod tests {
         Route::new(vec![[-10.0, 0.0], [10.0, 0.0]], Ends::BackAndForth).expect("a street")
     }
 
-    /// Steps until a walk ends, which must be `npc`'s and `Blocked`, then 3 s
-    /// more: it must head for `behind`, the end it came from, keeping the route
-    /// it walks, and get away from the body at the origin.
+    /// Steps until a walk is blocked, which must be `npc`'s and turn back, then
+    /// 3 s more: it must head for `behind`, the end it came from, and get away
+    /// from the body at the origin.
     fn assert_turns_back(app: &mut App, npc: Entity, behind: [f32; 2]) {
-        let mut ends = Vec::new();
+        let mut blocked = Vec::new();
         for _ in 0..MAX_UPDATES {
-            ends = step(app, npc).ends;
-            if !ends.is_empty() {
+            let leg = step(app, npc);
+            assert!(leg.ends.is_empty(), "a walk ended: {:?}", leg.ends);
+            blocked = leg.blocked;
+            if !blocked.is_empty() {
                 break;
             }
         }
-        assert_eq!(ends, [(npc, RouteEnd::Blocked)], "{ends:?}");
+        assert_eq!(blocked, [(npc, WhenBlocked::TurnBack)]);
 
         let walk = app.world().get::<WalkRoute>(npc).expect("no walk");
         assert_eq!(walk.route().points()[walk.next_point()], behind);
-        let kept = app.world().get::<HomeRoute>(npc).expect("no route kept");
-        assert_eq!(&kept.route, walk.route());
 
         let before = Vec2::from_array(at(app, npc)).length();
         for _ in 0..60 {
@@ -1411,19 +1377,13 @@ mod tests {
 
         let mut state = SystemState::<Kinds>::new(app.world_mut());
         let kinds = state.get_mut(app.world_mut()).expect("the log's queries");
-        let line = route_end_line(&kinds, npc, RouteEnd::Blocked);
-        assert!(line.ends_with("; turns back"), "{line}");
+        let line = blocked_line(&kinds, npc, WhenBlocked::TurnBack);
+        assert!(line.ends_with("route ended: Blocked; turns back"), "{line}");
         assert!(line.contains("(townsperson)"), "{line}");
-        assert!(
-            !route_end_line(&kinds, npc, RouteEnd::Stuck).ends_with("; turns back"),
-            "a stuck walk says it was turned back"
-        );
-
-        // With no way home kept, nothing turns it back, and the log says so.
-        app.world_mut().entity_mut(npc).remove::<HomeRoute>();
-        let kinds = state.get_mut(app.world_mut()).expect("the log's queries");
-        let line = route_end_line(&kinds, npc, RouteEnd::Blocked);
-        assert!(line.ends_with("route ended: Blocked"), "{line}");
+        let line = blocked_line(&kinds, npc, WhenBlocked::WaitOn);
+        assert!(line.ends_with("route blocked; waits on"), "{line}");
+        let line = ended_line(&kinds, npc, "route", &RouteEnd::Stuck);
+        assert!(line.ends_with("route ended: Stuck"), "{line}");
     }
 
     #[test]

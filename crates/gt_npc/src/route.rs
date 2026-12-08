@@ -11,12 +11,28 @@ pub enum Ends {
     BackAndForth,
 }
 
+/// What a walk does when it has waited its
+/// [`Npc::wait_s`](crate::Npc::wait_s) for the way to clear.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhenBlocked {
+    /// The walk ends [`RouteEnd::Blocked`].
+    #[default]
+    End,
+    /// It waits as long again, and so on until the way clears.
+    WaitOn,
+    /// It heads back to the point it last left, and on the other way round
+    /// from there. One that has left no point yet waits on.
+    TurnBack,
+}
+
 /// Why a walk along a route ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteEnd {
-    /// It reached the last point of a [`Ends::Stop`] route.
+    /// It reached the last point of a [`Ends::Stop`] route: the first one,
+    /// for a walk that turned back.
     Finished,
-    /// It waited too long for the way ahead to clear.
+    /// It waited too long for the way ahead to clear, and its
+    /// [`WhenBlocked`] is [`WhenBlocked::End`].
     Blocked,
     /// It went too long without getting nearer the next point.
     Stuck,
@@ -79,8 +95,8 @@ impl Route {
     }
 
     /// The same route, standing `seconds` at point `index` each time a walker
-    /// reaches it and goes on: the last point of a [`Ends::Stop`] route ends
-    /// the walk, so its rest is never stood.
+    /// reaches it and goes on: the point that ends a walk of a [`Ends::Stop`]
+    /// route is never rested at.
     ///
     /// Refused, naming the problem: a point the route does not have, and a
     /// rest that is not finite or below 0.
@@ -188,7 +204,8 @@ fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
 pub(crate) struct Cursor {
     /// The index of the point it heads for.
     pub next: usize,
-    /// Walking up the points. Only a [`Ends::BackAndForth`] turns it round.
+    /// Walking up the points. A [`Ends::BackAndForth`] turns it round at its
+    /// ends, and a walk that turns back does on any route.
     pub forward: bool,
 }
 
@@ -210,25 +227,29 @@ impl Cursor {
         }
     }
 
+    /// Heads for point `to`, and walks the other way round from here on.
+    pub fn turn(&mut self, to: usize) {
+        self.next = to;
+        self.forward = !self.forward;
+    }
+
     /// The walker reached the point it headed for: take the one after it.
     pub fn arrive(&mut self, route: &Route) -> Arrival {
         let reached = self.next;
-        let last = route.points.len() - 1;
+        let points = route.points.len();
+        let last = points - 1;
         match route.ends {
-            Ends::Stop if reached == last => return Arrival::Finished { reached },
-            Ends::Stop => self.next = reached + 1,
-            Ends::Loop => self.next = (reached + 1) % route.points.len(),
-            Ends::BackAndForth => {
-                if reached == 0 || reached == last {
-                    self.forward = reached == 0;
-                }
-                self.next = if self.forward {
-                    reached + 1
-                } else {
-                    reached - 1
-                };
+            Ends::Stop if reached == if self.forward { last } else { 0 } => {
+                return Arrival::Finished { reached };
             }
+            Ends::BackAndForth if reached == 0 || reached == last => {
+                self.forward = reached == 0;
+            }
+            _ => {}
         }
+        // One up or one down the points; only a loop wraps from an end.
+        let step = if self.forward { 1 } else { last };
+        self.next = (reached + step) % points;
         Arrival::Next { reached }
     }
 }
@@ -317,6 +338,35 @@ mod tests {
             Cursor::start().arrive(&there),
             Arrival::Finished { reached: 0 }
         );
+    }
+
+    #[test]
+    fn a_turned_loop_cursor_walks_down() {
+        let square = route(&SQUARE, Ends::Loop);
+        let mut cursor = Cursor {
+            next: 2,
+            forward: true,
+        };
+
+        cursor.turn(1);
+
+        for reached in [1, 0, 3, 2] {
+            assert_eq!(cursor.arrive(&square), Arrival::Next { reached });
+        }
+    }
+
+    #[test]
+    fn a_turned_stop_cursor_finishes_at_the_first_point() {
+        let bent = route(&BENT, Ends::Stop);
+        let mut cursor = Cursor {
+            next: 2,
+            forward: true,
+        };
+
+        cursor.turn(1);
+
+        assert_eq!(cursor.arrive(&bent), Arrival::Next { reached: 1 });
+        assert_eq!(cursor.arrive(&bent), Arrival::Finished { reached: 0 });
     }
 
     #[test]

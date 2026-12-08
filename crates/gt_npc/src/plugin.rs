@@ -13,7 +13,7 @@ pub use react::{Notice, Noticed, ReactionEnded, Reacts};
 pub use route::WalkRoute;
 
 use crate::grid::{BodyGrid, Entry};
-use crate::{ReactionEnd, RouteEnd};
+use crate::{ReactionEnd, RouteEnd, WhenBlocked};
 
 /// The largest radius a [`Body`] may have, metres.
 const MAX_RADIUS: f32 = 100.0;
@@ -74,6 +74,7 @@ impl Plugin for NpcPlugin {
             .init_resource::<NpcStats>()
             .add_message::<PointReached>()
             .add_message::<RouteEnded>()
+            .add_message::<RouteBlocked>()
             .add_message::<FollowEnded>()
             .add_message::<Notice>()
             .add_message::<Noticed>()
@@ -120,7 +121,8 @@ pub struct Npc {
     /// below 0. With 0 it never waits.
     pub stop_gap: f32,
     /// The longest unbroken wait for the way to clear before its route ends
-    /// [`RouteEnd::Blocked`], seconds: finite and above 0.
+    /// [`RouteEnd::Blocked`], or goes on as its [`WalkRoute::when_blocked`]
+    /// says, seconds: finite and above 0.
     pub wait_s: f32,
     /// The longest time without getting nearer the next point before its route
     /// ends [`RouteEnd::Stuck`], or without reaching another point of a trail
@@ -244,6 +246,20 @@ pub struct RouteEnded {
     pub npc: Entity,
     /// Why it ended.
     pub end: RouteEnd,
+}
+
+/// A walker waited its [`Npc::wait_s`] for the way to clear, and its walk goes
+/// on.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct RouteBlocked {
+    /// The walker.
+    pub npc: Entity,
+    /// The point it was heading for, as its index in
+    /// [`Route::points`](crate::Route::points).
+    pub index: usize,
+    /// What it does: [`WhenBlocked::WaitOn`] or [`WhenBlocked::TurnBack`],
+    /// never [`WhenBlocked::End`], which ends the walk with a [`RouteEnded`].
+    pub then: WhenBlocked,
 }
 
 /// Every [`Body`] with a good radius and position, as [`NpcSystems`] last

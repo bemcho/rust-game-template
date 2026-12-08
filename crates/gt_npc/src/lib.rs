@@ -12,7 +12,8 @@
 //! Every behaviour ends, and its message names the cause: [`RouteEnded`],
 //! [`FollowEnded`] and [`ReactionEnded`], the first two removing the component
 //! they are about ([`WalkRoute`], [`Follow`]); [`Reacts`] stays for the next
-//! notice. All timers use virtual time, so hold [`NpcSystems`] with the game's
+//! notice. A walk the game told to go on when blocked ([`WhenBlocked`]) says so
+//! with a [`RouteBlocked`] instead of ending. All timers use virtual time, so hold [`NpcSystems`] with the game's
 //! motor: a motor that stops while time runs would end routes never walked.
 //!
 //! It steers straight, as all of Roadside's NPCs do: no pathfinding, no line of
@@ -33,8 +34,8 @@ mod way;
 
 pub use plugin::{
     Body, BodyIndex, Follow, FollowEnded, Notice, Noticed, Npc, NpcMove, NpcPlugin, NpcState,
-    NpcStats, NpcSystems, PointReached, ReactionEnded, Reacts, RouteEnded, WalkRoute,
+    NpcStats, NpcSystems, PointReached, ReactionEnded, Reacts, RouteBlocked, RouteEnded, WalkRoute,
 };
 pub use react::{React, Reaction, ReactionEnd};
-pub use route::{Ends, Route, RouteEnd};
+pub use route::{Ends, Route, RouteEnd, WhenBlocked};
 pub use trail::FollowEnd;

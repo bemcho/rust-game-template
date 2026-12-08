@@ -476,9 +476,9 @@ The doc comments there are the reference; this is the map.
 | | |
 |---|---|
 | Plugin | `NpcPlugin { cell, sense_every }`: `new()` (16 m cells, a look around every 0.25 s), `validate()`; `build` panics naming the field the config is refused for |
-| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `leader`, `trail`), `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
+| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `leader`, `trail`), `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
 | Send | `Notice { npc, what }` |
-| Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
+| Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `RouteBlocked { npc, index, then }` (`WaitOn`, `TurnBack`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
 | Resources | `BodyIndex` (`near(at, reach)`: entity, position, radius, tags), `NpcStats { npcs, reacting, ms }` |
 | Set | `NpcSystems` in `Update` |
 | Flags | none |
@@ -542,6 +542,12 @@ The doc comments there are the reference; this is the map.
   break, checked first; `Stuck` after `stuck_s` without getting nearer its point
   than ever by `max(0.1 radius, 0.05 m)`. Both remove the `WalkRoute`; a `Loop`
   or `BackAndForth` ends only by giving up or by the game's removal.
+- `when_blocked` says what the wait that runs out does: `End` (the default)
+  ends the walk `Blocked`; `WaitOn` starts the clocks afresh and waits on;
+  `TurnBack` heads for the point it last left and walks the other way round from
+  there (a `Stop` route then finishes at its first point), or waits on when it
+  has left none. The walk goes on with a `RouteBlocked { npc, index, then }`,
+  `index` being the point it was heading for. `Stuck` ends any walk.
 - `Resting` covers a `pause` and a point's rest, and no clock runs.
   The frame that outlasts a rest stands out the rest, charged nothing for the
   time rested, and walks from the next. A pause sent in answer to `PointReached`
@@ -940,15 +946,17 @@ Bevy; [npc.rs](starters/rts/src/npc.rs): the rest): put out on entering
 - **The bridge** sends the leader's every route point through `gt_path`, as
   [`gt_npc`](#gt_npc-routes-trails-and-reactions) describes: its first leg would
   cut through the houses.
-- **A blocked walker turns back** to the point it came from: the street's other
-  way, or the loop the other way round.
+- **A blocked walker turns back** to the point it came from
+  (`WhenBlocked::TurnBack`, set on every walker): the street's other way, or the
+  loop the other way round.
 - **NPCs are not units**: they are not selected, take no orders and are left out
   of the `Every unit has arrived` line, the arrival cue and the `moving` column.
   They show on the maps in their colours.
 - **Log lines**, `<npc>` being `NPC <entity> (<kind>)`: `<npc> flees from |
   chases | gathers at <entity> (<kind>)`, `<npc> reaction | route | follow
-  ended: <end>` (`; turns back` after a route's `Blocked`) and `Caravan reached
-  point <i>`.
+  ended: <end>`, `<npc> route ended: Blocked; turns back` (a `RouteBlocked`; the
+  route goes on), `<npc> route blocked; waits on` and `Caravan reached point
+  <i>`.
 
 **Maps** ([minimap.rs](starters/rts/src/minimap.rs)): a framed 256 px minimap
 12 px from the bottom-right edges, coloured from the ground height and slope,
