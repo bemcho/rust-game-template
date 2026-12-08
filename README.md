@@ -14,6 +14,7 @@ no `gt_*` crate depends on another.
 | [`gt_settings`](crates/gt_settings) | A settings file and screen: display, volumes, graphics preset, rebindable keys |
 | [`gt_collision`](crates/gt_collision) | Solid footprints and a spatial index, soft separation between many units, "what is near" queries |
 | [`gt_path`](crates/gt_path) | A walk grid for the whole map and group move orders planned off the main thread |
+| [`gt_npc`](crates/gt_npc) | Non-player characters: route walks that wait and pass, following a leader's trail at a gap, and noticing and reacting (flee, chase, gather), each ending with a message that says why |
 | [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, and a timed notice line |
 | [`gt_sound`](crates/gt_sound) | One distance law for positional sounds and a voice budget for one-shots: thousands of events play as a few voices |
 | [`gt_map`](crates/gt_map) | A minimap and a full map: background, unit dots, the camera's view, clicks as world positions |

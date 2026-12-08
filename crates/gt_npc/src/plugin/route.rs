@@ -54,6 +54,10 @@ impl WalkRoute {
     /// Stand for `seconds` before walking on, or for the rest already under
     /// way when that is longer. A time that is not finite is ignored: every
     /// pause ends.
+    ///
+    /// A pause sent in answer to a [`PointReached`](super::PointReached) starts
+    /// one step late: the frame that reaches the point walks on past it first,
+    /// by up to `walk` times that frame's `dt`.
     pub fn pause(&mut self, seconds: f32) {
         if seconds.is_finite() {
             self.rest_left = self.rest_left.max(seconds);

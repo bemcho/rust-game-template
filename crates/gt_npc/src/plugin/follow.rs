@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use bevy::ecs::system::ParallelCommands;
 use bevy::prelude::*;
 
-use super::{Body, Npc, NpcMove, NpcState, Reacts, WalkRoute, usable};
+use super::{Body, Npc, NpcMove, NpcState, Reacts, WalkRoute, first_time, usable};
 use crate::FollowEnd;
 use crate::trail::{FollowLimits, FollowStep, Follower, STEP};
 
@@ -116,7 +116,7 @@ pub(super) fn record_trails(
         if follow.bad_field().is_some() {
             continue;
         }
-        if walks && warned.insert(entity) {
+        if walks && first_time(&mut warned, entity) {
             warn!("{entity} has a WalkRoute and a Follow: it walks the route");
         }
         let Ok(leader) = leaders.get(follow.leader) else {
