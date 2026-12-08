@@ -13,8 +13,9 @@
 //! [`FollowEnded`] and [`ReactionEnded`], the first two removing the component
 //! they are about ([`WalkRoute`], [`Follow`]); [`Reacts`] stays for the next
 //! notice. A walk the game told to go on when blocked ([`WhenBlocked`]) says so
-//! with a [`RouteBlocked`] instead of ending. All timers use virtual time, so hold [`NpcSystems`] with the game's
-//! motor: a motor that stops while time runs would end routes never walked.
+//! with a [`RouteBlocked`] instead of ending. All timers use virtual time, so
+//! hold [`NpcSystems`] with the game's motor: a motor that stops while time runs
+//! would end routes never walked.
 //!
 //! It steers straight, as all of Roadside's NPCs do: no pathfinding, no line of
 //! sight, no avoidance beyond waiting and passing on the right. A route leg a

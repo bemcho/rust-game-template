@@ -571,9 +571,9 @@ The doc comments there are the reference; this is the map.
   velocity lands on the line, and it stands with just the `gap` of trail ahead
   (to 1 mm). Off by default.
 - `hold(true)` is how the game says "wait here": the follower stands
-  (`Resting`), the trail goes on growing and the `Stuck` clock stops, while
-  `LeaderGone` and `FellBehind` still end it. Removing `Follow` drops the trail,
-  and a new one starts a fresh one.
+  (`Resting`), the trail goes on growing and the `Stuck` clock stops, to start
+  afresh on release, while `LeaderGone` and `FellBehind` still end it. Removing
+  `Follow` drops the trail, and a new one starts a fresh one.
 - A `TrailMark(u32)` on the leader (a gait, say; 0 without one) is recorded with
   each point, and `mark_ahead()` reads the one of the point the follower heads
   for. The crate reads it with the leader's `GlobalTransform`, which is as the
@@ -626,13 +626,12 @@ The doc comments there are the reference; this is the map.
   only the behaviour it belongs to is left out: an `Npc` with a speed, `wait_s`
   or `stuck_s` not finite or not above 0 (`run` below `walk` included), a
   `stop_gap` not finite or below 0, an `arrival` not finite or not above 0, no
-  `Body` or `GlobalTransform`, a `Body`
-  radius outside (0, 100] or a position that is not finite stands the NPC, and
-  ends a reaction it had under way (`Gone`); a `Follow` with a bad `gap` or
-  `max_trail` stands a follower that has nothing else, and leaves its route
-  walking; a `Reacts` whose rule fails `validate` leaves its route and its
-  follow. `Route::new`, `with_rest_at` and `resting` return the problem
-  instead.
+  `Body` or `GlobalTransform`, a `Body` radius outside (0, 100] or a position
+  that is not finite stands the NPC, and ends a reaction it had under way
+  (`Gone`); a `Follow` with a bad `gap` or `max_trail` stands a follower that
+  has nothing else, and leaves its route walking; a `Reacts` whose rule fails
+  `validate` leaves its route and its follow. `Route::new`, `with_rest_at` and
+  `resting` return the problem instead.
 - The body index is rebuilt each frame into reused, cell-sorted buffers; looks
   around scan the cells of a `notice` disc; steering is `par_iter_mut`. Targets,
   measured and reported rather than gated: mean `NpcStats::ms` at most 0.5 ms a

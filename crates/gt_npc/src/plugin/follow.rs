@@ -52,8 +52,9 @@ impl Follow {
     }
 
     /// Walks along the trail itself, never off it, and stands with the gap of
-    /// it ahead (to 1 mm). Without this it heads straight for the next point,
-    /// cutting corners by up to its reach.
+    /// it ahead (to 1 mm), provided the motor moves it by `velocity × dt`.
+    /// Without this it heads straight for the next point, cutting corners by up
+    /// to its reach.
     pub fn keep_to_trail(self) -> Self {
         Follow {
             keep_to_trail: true,
@@ -62,9 +63,12 @@ impl Follow {
     }
 
     /// Stands it ([`NpcState::Resting`]) while `held`: the trail goes on
-    /// growing, and its clock for getting nowhere stops. The leader's going and
-    /// the trail limit still end the follow.
+    /// growing, and its clock for getting nowhere stops, to start afresh on
+    /// release. The leader's going and the trail limit still end the follow.
     pub fn hold(&mut self, held: bool) {
+        if self.held && !held {
+            self.restart_clock();
+        }
         self.held = held;
     }
 
@@ -837,6 +841,38 @@ mod tests {
         assert_eq!(run.state(npc), NpcState::Following);
         assert!(run.at(npc).x > -GAP, "{}", run.at(npc));
         assert_eq!(run.followed, []);
+    }
+
+    #[test]
+    fn releasing_a_hold_restarts_the_stuck_clock() {
+        let mut run = Run::new();
+        let leader = run.parked(Vec2::ZERO, 0.5);
+        // 1 m/s either way, and 6 s without reaching a point ends it.
+        let npc = (
+            Npc {
+                stuck_s: 6.0,
+                ..Npc::new(1.0, 1.0)
+            },
+            body(0.5),
+            place(Vec2::new(0.0, -8.0)),
+            Follow::new(leader, 0.0),
+        );
+        let npc = run.app.world_mut().spawn(npc).id();
+
+        // 5 s on the way to the leader's point: the clock is nearly up.
+        run.frames(100);
+        assert_eq!(run.state(npc), NpcState::Following);
+
+        // Held, and moved 5.5 m short of the point: 5 s to come within reach.
+        // Without the fresh clock the follow ends 1 s after the release.
+        run.change::<Follow>(npc, |follow| follow.hold(true));
+        run.change::<Transform>(npc, |transform| transform.translation.z = -5.5);
+        run.frames(2);
+        run.change::<Follow>(npc, |follow| follow.hold(false));
+        run.frames(200);
+
+        assert_eq!(run.followed, [], "the follow ended after the release");
+        assert_eq!(run.state(npc), NpcState::CaughtUp);
     }
 
     #[test]
