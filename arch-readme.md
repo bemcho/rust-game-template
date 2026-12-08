@@ -610,6 +610,8 @@ The doc comments there are the reference; this is the map.
 | Also | `Cutscene`, `Shot`, `Mark`, `Outcome`, `CutsceneStyle`, `Words` |
 | Flags | none |
 
+- In the RTS starter an intro plays on entering `Playing`. The settings key
+  skips it, `--no-intro` turns it off, and the walks pass that flag.
 - Ported from Roadside's engine: a shot eases the eye and look between two
   marks with smoothstep. A mark is a point or an entity plus an offset, read
   from the last propagation.
@@ -675,9 +677,9 @@ The doc comments there are the reference; this is the map.
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings and the load test, built on `gt_terrain`,
-`gt_collision`, `gt_path`, `gt_camera` and `gt_map`. The map is a 4 km square of rolling
-hills, a mesa with a 60 m cliff, a 230 m ridge with a walkable pass through it at
-z = -400 (so the land west of the ridge can be crossed to), and a level pad at
+`gt_collision`, `gt_path`, `gt_camera`, `gt_map` and `gt_cutscene`. The map is a
+4 km square of rolling hills, a mesa with a 60 m cliff, a 230 m ridge with a
+walkable pass through it at z = -400 (so the land west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
 with the default units beside it and the town to the side.
 
@@ -725,6 +727,9 @@ with the default units beside it and the town to the side.
   drawing is not charged to `path_ms`.
 - `--show-collision`: `gt_collision`'s overlay of solids and unit discs.
 - `--no-map`: omits the map plugin, panels and marker tagging for comparison.
+- `--no-intro`: no flyover on entering `Playing`
+  ([scene.rs](starters/rts/src/scene.rs)), for walks and load tests, whose script
+  and keys it would otherwise hold off the view.
 
 **Keys.** W, A, S, D or the window's edge pan, the middle button turns, the
 wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames
