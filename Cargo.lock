@@ -3035,6 +3035,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_npc"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "gt_path"
 version = "0.1.0"
 dependencies = [
