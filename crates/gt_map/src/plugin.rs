@@ -1,0 +1,587 @@
+//! The Bevy side: the plugin and its config, the system sets and the stats.
+//! The images and panels are in `layers`, the background in `background`, the
+//! dots and the camera's outline in `repaint`, the pointer and clicks in
+//! `input`, the full map in `full`.
+
+mod background;
+mod full;
+mod input;
+mod layers;
+mod repaint;
+
+use std::ops::RangeInclusive;
+use std::time::Duration;
+
+use bevy::asset::AssetEventSystems;
+use bevy::camera::CameraUpdateSystems;
+use bevy::input::InputSystems;
+use bevy::picking::PickingSystems;
+use bevy::prelude::*;
+use bevy::transform::TransformSystems;
+use bevy::ui::UiSystems;
+
+use crate::area::MapArea;
+
+pub use background::{MapBackground, SetMapBackground};
+pub use full::{CloseFullMap, FullMapOpen, OpenFullMap, map_closed};
+pub use input::{MapClicked, MapPointer, pointer_off_map};
+pub use layers::Minimap;
+pub use repaint::{MapCamera, MapDot};
+
+/// The sides a layer or the background may have, in pixels.
+const PIXELS: RangeInclusive<u32> = 16..=4096;
+/// The sides a dot may have, in layer pixels.
+const DOT: RangeInclusive<u32> = 1..=16;
+
+/// A minimap in every [`Minimap`] node and a full map on [`OpenFullMap`], both
+/// showing the square `area`. Add it after `DefaultPlugins`. The pointer is
+/// read through picking, so the game needs Bevy's `ui_picking` feature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapPlugin {
+    /// The world square the map shows.
+    pub area: MapArea,
+    /// The dots' tick.
+    pub repaint_every: Duration,
+    /// The side of the background painted from a colour function; both views
+    /// share it.
+    pub background_pixels: u32,
+    /// The minimap's dot and outline images.
+    pub minimap: Layers,
+    /// The full map's dot and outline images.
+    pub full_map: Layers,
+    /// How far the full map zooms in: 1 is the whole map.
+    pub zoom_max: f32,
+    /// The map's own colours.
+    pub style: MapStyle,
+}
+
+/// The dot and outline images of one view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layers {
+    /// The side of each image, in pixels.
+    pub pixels: u32,
+    /// The side of a dot, in those pixels.
+    pub dot: u32,
+}
+
+/// The map's own colours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapStyle {
+    /// The map before it has a background.
+    pub empty: Color,
+    /// What the camera sees.
+    pub outline: Color,
+    /// The border round the full map.
+    pub frame: Color,
+    /// What covers the window behind the full map.
+    pub backdrop: Color,
+}
+
+impl Default for MapStyle {
+    fn default() -> Self {
+        Self {
+            empty: Color::srgb(0.08, 0.08, 0.09),
+            outline: Color::WHITE,
+            frame: Color::srgb(0.6, 0.6, 0.6),
+            backdrop: Color::srgba(0.0, 0.0, 0.0, 0.7),
+        }
+    }
+}
+
+impl MapPlugin {
+    /// The defaults for a map of `area`.
+    pub fn new(area: MapArea) -> Self {
+        Self {
+            area,
+            repaint_every: Duration::from_millis(100),
+            background_pixels: 1024,
+            minimap: Layers {
+                pixels: 256,
+                dot: 2,
+            },
+            full_map: Layers {
+                pixels: 1024,
+                dot: 4,
+            },
+            zoom_max: 4.0,
+            style: MapStyle::default(),
+        }
+    }
+
+    /// An error names the field that is not usable, and its value.
+    pub fn validate(&self) -> Result<(), String> {
+        self.area
+            .validate()
+            .map_err(|error| format!("MapPlugin.area: {error}"))?;
+        let within = |field: &str, value: u32, range: RangeInclusive<u32>| {
+            if range.contains(&value) {
+                return Ok(());
+            }
+            let (low, high) = range.into_inner();
+            Err(format!(
+                "MapPlugin.{field} must be {low} to {high}, not {value}"
+            ))
+        };
+        within("background_pixels", self.background_pixels, PIXELS)?;
+        within("minimap.pixels", self.minimap.pixels, PIXELS)?;
+        within("minimap.dot", self.minimap.dot, DOT)?;
+        within("full_map.pixels", self.full_map.pixels, PIXELS)?;
+        within("full_map.dot", self.full_map.dot, DOT)?;
+        if !(self.zoom_max.is_finite() && self.zoom_max >= 1.0) {
+            return Err(format!(
+                "MapPlugin.zoom_max must be finite and at least 1, not {}",
+                self.zoom_max
+            ));
+        }
+        if self.repaint_every.is_zero() {
+            return Err(format!(
+                "MapPlugin.repaint_every must be above zero, not {:?}",
+                self.repaint_every
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// When the map's systems run.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MapSystems {
+    /// In `PreUpdate`, after picking has found what is under the pointer:
+    /// [`MapPointer`], clicks, the wheel and drags. While a game holds it,
+    /// [`MapPointer`] keeps its value and nothing is sent.
+    Input,
+    /// In `PostUpdate`: opening and closing, the panels and what they show.
+    Paint,
+}
+
+/// What painting cost, for a game's trace.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct MapStats {
+    /// Dots drawn in the last minimap repaint, or 0 with no minimap.
+    pub dots: usize,
+    /// This frame's painting time, 0 in a frame without one.
+    pub paint_ms: f32,
+}
+
+/// An app with the map and what its systems read, with no window or renderer.
+#[cfg(test)]
+fn headless(plugin: MapPlugin) -> App {
+    use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine};
+    use bevy::input_focus::InputFocus;
+    use bevy::picking::hover::HoverMap;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseScroll>()
+        .init_resource::<MouseScrollPixelsPerLine>()
+        .init_resource::<HoverMap>()
+        .init_resource::<InputFocus>()
+        .add_plugins(plugin);
+    app
+}
+
+/// The validated plugin, as the systems read it.
+#[derive(Resource, Clone)]
+pub(crate) struct Config(pub MapPlugin);
+
+impl Plugin for MapPlugin {
+    fn build(&self, app: &mut App) {
+        if let Err(error) = self.validate() {
+            panic!("MapPlugin: {error}");
+        }
+        app.add_message::<SetMapBackground>()
+            .add_message::<OpenFullMap>()
+            .add_message::<CloseFullMap>()
+            .add_message::<MapClicked>()
+            .init_resource::<MapPointer>()
+            .insert_resource(Config(self.clone()))
+            .init_resource::<MapStats>()
+            .init_resource::<repaint::FullView>()
+            .configure_sets(
+                PreUpdate,
+                MapSystems::Input
+                    .after(InputSystems)
+                    .after(PickingSystems::Hover),
+            )
+            .add_systems(
+                PreUpdate,
+                (
+                    input::drive_full_map,
+                    input::track_pointer,
+                    input::click_minimap,
+                )
+                    .chain()
+                    .in_set(MapSystems::Input),
+            )
+            .configure_sets(PostUpdate, MapSystems::Paint)
+            .add_systems(Startup, layers::create_images)
+            .add_systems(
+                PostUpdate,
+                (
+                    background::receive_background,
+                    layers::add_minimap_panels,
+                    full::open_and_close.before(UiSystems::Layout),
+                    background::show_background,
+                    full::place_sheet.before(UiSystems::Layout),
+                    layers::warn_stretched_minimaps,
+                )
+                    .chain()
+                    .in_set(MapSystems::Paint),
+            )
+            .add_systems(
+                PostUpdate,
+                (repaint::repaint_dots, repaint::repaint_outline)
+                    .chain()
+                    .after(TransformSystems::Propagate)
+                    // This frame's viewport, and the upload the same frame.
+                    .after(CameraUpdateSystems)
+                    .before(AssetEventSystems)
+                    .after(layers::add_minimap_panels)
+                    .after(full::open_and_close)
+                    .in_set(MapSystems::Paint),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    use bevy::picking::Pickable;
+    use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
+
+    use super::layers::{Layer, MapImages, Panel};
+    use super::*;
+    use crate::pointer::MapPanel;
+
+    fn app(plugin: MapPlugin) -> App {
+        let mut app = headless(plugin);
+        app.update();
+        app
+    }
+
+    fn small() -> MapPlugin {
+        MapPlugin {
+            background_pixels: 16,
+            ..MapPlugin::new(MapArea::centred(256.0))
+        }
+    }
+
+    fn minimap(app: &mut App) -> Entity {
+        let entity = app.world_mut().spawn((Minimap, Node::default())).id();
+        app.update();
+        entity
+    }
+
+    fn children(app: &App, of: Entity) -> Vec<Entity> {
+        let children = app.world().get::<Children>(of);
+        children.map(|c| c.to_vec()).unwrap_or_default()
+    }
+
+    /// The minimap's background layer.
+    fn background(app: &App, minimap: Entity) -> ImageNode {
+        let panel = children(app, minimap)[0];
+        let layer = children(app, panel)[0];
+        app.world().get::<ImageNode>(layer).unwrap().clone()
+    }
+
+    fn image<'a>(app: &'a App, handle: &Handle<Image>) -> &'a Image {
+        app.world().resource::<Assets<Image>>().get(handle).unwrap()
+    }
+
+    fn send(app: &mut App, background: MapBackground) {
+        app.world_mut().write_message(SetMapBackground(background));
+    }
+
+    fn colour(f: impl Fn([f32; 2]) -> [u8; 4] + Send + Sync + 'static) -> MapBackground {
+        MapBackground::Colour(Arc::new(f))
+    }
+
+    /// A colour whose painting takes a while: it sleeps on its first call.
+    fn slow(rgba: [u8; 4]) -> MapBackground {
+        let slept = AtomicBool::new(false);
+        colour(move |_| {
+            if !slept.swap(true, Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(200));
+            }
+            rgba
+        })
+    }
+
+    /// Updates until the minimap shows a background image.
+    fn shown_background(app: &mut App, minimap: Entity) -> Handle<Image> {
+        for _ in 0..500 {
+            app.update();
+            let shown = background(app, minimap).image;
+            if shown != Handle::default() {
+                return shown;
+            }
+            // Leaves the task its time on a busy machine.
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic!("no background after 500 updates");
+    }
+
+    /// Lets a dropped task finish, then updates: its result must go unread.
+    fn outlast_slow_paint(app: &mut App) {
+        thread::sleep(Duration::from_millis(300));
+        for _ in 0..5 {
+            app.update();
+        }
+    }
+
+    fn assert_all_pixels(app: &App, handle: &Handle<Image>, rgba: [u8; 4]) {
+        let data = image(app, handle).data.as_ref().unwrap();
+        assert!(data.chunks(4).all(|pixel| pixel == rgba));
+    }
+
+    #[test]
+    fn a_minimap_node_gets_a_panel_with_three_layers() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        let world = app.world();
+        let panels = children(&app, minimap);
+        assert_eq!(panels.len(), 1);
+        let panel = world.entity(panels[0]);
+        assert_eq!(panel.get::<Panel>(), Some(&Panel(MapPanel::Minimap)));
+        // The panel is what picking hits: its layers let the pointer through.
+        assert!(panel.get::<Pickable>().is_none());
+
+        let layers = children(&app, panels[0]);
+        for &layer in &layers {
+            assert_eq!(world.get::<Pickable>(layer), Some(&Pickable::IGNORE));
+        }
+        let kinds: Vec<_> = layers
+            .iter()
+            .map(|&layer| *world.get::<Layer>(layer).unwrap())
+            .collect();
+        assert_eq!(kinds, [Layer::Background, Layer::Dots, Layer::Outline]);
+        let shown: Vec<_> = layers
+            .iter()
+            .map(|&layer| world.get::<ImageNode>(layer).unwrap().image.clone())
+            .collect();
+        let images = world.resource::<MapImages>();
+        assert_eq!(
+            shown[1..],
+            [images.mini_dots.clone(), images.mini_outline.clone()]
+        );
+        for handle in &shown[1..] {
+            let image = image(&app, handle);
+            assert_eq!((image.width(), image.height()), (256, 256));
+            assert_eq!(
+                image.texture_descriptor.format,
+                TextureFormat::Rgba8UnormSrgb
+            );
+            assert_eq!(image.data.as_ref().unwrap().len(), 256 * 256 * 4);
+        }
+    }
+
+    #[test]
+    fn removing_and_readding_minimap_replaces_only_its_panel() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        let panel = children(&app, minimap)[0];
+        let layers = children(&app, panel);
+        let other = app
+            .world_mut()
+            .spawn((Node::default(), ChildOf(minimap)))
+            .id();
+        app.world_mut().entity_mut(minimap).remove::<Minimap>();
+        app.update();
+        assert_eq!(children(&app, minimap), [other]);
+        assert!(app.world().get_entity(panel).is_err());
+        assert!(
+            layers
+                .iter()
+                .all(|&layer| app.world().get_entity(layer).is_err())
+        );
+
+        app.world_mut().entity_mut(minimap).insert(Minimap);
+        app.update();
+        let current_children = children(&app, minimap);
+        assert_eq!(current_children.len(), 2);
+        assert!(current_children.contains(&other));
+        let panels: Vec<_> = current_children
+            .iter()
+            .filter(|&&entity| app.world().get::<Panel>(entity) == Some(&Panel(MapPanel::Minimap)))
+            .collect();
+        assert_eq!(panels.len(), 1);
+
+        // A remove and reinsert before the next update must not duplicate it.
+        app.world_mut()
+            .entity_mut(minimap)
+            .remove::<Minimap>()
+            .insert(Minimap);
+        app.update();
+        assert_eq!(children(&app, minimap).len(), 2);
+    }
+
+    #[test]
+    fn an_explicit_default_background_loses_the_empty_tint() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        let handle = Handle::<Image>::default();
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(handle.id(), layers::layer_image(1, vec![255; 4]))
+            .unwrap();
+        assert_eq!(background(&app, minimap).image, handle);
+        assert_ne!(background(&app, minimap).color, Color::WHITE);
+        send(&mut app, MapBackground::Image(handle.clone()));
+        app.update();
+        assert_eq!(background(&app, minimap).image, handle);
+        assert_eq!(background(&app, minimap).color, Color::WHITE);
+    }
+
+    #[test]
+    fn before_a_background_the_map_shows_the_empty_colour() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        assert_eq!(background(&app, minimap).color, MapStyle::default().empty);
+    }
+
+    #[test]
+    fn a_colour_background_is_painted_off_thread() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        send(&mut app, colour(|_| [10, 20, 30, 255]));
+        let shown = shown_background(&mut app, minimap);
+        let painted = image(&app, &shown);
+        assert_eq!((painted.width(), painted.height()), (16, 16));
+        assert_all_pixels(&app, &shown, [10, 20, 30, 255]);
+        assert_eq!(background(&app, minimap).color, Color::WHITE);
+    }
+
+    #[test]
+    fn an_image_background_is_used_as_is() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        let own = add_pixel(&mut app);
+        send(&mut app, MapBackground::Image(own.clone()));
+        app.update();
+        assert_eq!(background(&app, minimap).image, own);
+        assert_eq!(background(&app, minimap).color, Color::WHITE);
+    }
+
+    /// A 1 x 1 image of the game's own.
+    fn add_pixel(app: &mut App) -> Handle<Image> {
+        let pixel = Image::new_fill(
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[9, 9, 9, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            bevy::asset::RenderAssetUsages::default(),
+        );
+        app.world_mut().resource_mut::<Assets<Image>>().add(pixel)
+    }
+
+    #[test]
+    fn a_panel_spawned_later_gets_the_background() {
+        let mut app = app(small());
+        let own = add_pixel(&mut app);
+        send(&mut app, MapBackground::Image(own.clone()));
+        app.update();
+        let minimap = minimap(&mut app);
+        assert_eq!(background(&app, minimap).image, own);
+        assert_eq!(background(&app, minimap).color, Color::WHITE);
+    }
+
+    #[test]
+    fn a_newer_background_replaces_one_being_painted() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        send(&mut app, slow([1, 1, 1, 255]));
+        app.update();
+        send(&mut app, colour(|_| [2, 2, 2, 255]));
+        let shown = shown_background(&mut app, minimap);
+        assert_all_pixels(&app, &shown, [2, 2, 2, 255]);
+        outlast_slow_paint(&mut app);
+        assert_eq!(background(&app, minimap).image, shown);
+    }
+
+    #[test]
+    fn an_image_replaces_a_colour_being_painted() {
+        let mut app = app(small());
+        let minimap = minimap(&mut app);
+        send(&mut app, slow([1, 1, 1, 255]));
+        app.update();
+        let own = add_pixel(&mut app);
+        send(&mut app, MapBackground::Image(own.clone()));
+        app.update();
+        outlast_slow_paint(&mut app);
+        assert_eq!(background(&app, minimap).image, own);
+    }
+
+    #[test]
+    fn bad_config_names_the_field() {
+        let bad = |p: MapPlugin, needle: &str| {
+            assert!(p.validate().unwrap_err().contains(needle), "{needle}")
+        };
+        let d = || MapPlugin::new(MapArea::centred(256.0));
+        bad(
+            MapPlugin {
+                minimap: Layers { pixels: 8, dot: 2 },
+                ..d()
+            },
+            "MapPlugin.minimap.pixels",
+        );
+        bad(
+            MapPlugin {
+                full_map: Layers {
+                    pixels: 1024,
+                    dot: 0,
+                },
+                ..d()
+            },
+            "MapPlugin.full_map.dot",
+        );
+        bad(
+            MapPlugin {
+                background_pixels: 5000,
+                ..d()
+            },
+            "MapPlugin.background_pixels",
+        );
+        bad(
+            MapPlugin {
+                zoom_max: 0.5,
+                ..d()
+            },
+            "MapPlugin.zoom_max",
+        );
+        bad(
+            MapPlugin {
+                zoom_max: f32::NAN,
+                ..d()
+            },
+            "MapPlugin.zoom_max",
+        );
+        bad(
+            MapPlugin {
+                repaint_every: Duration::ZERO,
+                ..d()
+            },
+            "MapPlugin.repaint_every",
+        );
+        bad(MapPlugin::new(MapArea::centred(-1.0)), "MapArea.size");
+        assert_eq!(d().validate(), Ok(()));
+    }
+
+    #[test]
+    #[should_panic(expected = "MapPlugin.zoom_max")]
+    fn a_bad_config_panics_in_build() {
+        let _ = app(MapPlugin {
+            zoom_max: 0.5,
+            ..small()
+        });
+    }
+}
