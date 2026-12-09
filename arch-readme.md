@@ -40,10 +40,10 @@ The doc comments there are the reference; this is the map.
 
 | | |
 |---|---|
-| Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`) |
+| Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`), `PipelineBacklogPlugin` |
 | Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`, `log_noun_plural`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityStepped { from, to }`; the `GovernorSystems` set |
-| Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }` |
-| Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER` |
+| Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }`, `PipelineBacklog::pending()` |
+| Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER`; `WarmUp`, `WarmUpRules` |
 | Flags | `--allow-slow-gpu`, `--target-fps N`, `--gpu-quality N` (pins the level) |
 
 - The check refuses a CPU renderer, or a non-discrete GPU while the machine has
@@ -76,6 +76,12 @@ The doc comments there are the reference; this is the map.
   `RenderDiagnosticsPlugin` would otherwise collect them every frame. It is a
   `RenderPlugin` setting, so it belongs in `main`
   ([starters/dataviz/src/main.rs](starters/dataviz/src/main.rs)).
+- **Warm-up.** A loading screen over a fresh world: each frame call
+  `WarmUp::step(dt, busy, rules)` with `busy` true while
+  `PipelineBacklog::pending() > 0` or anything of yours is still arriving; lift
+  it when `step` returns true (quiet for `settle_s`, or `max_s` in all). The
+  crate draws nothing. Add `PipelineBacklogPlugin` after `DefaultPlugins`;
+  without a renderer the count stays 0.
 
 ### `gt_save`: save slots
 
