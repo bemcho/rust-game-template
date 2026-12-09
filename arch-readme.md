@@ -304,13 +304,13 @@ faster per query, and the two can differ in the last bit on the same function
 
 | | |
 |---|---|
-| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen` |
+| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`) |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained) |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
-| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
-| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`; for a list's logic of your own, `DialogState` (`input`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
+| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
@@ -395,6 +395,25 @@ faster per query, and the two can differ in the last bit on the same function
 - Pointer presses, releases, clicks, drags and wheel turns stop at the root as
   they bubble up, so a game watching the window for them never acts on one made
   inside the screen.
+- **Dialogs** (`DialogPlugin`, feature `screen`; none exists until a game spawns
+  one). Spawn a `Dialog` (title, hint, `rows` of `DialogRow`, `direction`,
+  `delete_button`) to open it and despawn it to close it; its `DialogStyle` and
+  `DialogCursor` come with it (insert a `DialogCursor::at(row)` to start on
+  another row), and your own markers go on the same entity. A row with `confirm`
+  asks its `Question` before it is picked, one with `delete` on Delete; while a
+  question is asked the list holds still and Left and Right choose the answer.
+  The keys are `menu_keys`: Up and Down step round a column, Left and Right (and
+  Up and Down) go along a row of buttons and never wrap, Enter picks, Escape says
+  `Back`. The pointer: moving over a row lights it, a primary click picks it and
+  the answer and delete buttons answer and ask. **Only the dialog with the
+  highest `DialogStyle::z` takes input.** The crate reads the keys and clears
+  none; **gate `DialogSystems::Keys`** with a condition taken before `Update`
+  (`configure_sets(Update, DialogSystems::Keys.run_if(gt_hud::keys_on_world()))`),
+  never with `SettingsOpen`, so the Escape that closes the settings screen does
+  not reach the dialog under it. What was chosen comes as `DialogChosen { dialog,
+  choice }`, in input order (a pointer input of a frame before its keys): act on
+  it `.after(DialogSystems::Input).before(DialogSystems::Draw)`, so the rows you
+  change are drawn and the cursor fitted in the same frame.
 - **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
   `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
   by writing `BaseVolume`, not the sink.

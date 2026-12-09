@@ -1,0 +1,719 @@
+//! Dialogs: a list and a yes/no question over the window, in the game's look.
+//! They read the menu keys and the pointer and say what was chosen; the game
+//! acts on it.
+
+use bevy::ecs::schedule::common_conditions::any_with_component;
+use bevy::prelude::*;
+use bevy::text::{FontSize, TextLayout};
+
+use super::keys::menu_keys;
+use super::screen::stop_pointer_events;
+use crate::dialog::{DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState};
+
+/// What a game has of the dialogs: add it beside the settings plugin. No dialog
+/// exists until the game spawns a [`Dialog`].
+pub struct DialogPlugin;
+
+impl Plugin for DialogPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<DialogChosen>()
+            .init_resource::<DialogInputs>()
+            .configure_sets(
+                Update,
+                (
+                    DialogSystems::Keys.run_if(any_with_component::<Dialog>),
+                    DialogSystems::Input,
+                    DialogSystems::Draw.run_if(any_with_component::<Dialog>),
+                )
+                    .chain(),
+            )
+            .add_systems(
+                Update,
+                (
+                    read_dialog_keys.in_set(DialogSystems::Keys),
+                    // Every frame, also with no dialog: an input queued for one
+                    // that is gone must never act on a dialog opened later.
+                    run_dialogs.in_set(DialogSystems::Input),
+                    open_dialogs.in_set(DialogSystems::Draw),
+                ),
+            )
+            .add_observer(hover_row)
+            .add_observer(click_row)
+            .add_observer(click_answer)
+            .add_observer(click_delete);
+    }
+}
+
+/// The dialogs' systems, in `Update`, in this order.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DialogSystems {
+    /// Reads the top dialog's keys. **Gate it** with a condition taken before
+    /// `Update`, such as `gt_hud::keys_on_world()`, never with [`SettingsOpen`]:
+    /// that changes inside `Update`, so the Esc that closes the settings screen
+    /// would reach the dialog under it too.
+    ///
+    /// [`SettingsOpen`]: super::SettingsOpen
+    Keys,
+    /// Runs the queued inputs, in order, and writes [`DialogChosen`]. Act on it
+    /// `.after(Input).before(Draw)`, so the rows you change are drawn and the
+    /// cursor fitted in the same frame.
+    Input,
+    /// Covers the window, and draws what the dialogs hold.
+    Draw,
+}
+
+/// A dialog: a list of rows and the questions they ask. Spawn it to open the
+/// dialog, despawn it to close it; put your own markers on the same entity.
+/// The root's `Node`, `GlobalZIndex` and `BackgroundColor` are the crate's.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+#[require(Node, DialogCursor, DialogStyle)]
+pub struct Dialog {
+    pub title: String,
+    /// Shown under the title or under the list, as [`DialogStyle::hint_under_title`]
+    /// says; none when empty.
+    pub hint: String,
+    pub rows: Vec<DialogRow>,
+    pub direction: DialogDirection,
+    /// The word of the button that deletes the lit row, drawn while a row may be
+    /// deleted. `None`: no button row of its own (the Delete key still asks).
+    pub delete_button: Option<String>,
+}
+
+/// A dialog's cursor and the question it waits on. Insert one to open a dialog
+/// on another row than the first.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Deref)]
+pub struct DialogCursor(DialogState);
+
+impl DialogCursor {
+    /// The cursor on `row`, nothing asked.
+    pub fn at(row: usize) -> Self {
+        Self(DialogState::at(row))
+    }
+}
+
+/// A text's size, colour and layout.
+#[derive(Clone, Debug)]
+pub struct TextLook {
+    pub size: FontSize,
+    pub color: Color,
+    pub layout: TextLayout,
+}
+
+/// How a dialog looks. The defaults are neutral, as the settings screen's.
+#[derive(Component, Clone, Debug)]
+pub struct DialogStyle {
+    /// The dialog with the highest `z` has the keys and the pointer: give
+    /// dialogs that may be open together different values.
+    pub z: i32,
+    /// The root, which covers the window.
+    pub backdrop: Color,
+    /// The box in the middle, holding everything else.
+    pub panel: Node,
+    pub panel_border: Color,
+    pub panel_background: Color,
+    /// `None` is Bevy's default font.
+    pub font: Option<Handle<Font>>,
+    pub title: TextLook,
+    pub hint: TextLook,
+    /// The hint goes under the title; else under the list.
+    pub hint_under_title: bool,
+    /// The list of rows; its `flex_direction` is the dialog's `direction`.
+    pub list: Node,
+    pub row: Node,
+    pub row_border: Color,
+    pub row_background: Color,
+    /// The lit row, and the lit answer.
+    pub lit_background: Color,
+    pub row_text: TextLook,
+    /// The text of a row that picks nothing.
+    pub dim: Color,
+    /// `Some`: a row shows its name in this node (to line the names up), then
+    /// its detail, not wrapped. `None`: its name alone.
+    pub name: Option<Node>,
+    /// The row of buttons under the list.
+    pub buttons: Node,
+    pub button: Node,
+    pub button_border: Color,
+    pub button_background: Color,
+    pub button_text: TextLook,
+}
+
+impl Default for DialogStyle {
+    fn default() -> Self {
+        let text = Color::srgb(0.88, 0.88, 0.88);
+        let dim = Color::srgb(0.55, 0.55, 0.6);
+        let look = |size: f32, color: Color| TextLook {
+            size: FontSize::Px(size),
+            color,
+            layout: TextLayout::default(),
+        };
+        Self {
+            z: 950,
+            backdrop: Color::NONE,
+            panel: Node {
+                min_width: px(320),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(10),
+                padding: UiRect::all(px(20)),
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            panel_border: dim,
+            panel_background: Color::srgba(0.08, 0.08, 0.1, 0.99),
+            font: None,
+            title: look(26.0, text),
+            hint: look(16.0, dim),
+            hint_under_title: false,
+            list: Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(4),
+                ..default()
+            },
+            row: Node {
+                column_gap: px(16),
+                padding: UiRect::axes(px(10), px(4)),
+                ..default()
+            },
+            row_border: Color::NONE,
+            row_background: Color::NONE,
+            // The settings screen's selected colour, faint, as its row band.
+            lit_background: Color::srgba(1.0, 0.8, 0.35, 0.06),
+            row_text: look(20.0, text),
+            dim,
+            name: None,
+            buttons: Node {
+                justify_content: JustifyContent::Center,
+                column_gap: px(12),
+                ..default()
+            },
+            button: Node {
+                padding: UiRect::axes(px(12), px(4)),
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            button_border: dim,
+            button_background: Color::NONE,
+            button_text: look(20.0, text),
+        }
+    }
+}
+
+/// What a dialog's player chose. The game acts on it between
+/// [`DialogSystems::Input`] and [`DialogSystems::Draw`].
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogChosen {
+    pub dialog: Entity,
+    pub choice: DialogChoice,
+}
+
+/// The box in a dialog's middle.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogPanel;
+
+/// A dialog's title line (the question's text while one is asked).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogTitle;
+
+/// A dialog's hint line.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogHint;
+
+/// A row of a dialog.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogRowNode {
+    pub dialog: Entity,
+    pub row: usize,
+}
+
+/// One of the two answer buttons of a question.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogAnswer {
+    pub dialog: Entity,
+    pub yes: bool,
+}
+
+/// The button that deletes the lit row.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogDelete {
+    pub dialog: Entity,
+}
+
+/// The inputs of the frame, for the dialogs they are for: the pointer's first
+/// (it is queued in `PreUpdate`), then the keys'.
+#[derive(Resource, Default)]
+struct DialogInputs(Vec<(Entity, DialogInput)>);
+
+/// The dialog that has the input: the highest `z`.
+fn top_dialog(dialogs: impl Iterator<Item = (Entity, i32)>) -> Option<Entity> {
+    dialogs.max_by_key(|&(_, z)| z).map(|(dialog, _)| dialog)
+}
+
+/// On moving, not on entering: a row drawn under a resting pointer must not
+/// take the cursor from the keys.
+fn hover_row(
+    event: On<PointerMove>,
+    rows: Query<&DialogRowNode>,
+    mut inputs: ResMut<DialogInputs>,
+) {
+    if let Ok(row) = rows.get(event.entity) {
+        inputs.0.push((row.dialog, DialogInput::Hover(row.row)));
+    }
+}
+
+/// A primary click on a row. It bubbles up from the row and stops there, as the
+/// settings screen's clicks do.
+fn click_row(
+    mut click: On<PointerClick>,
+    rows: Query<&DialogRowNode>,
+    mut inputs: ResMut<DialogInputs>,
+) {
+    let Ok(row) = rows.get(click.entity) else {
+        return;
+    };
+    click.propagate(false);
+    if click.button == PointerButton::Primary {
+        inputs.0.push((row.dialog, DialogInput::Click(row.row)));
+    }
+}
+
+fn click_answer(
+    mut click: On<PointerClick>,
+    answers: Query<&DialogAnswer>,
+    mut inputs: ResMut<DialogInputs>,
+) {
+    let Ok(answer) = answers.get(click.entity) else {
+        return;
+    };
+    click.propagate(false);
+    if click.button == PointerButton::Primary {
+        inputs
+            .0
+            .push((answer.dialog, DialogInput::Answer(answer.yes)));
+    }
+}
+
+fn click_delete(
+    mut click: On<PointerClick>,
+    buttons: Query<&DialogDelete>,
+    mut inputs: ResMut<DialogInputs>,
+) {
+    let Ok(button) = buttons.get(click.entity) else {
+        return;
+    };
+    click.propagate(false);
+    if click.button == PointerButton::Primary {
+        inputs.0.push((button.dialog, DialogInput::Delete));
+    }
+}
+
+/// Queues the menu keys of the frame for the top dialog.
+fn read_dialog_keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    dialogs: Query<(Entity, &DialogStyle), With<Dialog>>,
+    mut inputs: ResMut<DialogInputs>,
+) {
+    let Some(top) = top_dialog(dialogs.iter().map(|(dialog, style)| (dialog, style.z))) else {
+        return;
+    };
+    let keys = menu_keys(&keys)
+        .into_iter()
+        .map(|key| (top, DialogInput::Key(key)));
+    inputs.0.extend(keys);
+}
+
+/// Runs the queued inputs, in order, on the top dialog's cursor. An input for
+/// another dialog, or for one that is gone, is dropped.
+fn run_dialogs(
+    mut inputs: ResMut<DialogInputs>,
+    mut dialogs: Query<(&Dialog, &mut DialogCursor)>,
+    styles: Query<(Entity, &DialogStyle), With<Dialog>>,
+    mut chosen: MessageWriter<DialogChosen>,
+) {
+    let top = top_dialog(styles.iter().map(|(dialog, style)| (dialog, style.z)));
+    for (dialog, input) in inputs.0.drain(..) {
+        if Some(dialog) != top {
+            continue;
+        }
+        let Ok((content, mut cursor)) = dialogs.get_mut(dialog) else {
+            continue;
+        };
+        let mut state = cursor.0;
+        let choice = state.input(&content.rows, content.direction, input);
+        cursor.set_if_neq(DialogCursor(state));
+        if let Some(choice) = choice {
+            chosen.write(DialogChosen { dialog, choice });
+        }
+    }
+}
+
+/// Makes a new dialog cover the window, and a restyled one wear its style. The
+/// game's own components on the entity stay.
+fn open_dialogs(
+    mut commands: Commands,
+    dialogs: Query<(Entity, Ref<DialogStyle>), With<Dialog>>,
+    added: Query<(), Added<Dialog>>,
+) {
+    for (dialog, style) in &dialogs {
+        if !style.is_changed() {
+            continue;
+        }
+        let mut root = commands.entity(dialog);
+        root.insert((
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            GlobalZIndex(style.z),
+            BackgroundColor(style.backdrop),
+        ));
+        if added.contains(dialog) {
+            stop_pointer_events(&mut root);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bevy::camera::NormalizedRenderTarget;
+    use bevy::picking::backend::HitData;
+    use bevy::picking::events::Pointer;
+    use bevy::picking::pointer::{Location, PointerId};
+
+    use super::*;
+    use crate::dialog::{Asked, Question};
+
+    /// What the dialogs said was chosen, collected every frame.
+    #[derive(Resource, Default)]
+    struct Chosen(Vec<DialogChoice>);
+
+    fn collect(mut chosen: ResMut<Chosen>, mut messages: MessageReader<DialogChosen>) {
+        chosen
+            .0
+            .extend(messages.read().map(|message| message.choice));
+    }
+
+    /// The game's own marker on a dialog's entity.
+    #[derive(Component)]
+    struct Mine;
+
+    /// Clicks that reached the entity standing for the window.
+    #[derive(Resource, Default)]
+    struct Heard(usize);
+
+    /// The app after its first frame: the plugin, a keyboard nobody clears, and
+    /// a collector of what is chosen.
+    fn dialog_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, DialogPlugin))
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Chosen>()
+            .init_resource::<Heard>()
+            .add_systems(Update, collect.after(DialogSystems::Input));
+        app.update();
+        app
+    }
+
+    fn question() -> Question {
+        Question {
+            text: "sure?".into(),
+            hint: "yes or no".into(),
+            yes: "yes".into(),
+            no: "no".into(),
+        }
+    }
+
+    fn rows(count: usize) -> Vec<DialogRow> {
+        (0..count)
+            .map(|row| DialogRow::new(format!("row {row}")))
+            .collect()
+    }
+
+    fn spawn_dialog(app: &mut App, z: i32, rows: Vec<DialogRow>) -> Entity {
+        let dialog = Dialog { rows, ..default() };
+        let style = DialogStyle { z, ..default() };
+        app.world_mut().spawn((dialog, style)).id()
+    }
+
+    /// A row's node, as the drawing will make it (a loose entity, which the
+    /// pointer's observers read all the same).
+    fn row_node(app: &mut App, dialog: Entity, row: usize) -> Entity {
+        app.world_mut().spawn(DialogRowNode { dialog, row }).id()
+    }
+
+    fn cursor(app: &App, dialog: Entity) -> usize {
+        app.world()
+            .get::<DialogCursor>(dialog)
+            .expect("a dialog")
+            .lit()
+    }
+
+    fn chosen(app: &App) -> Vec<DialogChoice> {
+        app.world().resource::<Chosen>().0.clone()
+    }
+
+    /// Presses `key` for a frame, then lets it go and ages it.
+    fn tap(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(key);
+        keys.clear();
+    }
+
+    fn pointer() -> Pointer {
+        let nowhere = NormalizedRenderTarget::None {
+            width: 0,
+            height: 0,
+        };
+        let location = Location {
+            target: nowhere,
+            position: Vec2::ZERO,
+        };
+        Pointer::new(PointerId::Mouse, location)
+    }
+
+    fn hit() -> HitData {
+        HitData::new(Entity::PLACEHOLDER, 0.0, None, None)
+    }
+
+    /// A click on `entity`, as picking reports it; no frame runs.
+    fn click_with(app: &mut App, entity: Entity, button: PointerButton) {
+        app.world_mut().trigger(PointerClick {
+            entity,
+            pointer: pointer(),
+            button,
+            hit: hit(),
+            duration: Duration::ZERO,
+            count: 1,
+        });
+    }
+
+    fn click(app: &mut App, entity: Entity) {
+        click_with(app, entity, PointerButton::Primary);
+    }
+
+    /// The pointer moving over `entity`; no frame runs.
+    fn hover(app: &mut App, entity: Entity) {
+        app.world_mut().trigger(PointerMove {
+            entity,
+            pointer: pointer(),
+            hit: hit(),
+            delta: Vec2::ONE,
+        });
+    }
+
+    #[test]
+    fn a_dialog_spawned_covers_the_window_at_its_z() {
+        let mut app = dialog_app();
+        let backdrop = Color::srgb(0.1, 0.2, 0.3);
+        let style = DialogStyle {
+            z: 700,
+            backdrop,
+            ..default()
+        };
+        let dialog = app.world_mut().spawn((Dialog::default(), style, Mine)).id();
+        app.update();
+
+        let root = app.world().entity(dialog);
+        let node = root.get::<Node>().expect("a node");
+        assert_eq!(node.position_type, PositionType::Absolute);
+        assert_eq!((node.width, node.height), (percent(100), percent(100)));
+        assert_eq!(node.justify_content, JustifyContent::Center);
+        assert_eq!(node.align_items, AlignItems::Center);
+        assert_eq!(root.get::<GlobalZIndex>(), Some(&GlobalZIndex(700)));
+        assert_eq!(
+            root.get::<BackgroundColor>(),
+            Some(&BackgroundColor(backdrop))
+        );
+        assert!(root.contains::<Mine>(), "the game's marker stays");
+        assert!(root.contains::<Dialog>());
+
+        // A restyled dialog wears its new `z`.
+        app.world_mut()
+            .get_mut::<DialogStyle>(dialog)
+            .expect("a style")
+            .z = 800;
+        app.update();
+        let z = app.world().get::<GlobalZIndex>(dialog);
+        assert_eq!(z, Some(&GlobalZIndex(800)));
+    }
+
+    #[test]
+    fn keys_reach_only_the_top_dialog() {
+        let mut app = dialog_app();
+        let low = spawn_dialog(&mut app, 16, rows(3));
+        let high = spawn_dialog(&mut app, 20, rows(3));
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(cursor(&app, high), 1);
+        assert_eq!(cursor(&app, low), 0);
+    }
+
+    #[test]
+    fn a_pointer_input_for_a_dialog_under_another_is_dropped() {
+        let mut app = dialog_app();
+        let low = spawn_dialog(&mut app, 16, rows(3));
+        let high = spawn_dialog(&mut app, 20, rows(3));
+        let under = row_node(&mut app, low, 1);
+        click(&mut app, under);
+        app.update();
+        assert!(chosen(&app).is_empty());
+        assert_eq!(cursor(&app, low), 0);
+        assert_eq!(cursor(&app, high), 0);
+    }
+
+    #[test]
+    fn pointer_inputs_come_before_keys_in_a_frame() {
+        let mut app = dialog_app();
+        let dialog = spawn_dialog(&mut app, 20, rows(3));
+        let row = row_node(&mut app, dialog, 2);
+        // The pointer's observers run in `PreUpdate`, the keys in `Update`:
+        // Enter picks the row the pointer lit, not the first.
+        hover(&mut app, row);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(chosen(&app), [DialogChoice::Row(2)]);
+    }
+
+    #[test]
+    fn only_the_primary_button_clicks() {
+        let mut app = dialog_app();
+        let mut asks = rows(2);
+        asks[0].delete = Some(question());
+        let dialog = spawn_dialog(&mut app, 20, asks);
+        let row = row_node(&mut app, dialog, 1);
+        let delete = app.world_mut().spawn(DialogDelete { dialog }).id();
+        let yes = app
+            .world_mut()
+            .spawn(DialogAnswer { dialog, yes: true })
+            .id();
+        let others = [PointerButton::Secondary, PointerButton::Middle];
+
+        // A button that is not the primary one does nothing anywhere.
+        for button in others {
+            for entity in [row, delete, yes] {
+                click_with(&mut app, entity, button);
+            }
+        }
+        app.update();
+        assert!(chosen(&app).is_empty());
+        let state = *app.world().get::<DialogCursor>(dialog).expect("a cursor");
+        assert_eq!((state.lit(), state.asking()), (0, None));
+
+        // The primary one: the delete button asks, the answer answers, the row picks.
+        click(&mut app, delete);
+        app.update();
+        let state = *app.world().get::<DialogCursor>(dialog).expect("a cursor");
+        assert_eq!(state.asking(), Some((0, Asked::Delete)));
+        click(&mut app, yes);
+        click(&mut app, row);
+        app.update();
+        let answer = DialogChoice::Answer {
+            row: 0,
+            asked: Asked::Delete,
+            yes: true,
+        };
+        assert_eq!(chosen(&app), [answer, DialogChoice::Row(1)]);
+    }
+
+    #[test]
+    fn the_game_can_hold_the_keys_set() {
+        let mut app = dialog_app();
+        app.configure_sets(Update, DialogSystems::Keys.run_if(|| false));
+        let dialog = spawn_dialog(&mut app, 20, rows(3));
+        let row = row_node(&mut app, dialog, 1);
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(cursor(&app, dialog), 0);
+        assert!(chosen(&app).is_empty());
+        // The pointer is not held.
+        click(&mut app, row);
+        app.update();
+        assert_eq!(chosen(&app), [DialogChoice::Row(1)]);
+    }
+
+    #[test]
+    fn an_input_for_a_despawned_dialog_is_dropped() {
+        let mut app = dialog_app();
+        let gone = spawn_dialog(&mut app, 20, rows(3));
+        let row = row_node(&mut app, gone, 1);
+        click(&mut app, row);
+        app.world_mut().despawn(gone);
+        // No dialog at all: the queue is drained all the same.
+        app.update();
+        assert!(chosen(&app).is_empty());
+        let next = spawn_dialog(&mut app, 20, rows(3));
+        app.update();
+        assert!(chosen(&app).is_empty());
+        assert_eq!(cursor(&app, next), 0);
+    }
+
+    #[test]
+    fn chosen_messages_come_in_input_order() {
+        let mut app = dialog_app();
+        let dialog = spawn_dialog(&mut app, 20, rows(3));
+        let row = row_node(&mut app, dialog, 1);
+        click(&mut app, row);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(chosen(&app), [DialogChoice::Row(1), DialogChoice::Back]);
+    }
+
+    #[test]
+    fn dialogs_read_the_keys_and_clear_nothing() {
+        let mut app = dialog_app();
+        let dialog = spawn_dialog(&mut app, 20, rows(3));
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::Enter);
+        keys.press(KeyCode::ArrowDown);
+        let before = app
+            .world()
+            .resource_ref::<ButtonInput<KeyCode>>()
+            .last_changed();
+        app.update();
+        let keys = app.world().resource_ref::<ButtonInput<KeyCode>>();
+        // Read, though: Down moved the cursor and Enter picked the row it moved to.
+        assert_eq!(chosen(&app), [DialogChoice::Row(1)]);
+        assert_eq!(cursor(&app, dialog), 1);
+        assert!(keys.just_pressed(KeyCode::Enter));
+        assert!(keys.just_pressed(KeyCode::ArrowDown));
+        assert_eq!(keys.last_changed(), before, "the keyboard was written to");
+    }
+
+    #[test]
+    fn a_click_in_a_dialog_does_not_reach_the_window() {
+        let mut app = dialog_app();
+        let window = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .entity_mut(window)
+            .observe(|_: On<PointerClick>, mut heard: ResMut<Heard>| heard.0 += 1);
+        // A control: a node of the game's own under the window is heard.
+        let bare = app.world_mut().spawn(ChildOf(window)).id();
+        click(&mut app, bare);
+        assert_eq!(app.world().resource::<Heard>().0, 1);
+
+        let dialog = app
+            .world_mut()
+            .spawn((Dialog::default(), ChildOf(window)))
+            .id();
+        let panel = app.world_mut().spawn((DialogPanel, ChildOf(dialog))).id();
+        let row = app
+            .world_mut()
+            .spawn((DialogRowNode { dialog, row: 0 }, ChildOf(dialog)))
+            .id();
+        app.update();
+        click(&mut app, panel);
+        click(&mut app, row);
+        assert_eq!(
+            app.world().resource::<Heard>().0,
+            1,
+            "a click inside a dialog"
+        );
+    }
+}

@@ -3,6 +3,8 @@
 
 mod actions;
 mod audio;
+#[cfg(feature = "screen")]
+mod dialog;
 mod display;
 mod keys;
 #[cfg(feature = "screen")]
@@ -27,6 +29,11 @@ use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};
 pub use audio::{BaseVolume, ManualVolume, VolumeChannel};
 use audio::{apply_volumes, set_pending_volumes};
+#[cfg(feature = "screen")]
+pub use dialog::{
+    Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogDelete, DialogHint, DialogPanel,
+    DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle, TextLook,
+};
 use display::{
     HeldSize, WindowOutdated, apply_held_size, apply_keep_display, apply_set_display,
     apply_to_window, revert_display,
