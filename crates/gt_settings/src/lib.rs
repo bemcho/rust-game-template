@@ -13,7 +13,10 @@ mod resolution;
 mod values;
 
 pub use countdown::CONFIRM_SECONDS;
-pub use dialog::{MenuKey, step};
+pub use dialog::{
+    Asked, DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuKey, Question,
+    step,
+};
 pub use folder::data_folder;
 pub use plugin::{
     Actions, BaseVolume, Binding, Bindings, BoundAction, Capture, CaptureStart, KeepDisplay,

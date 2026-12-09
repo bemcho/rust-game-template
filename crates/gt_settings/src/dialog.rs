@@ -29,6 +29,239 @@ pub fn step(at: usize, count: usize, forward: bool) -> usize {
     (at.min(count - 1) + by) % count
 }
 
+/// A yes/no question, shown in place of a dialog's title and hint. Its answers
+/// run left to right: yes is lit first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub text: String,
+    pub hint: String,
+    pub yes: String,
+    pub no: String,
+}
+
+/// One row of a dialog's list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DialogRow {
+    pub name: String,
+    pub detail: String,
+    /// A disabled row is drawn dim and picks nothing.
+    pub enabled: bool,
+    /// Asked before the row is picked; its yes is the pick.
+    pub confirm: Option<Question>,
+    /// Asked on Delete; `None` cannot be deleted.
+    pub delete: Option<Question>,
+}
+
+impl DialogRow {
+    /// An enabled row with no detail and no questions.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            detail: String::new(),
+            enabled: true,
+            confirm: None,
+            delete: None,
+        }
+    }
+}
+
+/// How a dialog's rows lie, and so which keys move the cursor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DialogDirection {
+    /// A list: Up and Down step round it; Left and Right do nothing.
+    #[default]
+    Column,
+    /// A row of buttons, chosen by side: Left or Up the one before, Right or
+    /// Down the one after, never wrapping round.
+    Row,
+}
+
+/// What a question was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// A row's `confirm`, asked before it is picked.
+    Pick,
+    /// A row's `delete`.
+    Delete,
+}
+
+/// What an input made of a dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogChoice {
+    /// A row was picked.
+    Row(usize),
+    /// A question was answered (a no too), and is closed.
+    Answer { row: usize, asked: Asked, yes: bool },
+    /// Escape, with no question waiting.
+    Back,
+}
+
+/// A step asked of a dialog, by key or by pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogInput {
+    Key(MenuKey),
+    /// The pointer moved over a row.
+    Hover(usize),
+    /// A row was clicked.
+    Click(usize),
+    /// An answer button was clicked: yes or no.
+    Answer(bool),
+    /// The delete button was clicked.
+    Delete,
+}
+
+/// A dialog's cursor and the question waiting, if any. The rows are the game's:
+/// every call is given them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DialogState {
+    lit: usize,
+    asking: Option<(usize, Asked)>,
+    /// The answer that is lit while asking: yes until Right.
+    yes: bool,
+}
+
+impl DialogState {
+    /// The cursor on `row`, nothing asked.
+    pub fn at(row: usize) -> Self {
+        Self {
+            lit: row,
+            ..Self::default()
+        }
+    }
+
+    /// The row under the cursor.
+    pub fn lit(&self) -> usize {
+        self.lit
+    }
+
+    /// The row a question waits for, and what it is for.
+    pub fn asking(&self) -> Option<(usize, Asked)> {
+        self.asking
+    }
+
+    /// Whether the yes answer is the lit one.
+    pub fn yes_lit(&self) -> bool {
+        self.yes
+    }
+
+    /// The question waiting.
+    pub fn question<'a>(&self, rows: &'a [DialogRow]) -> Option<&'a Question> {
+        let (row, asked) = self.asking?;
+        let row = rows.get(row)?;
+        match asked {
+            Asked::Pick => row.confirm.as_ref(),
+            Asked::Delete => row.delete.as_ref(),
+        }
+    }
+
+    /// Keeps the cursor on a list of `rows` rows after it changed, and drops a
+    /// question whose row is gone. True if anything changed.
+    pub fn fit(&mut self, rows: usize) -> bool {
+        let before = *self;
+        self.lit = self.lit.min(rows.saturating_sub(1));
+        if self.asking.is_some_and(|(row, _)| row >= rows) {
+            self.asking = None;
+        }
+        *self != before
+    }
+
+    /// Applies one input to the dialog; what it chose, if anything.
+    pub fn input(
+        &mut self,
+        rows: &[DialogRow],
+        direction: DialogDirection,
+        input: DialogInput,
+    ) -> Option<DialogChoice> {
+        if self.asking.is_some() {
+            return self.answer(input);
+        }
+        match input {
+            DialogInput::Key(MenuKey::Up) => self.go(rows.len(), direction, false),
+            DialogInput::Key(MenuKey::Down) => self.go(rows.len(), direction, true),
+            DialogInput::Key(MenuKey::Left) if direction == DialogDirection::Row => {
+                self.go(rows.len(), direction, false);
+            }
+            DialogInput::Key(MenuKey::Right) if direction == DialogDirection::Row => {
+                self.go(rows.len(), direction, true);
+            }
+            DialogInput::Key(MenuKey::Confirm) => return self.pick(rows),
+            DialogInput::Key(MenuKey::Back) => return Some(DialogChoice::Back),
+            DialogInput::Key(MenuKey::Delete) | DialogInput::Delete => self.ask_delete(rows),
+            DialogInput::Hover(row) => {
+                if row < rows.len() {
+                    self.lit = row;
+                }
+            }
+            DialogInput::Click(row) => {
+                self.lit = row.min(rows.len().saturating_sub(1));
+                return self.pick(rows);
+            }
+            // A column has no sides; Tab and the answer buttons are not a list's.
+            DialogInput::Key(
+                MenuKey::Left | MenuKey::Right | MenuKey::Next | MenuKey::Previous,
+            )
+            | DialogInput::Answer(_) => {}
+        }
+        None
+    }
+
+    /// An input while a question waits. Keep the row and the pending answer
+    /// until the question closes: only an answer ends it.
+    fn answer(&mut self, input: DialogInput) -> Option<DialogChoice> {
+        let (row, asked) = self.asking?;
+        let yes = match input {
+            // By side, not a toggle: a second Right must not come back round to
+            // yes.
+            DialogInput::Key(MenuKey::Left) => {
+                self.yes = true;
+                return None;
+            }
+            DialogInput::Key(MenuKey::Right) => {
+                self.yes = false;
+                return None;
+            }
+            DialogInput::Key(MenuKey::Confirm) => self.yes,
+            DialogInput::Key(MenuKey::Back) | DialogInput::Click(_) => false,
+            DialogInput::Answer(yes) => yes,
+            _ => return None,
+        };
+        self.asking = None;
+        Some(DialogChoice::Answer { row, asked, yes })
+    }
+
+    /// One step of the cursor, `forward` or back.
+    fn go(&mut self, count: usize, direction: DialogDirection, forward: bool) {
+        let last = count.saturating_sub(1);
+        self.lit = match (direction, forward) {
+            (DialogDirection::Column, _) => step(self.lit, count, forward),
+            (DialogDirection::Row, false) => self.lit.min(last).saturating_sub(1),
+            (DialogDirection::Row, true) => (self.lit + 1).min(last),
+        };
+    }
+
+    /// Enter or a click on the lit row: nothing on a disabled one or none, a
+    /// question first on a row that has one, else the pick.
+    fn pick(&mut self, rows: &[DialogRow]) -> Option<DialogChoice> {
+        let row = rows.get(self.lit).filter(|row| row.enabled)?;
+        if row.confirm.is_some() {
+            self.ask(Asked::Pick);
+            return None;
+        }
+        Some(DialogChoice::Row(self.lit))
+    }
+
+    fn ask_delete(&mut self, rows: &[DialogRow]) {
+        if rows.get(self.lit).is_some_and(|row| row.delete.is_some()) {
+            self.ask(Asked::Delete);
+        }
+    }
+
+    fn ask(&mut self, asked: Asked) {
+        self.asking = Some((self.lit, asked));
+        self.yes = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +285,335 @@ mod tests {
                     assert_eq!(step(at, count, forward), (at + by) % count);
                 }
             }
+        }
+    }
+
+    use DialogChoice::{Answer, Back, Row};
+    use DialogDirection::Column;
+
+    fn question() -> Question {
+        Question {
+            text: "sure?".into(),
+            hint: "really".into(),
+            yes: "yes".into(),
+            no: "no".into(),
+        }
+    }
+
+    /// A row with neither question.
+    fn plain(name: &str) -> DialogRow {
+        DialogRow::new(name)
+    }
+
+    /// A row asked before it is picked and asked on Delete.
+    fn asking(name: &str) -> DialogRow {
+        DialogRow {
+            confirm: Some(question()),
+            delete: Some(question()),
+            ..plain(name)
+        }
+    }
+
+    fn plain_rows(count: usize) -> Vec<DialogRow> {
+        (0..count).map(|at| plain(&format!("row {at}"))).collect()
+    }
+
+    fn feed(
+        state: &mut DialogState,
+        rows: &[DialogRow],
+        direction: DialogDirection,
+        input: DialogInput,
+    ) -> Option<DialogChoice> {
+        state.input(rows, direction, input)
+    }
+
+    /// A key in a column.
+    fn key(state: &mut DialogState, rows: &[DialogRow], key: MenuKey) -> Option<DialogChoice> {
+        feed(state, rows, Column, DialogInput::Key(key))
+    }
+
+    #[test]
+    fn up_and_down_wrap_round_the_list() {
+        let rows = plain_rows(6);
+        let mut state = DialogState::default();
+        assert_eq!(key(&mut state, &rows, MenuKey::Up), None);
+        assert_eq!(state.lit(), 5);
+        key(&mut state, &rows, MenuKey::Down);
+        assert_eq!(state.lit(), 0);
+    }
+
+    #[test]
+    fn left_and_right_choose_the_answer() {
+        let rows = [asking("a")];
+        let mut state = DialogState::default();
+        key(&mut state, &rows, MenuKey::Confirm);
+        assert!(state.yes_lit());
+        // Twice: No stays lit.
+        key(&mut state, &rows, MenuKey::Right);
+        key(&mut state, &rows, MenuKey::Right);
+        assert!(!state.yes_lit());
+        let no = Answer {
+            row: 0,
+            asked: Asked::Pick,
+            yes: false,
+        };
+        assert_eq!(key(&mut state, &rows, MenuKey::Confirm), Some(no));
+        assert_eq!(state.asking(), None);
+        // Asked again, it starts on Yes again.
+        key(&mut state, &rows, MenuKey::Confirm);
+        assert_eq!(state.asking(), Some((0, Asked::Pick)));
+        assert!(state.yes_lit());
+        key(&mut state, &rows, MenuKey::Right);
+        assert!(!state.yes_lit());
+        key(&mut state, &rows, MenuKey::Left);
+        assert!(state.yes_lit());
+        let yes = Answer {
+            row: 0,
+            asked: Asked::Pick,
+            yes: true,
+        };
+        assert_eq!(key(&mut state, &rows, MenuKey::Confirm), Some(yes));
+    }
+
+    #[test]
+    fn a_question_holds_its_row_target_and_answer() {
+        for (opener, asked) in [
+            (MenuKey::Confirm, Asked::Pick),
+            (MenuKey::Delete, Asked::Delete),
+        ] {
+            let rows = [asking("a"), asking("b"), asking("c")];
+            let mut state = DialogState::default();
+            key(&mut state, &rows, MenuKey::Down);
+            assert_eq!(key(&mut state, &rows, opener), None);
+            assert_eq!(state.asking(), Some((1, asked)));
+            assert!(state.yes_lit());
+            key(&mut state, &rows, MenuKey::Right);
+
+            let held = state;
+            for held_key in [MenuKey::Up, MenuKey::Down, MenuKey::Delete] {
+                assert_eq!(key(&mut state, &rows, held_key), None);
+                assert_eq!(state, held, "{held_key:?}");
+            }
+            assert_eq!(feed(&mut state, &rows, Column, DialogInput::Hover(2)), None);
+            assert_eq!(state, held, "a hover");
+
+            let no = Answer {
+                row: 1,
+                asked,
+                yes: false,
+            };
+            assert_eq!(key(&mut state, &rows, MenuKey::Back), Some(no));
+            assert_eq!(state.asking(), None);
+            key(&mut state, &rows, MenuKey::Down);
+            assert_eq!(state.lit(), 2);
+        }
+    }
+
+    #[test]
+    fn the_yes_button_says_yes_whichever_answer_is_lit() {
+        let rows = [asking("a")];
+        let mut state = DialogState::default();
+        key(&mut state, &rows, MenuKey::Confirm);
+        key(&mut state, &rows, MenuKey::Right);
+        let yes = Answer {
+            row: 0,
+            asked: Asked::Pick,
+            yes: true,
+        };
+        let answer = feed(&mut state, &rows, Column, DialogInput::Answer(true));
+        assert_eq!(answer, Some(yes));
+        assert_eq!(state.asking(), None);
+    }
+
+    #[test]
+    fn clicking_a_row_while_asked_says_no_and_then_picks() {
+        let rows = [asking("a"), plain("b")];
+        let mut state = DialogState::default();
+        key(&mut state, &rows, MenuKey::Confirm);
+        let no = Answer {
+            row: 0,
+            asked: Asked::Pick,
+            yes: false,
+        };
+        let clicked = feed(&mut state, &rows, Column, DialogInput::Click(1));
+        assert_eq!(clicked, Some(no));
+        assert_eq!(state.lit(), 0, "the click only answered");
+        // With no question, a click picks the row.
+        let clicked = feed(&mut state, &rows, Column, DialogInput::Click(1));
+        assert_eq!(clicked, Some(Row(1)));
+        assert_eq!(state.lit(), 1);
+    }
+
+    #[test]
+    fn a_row_with_a_question_asks_before_it_is_picked() {
+        let rows = [asking("a")];
+        let mut state = DialogState::default();
+        assert_eq!(key(&mut state, &rows, MenuKey::Confirm), None);
+        assert_eq!(state.asking(), Some((0, Asked::Pick)));
+        assert_eq!(state.question(&rows), Some(&question()));
+        let yes = Answer {
+            row: 0,
+            asked: Asked::Pick,
+            yes: true,
+        };
+        assert_eq!(key(&mut state, &rows, MenuKey::Confirm), Some(yes));
+        assert_eq!(state.question(&rows), None);
+    }
+
+    #[test]
+    fn the_column_wraps_and_enter_picks() {
+        let rows = plain_rows(5);
+        let mut state = DialogState::default();
+        key(&mut state, &rows, MenuKey::Up);
+        assert_eq!(state.lit(), 4);
+        key(&mut state, &rows, MenuKey::Down);
+        assert_eq!(state.lit(), 0);
+        assert_eq!(key(&mut state, &rows, MenuKey::Confirm), Some(Row(0)));
+    }
+
+    #[test]
+    fn a_row_of_buttons_is_chosen_by_side() {
+        let rows = plain_rows(2);
+        let mut state = DialogState::default();
+        for (code, lit) in [
+            (MenuKey::Right, 1),
+            (MenuKey::Left, 0),
+            (MenuKey::Down, 1),
+            (MenuKey::Right, 1),
+            (MenuKey::Up, 0),
+        ] {
+            feed(
+                &mut state,
+                &rows,
+                DialogDirection::Row,
+                DialogInput::Key(code),
+            );
+            assert_eq!(state.lit(), lit, "{code:?}");
+        }
+        let picked = feed(
+            &mut state,
+            &rows,
+            DialogDirection::Row,
+            DialogInput::Key(MenuKey::Confirm),
+        );
+        assert_eq!(picked, Some(Row(state.lit())));
+    }
+
+    #[test]
+    fn a_disabled_row_picks_nothing_but_may_be_deleted() {
+        let disabled = DialogRow {
+            enabled: false,
+            delete: Some(question()),
+            ..plain("a")
+        };
+        let rows = [disabled];
+        let mut state = DialogState::default();
+        assert_eq!(key(&mut state, &rows, MenuKey::Confirm), None);
+        assert_eq!(feed(&mut state, &rows, Column, DialogInput::Click(0)), None);
+        assert_eq!(state, DialogState::default());
+        key(&mut state, &rows, MenuKey::Delete);
+        assert_eq!(state.asking(), Some((0, Asked::Delete)));
+    }
+
+    #[test]
+    fn delete_asks_only_on_a_row_that_may_be_deleted() {
+        let rows = [plain("a")];
+        let mut state = DialogState::default();
+        key(&mut state, &rows, MenuKey::Delete);
+        assert_eq!(state.asking(), None);
+        feed(&mut state, &rows, Column, DialogInput::Delete);
+        assert_eq!(state.asking(), None);
+
+        let rows = [asking("a")];
+        feed(&mut state, &rows, Column, DialogInput::Delete);
+        assert_eq!(state.asking(), Some((0, Asked::Delete)));
+    }
+
+    #[test]
+    fn hover_lights_only_a_row_that_exists_and_never_while_asked() {
+        let rows = [asking("a"), plain("b")];
+        let mut state = DialogState::default();
+        feed(&mut state, &rows, Column, DialogInput::Hover(1));
+        assert_eq!(state.lit(), 1);
+        feed(&mut state, &rows, Column, DialogInput::Hover(2));
+        assert_eq!(state.lit(), 1, "past the end");
+        feed(&mut state, &rows, Column, DialogInput::Hover(0));
+        key(&mut state, &rows, MenuKey::Confirm);
+        feed(&mut state, &rows, Column, DialogInput::Hover(1));
+        assert_eq!(state.lit(), 0, "while asked");
+    }
+
+    #[test]
+    fn a_click_past_the_end_picks_the_last() {
+        let rows = plain_rows(3);
+        let mut state = DialogState::default();
+        let picked = feed(&mut state, &rows, Column, DialogInput::Click(9));
+        assert_eq!(picked, Some(Row(2)));
+        assert_eq!(state.lit(), 2);
+
+        let mut state = DialogState::default();
+        assert_eq!(feed(&mut state, &[], Column, DialogInput::Click(4)), None);
+        assert_eq!(state.lit(), 0);
+    }
+
+    #[test]
+    fn back_says_no_while_asked_and_goes_back_otherwise() {
+        let rows = [asking("a")];
+        let mut state = DialogState::default();
+        assert_eq!(key(&mut state, &rows, MenuKey::Back), Some(Back));
+        key(&mut state, &rows, MenuKey::Confirm);
+        let no = Answer {
+            row: 0,
+            asked: Asked::Pick,
+            yes: false,
+        };
+        assert_eq!(key(&mut state, &rows, MenuKey::Back), Some(no));
+        assert_eq!(key(&mut state, &rows, MenuKey::Back), Some(Back));
+    }
+
+    #[test]
+    fn tab_and_a_stray_answer_do_nothing() {
+        let rows = [asking("a"), plain("b")];
+        let mut state = DialogState::at(1);
+        let before = state;
+        for input in [
+            DialogInput::Key(MenuKey::Next),
+            DialogInput::Key(MenuKey::Previous),
+            DialogInput::Answer(true),
+            DialogInput::Answer(false),
+        ] {
+            assert_eq!(feed(&mut state, &rows, Column, input), None);
+            assert_eq!(state, before, "{input:?}");
+        }
+        // Nor does Tab answer a question.
+        let mut state = DialogState::default();
+        key(&mut state, &rows, MenuKey::Confirm);
+        let asked = state;
+        assert_eq!(key(&mut state, &rows, MenuKey::Next), None);
+        assert_eq!(state, asked);
+    }
+
+    #[test]
+    fn fit_keeps_the_cursor_on_a_shorter_list_and_drops_a_question_whose_row_went() {
+        let rows = [asking("a"), asking("b"), asking("c")];
+        let mut state = DialogState::at(2);
+        assert!(!state.fit(3), "nothing to fit");
+        key(&mut state, &rows, MenuKey::Delete);
+        assert!(state.fit(2));
+        assert_eq!(state.lit(), 1);
+        assert_eq!(state.asking(), None);
+        assert!(!state.fit(2));
+        assert!(state.fit(0));
+        assert_eq!(state.lit(), 0);
+    }
+
+    #[test]
+    fn left_and_right_do_nothing_in_a_column() {
+        let rows = plain_rows(3);
+        let mut state = DialogState::at(1);
+        for code in [MenuKey::Left, MenuKey::Right] {
+            assert_eq!(key(&mut state, &rows, code), None);
+            assert_eq!(state.lit(), 1, "{code:?}");
         }
     }
 }
