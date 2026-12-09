@@ -13,7 +13,7 @@ use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAsset;
 use bevy::render::texture::GpuImage;
 
-use super::models::StreamedModels;
+use super::StreamSettings;
 use super::residency::ModelParts;
 
 /// A mesh or image of a model, still held back in the main world.
@@ -61,7 +61,7 @@ impl UploadQueue {
 /// Hands this frame's share of held-back model parts to the render world:
 /// marked render-only, each is extracted next and leaves the main world.
 pub(super) fn release_parts(
-    models: Res<StreamedModels>,
+    settings: Res<StreamSettings>,
     mut queue: ResMut<UploadQueue>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
@@ -70,8 +70,7 @@ pub(super) fn release_parts(
         Part::Mesh(id) => meshes.get(id).and_then(RenderMesh::byte_len).unwrap_or(0) as u64,
         Part::Image(id) => images.get(id).and_then(GpuImage::byte_len).unwrap_or(0) as u64,
     };
-    let budget = models.upload_bytes_per_frame();
-    for part in queue.take(budget, size) {
+    for part in queue.take(settings.upload_bytes_per_frame, size) {
         match part {
             Part::Mesh(id) => {
                 if let Some(mut mesh) = meshes.get_mut(id) {
@@ -89,6 +88,7 @@ pub(super) fn release_parts(
 
 #[cfg(test)]
 mod tests {
+    use bevy::asset::AssetPath;
     use bevy::asset::uuid::Uuid;
     use bevy::mesh::{Indices, PrimitiveTopology};
 
@@ -167,7 +167,14 @@ mod tests {
         app.insert_resource(meshes)
             .insert_resource(Assets::<Image>::default())
             .insert_resource(queue)
-            .init_resource::<StreamedModels>()
+            .insert_resource(StreamSettings {
+                cap_gb: None,
+                assumed_card_gb: 6.0,
+                upload_bytes_per_frame: 12 * MB,
+                asset_path: AssetPath::from,
+                noun: "model",
+                nouns: "models",
+            })
             .add_systems(Update, release_parts);
         let released = |app: &App| {
             let meshes = app.world().resource::<Assets<Mesh>>();

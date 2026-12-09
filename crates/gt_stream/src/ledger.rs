@@ -11,8 +11,9 @@ use crate::budget::{VramReading, gib, live_budget};
 /// The defaults are those of a 6 GB card streaming 100-700 MB models.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StreamRules {
-    /// A model stays on the GPU this long after it last showed, whatever others want
-    /// (only a budget shrunk below the resident models drops it sooner). Default 120.
+    /// A model stays on the GPU this long after it last showed, whatever others want.
+    /// Only a budget shrunk below the resident models, a relocation short of room
+    /// or running out of GPU memory drops it sooner. Default 120.
     pub keep_seconds: f32,
     /// Left free of models, for the driver and other programs' growth. Default 0.5.
     pub margin_gb: f32,

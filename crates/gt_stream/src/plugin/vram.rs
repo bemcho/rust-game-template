@@ -67,7 +67,8 @@ pub(super) fn track_vram(
 }
 
 /// The driver's reading for the game's render device, where it runs on Vulkan with
-/// `VK_EXT_memory_budget` (wgpu enables it whenever the driver offers it).
+/// `VK_EXT_memory_budget`. wgpu enables it when the driver offers it, except on
+/// Mesa's AMD driver (RADV), where wgpu-hal drops it: no reading there.
 /// It is the query wgpu-hal's own `get_memory_properties` makes
 /// (`vulkan/device.rs`), through the same `VK_KHR_get_physical_device_properties2`
 /// entry point, which wgpu-hal enables on the instance whenever it is offered.

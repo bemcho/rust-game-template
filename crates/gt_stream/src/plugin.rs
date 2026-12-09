@@ -92,6 +92,8 @@ pub enum StreamTraffic {
 pub(crate) struct StreamSettings {
     pub(crate) cap_gb: Option<f32>,
     pub(crate) assumed_card_gb: f32,
+    /// From the plugin's rules, so `release_parts` need not read `StreamedModels`.
+    pub(crate) upload_bytes_per_frame: u64,
     pub(crate) asset_path: fn(&'static str) -> AssetPath<'static>,
     pub(crate) noun: &'static str,
     pub(crate) nouns: &'static str,
@@ -116,6 +118,7 @@ impl<S: States> Plugin for StreamPlugin<S> {
             .insert_resource(StreamSettings {
                 cap_gb: self.vram_cap_gb,
                 assumed_card_gb: self.assumed_card_gb,
+                upload_bytes_per_frame: self.rules.upload_bytes_per_frame,
                 asset_path: self.asset_path,
                 noun: self.log_noun,
                 nouns: self.log_nouns,
@@ -415,6 +418,19 @@ mod tests {
         assert!(frame_wanting(&mut app, "a").is_empty());
         models(&mut app).entered();
         assert_eq!(frame_wanting(&mut app, "a"), [StreamTraffic::Loading("a")]);
+    }
+
+    #[test]
+    fn the_upload_cap_comes_from_the_rules() {
+        let app = app(StreamPlugin {
+            rules: StreamRules {
+                upload_bytes_per_frame: 1 << 20,
+                ..StreamRules::default()
+            },
+            ..StreamPlugin::new(Phase::Play)
+        });
+        let settings = app.world().resource::<StreamSettings>();
+        assert_eq!(settings.upload_bytes_per_frame, 1 << 20);
     }
 
     #[test]

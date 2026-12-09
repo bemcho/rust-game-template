@@ -50,11 +50,14 @@ impl StreamedModels {
         }
     }
 
+    /// Replaces the rules the books go by. `StreamPlugin` passes its own, and
+    /// takes `upload_bytes_per_frame` from them when it is built.
     pub fn with_rules(mut self, rules: StreamRules) -> Self {
         self.ledger.set_rules(rules);
         self
     }
 
+    /// The rules the books go by.
     pub fn rules(&self) -> StreamRules {
         self.ledger.rules()
     }
@@ -337,10 +340,6 @@ impl StreamedModels {
 
     pub(crate) fn take_relocation_ended(&mut self) -> Option<RelocationEnd> {
         self.ledger.take_relocation_ended()
-    }
-
-    pub(crate) fn upload_bytes_per_frame(&self) -> u64 {
-        self.ledger.rules().upload_bytes_per_frame
     }
 }
 

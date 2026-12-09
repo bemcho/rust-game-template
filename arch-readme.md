@@ -1126,7 +1126,7 @@ whose types do not mix.
 | | |
 |---|---|
 | Plugins | `StreamPlugin<S> { run_in, rules, assumed_card_gb, fallback_rest_gb, vram_cap_gb, entering, asset_path, log_noun, log_nouns }` (`new(run_in)`) |
-| Resource | `StreamedModels`. Ask: `want`, `pin`, `prefill`, `near`, `estimate`, `next_prefill`; show: `scene`, `settled`; loading screen and relocation: `entered`, `relocating`, `still_relocating`, `relocated`, `is_relocating`, `relocation_room`; other allocations: `allocation_room`, `extra_room`, `reserve_extra`, `extra_reserved`, `release_extra`; read: `budget`, `used`, `resident_bytes`, `driver_usage`, `first_reading`, `rules`; tests: `plan`, `measured`, `insert_resident`, `last_shown` |
+| Resource | `StreamedModels`. Ask: `want`, `pin`, `prefill`, `near`, `estimate`, `next_prefill`; show: `scene`, `settled`; loading screen and relocation: `entered`, `relocating`, `still_relocating`, `relocated`, `is_relocating`, `relocation_room`; set up and feed (the plugin does): `new`, `entering`, `with_rules`, `set_budget`, `apply_reading`, `note_usage`; other allocations: `allocation_room`, `extra_room`, `reserve_extra`, `extra_reserved`, `release_extra`; read: `budget`, `used`, `resident_bytes`, `driver_usage`, `first_reading`, `rules`; tests: `plan`, `measured`, `insert_resident`, `last_shown` |
 | Hooks | `StreamRules` (`rules`), `run_in`, `asset_path`, `log_noun`, `log_nouns`; the `StreamSystems` set; the `StreamTraffic` message (`Loading`, `Left`, `Landed`) |
 | Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission` |
 | Flags | None |
@@ -1149,14 +1149,15 @@ whose types do not mix.
   recently shown first, unpinned before pinned. A prefill only fills room
   `headroom_gb` short of the budget and never evicts.
 - **The budget.** Once a second (four times while an extra reserve is held) the
-  driver's `VK_EXT_memory_budget` reading, capped by `vram_cap_gb`, less the most
-  the rest of the game has used and `margin_gb`. Dropped bytes count until a
-  reading shows them gone, and after `free_wait_seconds` stop holding room (one
-  wanted model at a time may try that room). The reading is Vulkan only (Linux,
-  Windows, Android, FreeBSD); elsewhere, or without the extension, the fallback
-  `assumed_card_gb - fallback_rest_gb - margin_gb` stays. A reading taken while
-  a model uploads does not move the budget. `read_vram` holds the template's
-  only `unsafe` code.
+  driver's `VK_EXT_memory_budget` reading, capped by `vram_cap_gb`, less the
+  most the rest of the game has used and `margin_gb`. Dropped bytes count until
+  a reading shows them gone, and after `free_wait_seconds` stop holding room
+  (one wanted model at a time may try that room). The reading is Vulkan only
+  (Linux, Windows, Android, FreeBSD); elsewhere, or without the extension
+  (wgpu-hal drops it on Mesa's AMD driver, RADV, so AMD cards on that driver get
+  no reading), the fallback `assumed_card_gb - fallback_rest_gb - margin_gb`
+  stays. A reading taken while a model uploads does not move the budget.
+  `read_vram` holds the template's only `unsafe` code.
 - **Loading.** Admitted models load through `asset_path(path)` with meshes and
   materials in the main world only, are measured when the load finishes
   (vertices, indices and the five core PBR maps; with a `pbr_*_textures` feature
