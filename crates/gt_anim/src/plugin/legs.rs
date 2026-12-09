@@ -108,8 +108,8 @@ pub struct LegBones {
 }
 
 /// Finds a rig's hips and both legs by the names of `roles`, the left leg first. A bone
-/// name that is no role's is skipped; of two bones with one name the later one in the
-/// hierarchy wins. `None` when a leg lacks a bone, or its ankle is not finite or not
+/// name that is no role's is skipped (so is a leg bone whose name an earlier role also
+/// has); of two bones with one name the later one in the hierarchy wins. `None` when a leg lacks a bone, or its ankle is not finite or not
 /// within `max_sole` over the model's origin.
 ///
 /// Call it at scene readiness, before any clip has posed the bind rig: the sole is the

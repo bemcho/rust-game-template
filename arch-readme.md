@@ -1397,12 +1397,12 @@ whose types do not mix.
   (`advance_phase`, given the ground one whole clip covers), so the feet follow the
   ground, not the clock, and run back when the body steps against its facing. Per
   frame, `contact_weight` says how much a foot is down and `swing_lift` how far the
-  boot lifts on sticky ground, from the clip's `FootCycle`. The right foot is half a
+  foot lifts on sticky ground, from the clip's `FootCycle`. The right foot is half a
   phase behind the left.
-- **Two-bone IK over clips.** `solve_leg` (`solve_two_link` without the reach
-  bound) returns the world turns that bring a chain's end toward a point, keeping
-  both bone lengths; `turn_joints` and `aim_end` turn them into the joints' local
-  rotations. Write after the clips (`AnimationSystems`) and before
+- **Two-bone IK over clips.** `solve_two_link` returns the world turns that
+  bring a chain's end to a point, keeping both bone lengths (`solve_leg` is the same
+  with the end moved at most `reach`); `turn_joints` and `aim_end` turn them into the
+  joints' local rotations. Write after the clips (`AnimationSystems`) and before
   `TransformSystems::Propagate`; read the bones' world poses with
   `TransformHelper`. The turns are world turns, so call `turn_joints` with the
   local rotations before you write any of them. IK written over a clip that a

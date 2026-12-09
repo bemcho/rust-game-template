@@ -59,7 +59,7 @@ pub fn contact_weight(cycle: FootCycle, phase: f32, side: usize, rules: &StrideR
         * (1.0 - smooth(stance.end - rules.fade, stance.end + rules.fade, p))
 }
 
-/// Extra lift for sticky ground, starting gently as the boot extracts.
+/// Extra lift for sticky ground, starting gently as the foot extracts.
 /// It is zero through the authored stance and at both swing boundaries.
 /// `effort` is clamped to 0..1; a foot that is not striding does not lift.
 pub fn swing_lift(

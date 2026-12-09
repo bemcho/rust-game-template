@@ -138,6 +138,7 @@ impl Plugin for UnseenRigPlugin {
 #[cfg(test)]
 mod tests {
     use bevy::asset::uuid_handle;
+    use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings};
 
     use super::*;
 
@@ -287,6 +288,11 @@ mod tests {
         assert!(!running(&app, copy), "frozen without the sharing");
     }
 
+    /// Without its `.after(..)` lines the plugin's `note_seen_rigs` (reads `ViewVisibility`)
+    /// and a system in either visibility set (writes it) conflict with no order between
+    /// them. Bevy picks one by its own toposort, which a passing run does not show, so the
+    /// test makes the unordered conflict an error: the schedule fails to build and `update`
+    /// panics. With the lines in place no pair in `PostUpdate` conflicts unordered.
     #[test]
     fn the_plugin_runs_after_both_visibility_checks() {
         fn shows_in(set: impl SystemSet) {
@@ -299,6 +305,12 @@ mod tests {
                 })
                 .in_set(set),
             );
+            app.edit_schedule(PostUpdate, |schedule| {
+                schedule.set_build_settings(ScheduleBuildSettings {
+                    ambiguity_detection: LogLevel::Error,
+                    ..default()
+                });
+            });
             app.update();
             assert!(running(&app, player));
         }
