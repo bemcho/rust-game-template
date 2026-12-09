@@ -1,0 +1,8 @@
+[package]
+name = "gt_atmos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Std only until the plugin (Task 5).
+[dependencies]
