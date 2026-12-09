@@ -1379,6 +1379,16 @@ whose types do not mix.
 - **What the game supplies:** when each clip plays, where, and how loud
   (`gt_sound`'s law and budget, or its own sinks).
 
+### `gt_surface`: procedural surfaces
+
+| | |
+|---|---|
+| Bake | `bake::torus` (periodic `value`, `gradient`, `fbm`, `worley`, `Field`), `bake::patterns` (`Sample`, stones, soil, grass, tread plates, trowel arcs, cracks) |
+
+- **Baked, not photographed.** Periodic noise runs on a lattice whose period
+  divides the tile, so every map tiles; patterns are functions of a point of the
+  tile in metres.
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings, walkers of its own and the load test, built on

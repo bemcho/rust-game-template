@@ -1,0 +1,8 @@
+[package]
+name = "gt_surface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Std only so far: the bake and the library's sources. Bevy comes with the plugin.
+[dependencies]
