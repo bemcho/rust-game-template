@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use super::{MenuMoved, Settings, VolumeChannel};
+use super::{BaseVolume, MenuMoved, Settings, VolumeChannel};
 use crate::dialog::MenuMove;
 
 /// The clips of the menu's cues, made by the game (the crate cannot depend on
@@ -97,12 +97,15 @@ fn play_menu_cue(
     for cue in &playing {
         commands.entity(cue).despawn();
     }
-    // The settings plugin gives it its volume before it starts.
+    // The settings plugin gives it its volume before it starts. `BaseVolume`
+    // says the clip is played at its own level, as a game's audit of sounds
+    // without a volume wants.
     commands.spawn((
         MenuCue,
         AudioPlayer::<AudioSource>(sounds.clip(kind).clone()),
         PlaybackSettings::DESPAWN,
         VolumeChannel(channel.0.clone()),
+        BaseVolume::default(),
     ));
 }
 
@@ -178,6 +181,9 @@ mod tests {
             assert_eq!(clip, sounds.tick, "{kind:?}");
             assert_eq!(channel, VolumeChannel("music".into()));
             assert_eq!(volume, 0.5);
+            let cue = cues(&mut app)[0].0;
+            let base = app.world().get::<BaseVolume>(cue);
+            assert_eq!(base, Some(&BaseVolume::default()), "{kind:?} has a base");
         }
     }
 
