@@ -738,6 +738,9 @@ mod tests {
     #[test]
     fn a_click_in_a_dialog_does_not_reach_the_window() {
         let mut app = dialog_app();
+        // Picking's traversal reads `Window`, and a click bubbles only if the
+        // world knows the component: a game has it from `WindowPlugin`.
+        app.world_mut().register_component::<Window>();
         let window = app.world_mut().spawn_empty().id();
         app.world_mut()
             .entity_mut(window)
