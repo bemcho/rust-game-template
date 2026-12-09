@@ -2,6 +2,12 @@
 //! full moon by latitude; a seeded climate of clear, humid, overcast and rainy days; a
 //! breeze with gusts; the water rain leaves on the ground; and the light those give the
 //! sky's lights and the camera.
+//!
+//! The logic modules are plain `f32` and array code with their tests. [`AtmosPlugin`]
+//! keeps the clock, the weather and the wind as resources, and lights the marked sun,
+//! moon and camera each frame; the game starts it with [`start_clock`], spawns the sky
+//! with [`sun_light`], [`moon_light`] and [`sky_atmosphere`], and gates
+//! [`AtmosSystems::Sky`] with its pause.
 
 mod climate;
 mod clock;

@@ -1379,6 +1379,48 @@ whose types do not mix.
 - **What the game supplies:** when each clip plays, where, and how loud
   (`gt_sound`'s law and budget, or its own sinks).
 
+### `gt_atmos`: the clock, the sky, the weather and the wind
+
+| | |
+|---|---|
+| Logic | `Clock`, `SunPath`, `Climate`, `Sky`, `Conditions`, `GroundWater`, `Ramp`, `level`, `SkyLight`, `SkyLook`, `gust`, `wind_velocity`, `wind_strength`, `GUST_SLOT`, `FULL_BEND`, `WEEK` |
+| Plugin | `AtmosPlugin::new(Atmos)`; no flags |
+| Resources | `Atmos` (the numbers), `WorldClock`, `Weather`, `Wind`, `ClockRate` |
+| Components | `SkySun`, `SkyMoon`, `SkyCamera` |
+| Hooks | `AtmosSystems::Sky` (`advance_clock`, `blow_wind`, `light_the_sky`, chained), `start_clock`, the bundles `sun_light`, `moon_light`, `sky_atmosphere` |
+
+- **Starting.** Add `start_clock` to `OnEnter` of your playing state and spawn the
+  sky there (`sky_atmosphere`, `sun_light`, `moon_light`, your components beside
+  them). Gate `AtmosSystems::Sky` with your pause. Nothing but `Atmos` and
+  `ClockRate` exists before `start_clock`: on a splash read
+  `Option<Res<WorldClock>>`.
+- **Time.** Save `WorldClock::hours()` and restore it with `WorldClock::at`. A story
+  holds the clock (`hold`), releases it with the hours it skipped (`release`), or
+  skips to the next hour of the day (`skip_to`, never back, so the days keep their
+  order). A time-lapse key sets `ClockRate` before the set.
+- **Weather is a pure function of the clock**, so it needs no save and freezes with
+  the pause: `atmos.weather(&clock)`, `daylight`, `ground_wetness` and
+  `ground_water` read the clock at the moment of asking, right after a load too.
+  `Atmos::climate` holds the seed, the share of rainy days in a spell and the
+  first day's sky (`None` rolls it like any other).
+- **Wetness for surfaces.** `ground_water(..).lanes()` is `[wet, puddles, raining,
+  0]` for a surface's uniform: your system writes it where your materials want it,
+  only when a lane moves by a step (a material write re-prepares it). `Ramp` and
+  `level` model any quantity that rises in the rain and drains after.
+- **Wind.** `Wind::strength` is the speed over `FULL_BEND`, at most 1.5; scale your
+  bending by your own numbers. `Wind::seconds` is real time, so it starts again with
+  each run.
+- **The sky's light.** `light_the_sky` places the two lights, hands shadows to
+  whichever is up and sets the exposure and the distance fog's colours of every
+  camera marked `SkyCamera`. Take the marker off a camera to fix its exposure and
+  fog (an interior); give it back when it leaves.
+- **Exact numbers.** The blends and the veer follow glam's order of operations, the
+  gust's length and peak the monotonic one; a test compares each helper with glam
+  bit for bit, so a game that recorded its numbers before moving to the crate
+  gets the same ones.
+- **What the game supplies:** the numbers (`Atmos`), the spawn, the pause, the
+  time-lapse key, the interiors and every consumer (HUD, lamps, surfaces, sounds).
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings, walkers of its own and the load test, built on
