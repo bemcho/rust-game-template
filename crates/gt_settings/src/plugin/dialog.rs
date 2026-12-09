@@ -443,6 +443,14 @@ mod tests {
     /// The app after its first frame: the plugin, a keyboard nobody clears, and
     /// a collector of what is chosen.
     pub(super) fn dialog_app() -> App {
+        let mut app = dialog_app_before_its_first_frame();
+        app.update();
+        app
+    }
+
+    /// The same, as a game has it while it is still building: the schedule
+    /// takes a set's conditions from here, before it first runs.
+    fn dialog_app_before_its_first_frame() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, DialogPlugin))
             .init_resource::<ButtonInput<KeyCode>>()
@@ -450,7 +458,6 @@ mod tests {
             .init_resource::<Moves>()
             .init_resource::<Heard>()
             .add_systems(Update, (collect, collect_moves).after(DialogSystems::Input));
-        app.update();
         app
     }
 
@@ -664,13 +671,15 @@ mod tests {
 
     #[test]
     fn the_game_can_hold_the_keys_set() {
-        let mut app = dialog_app();
+        // A game holds the set while it builds, as `gt_hud::keys_on_world()` does.
+        let mut app = dialog_app_before_its_first_frame();
         app.configure_sets(Update, DialogSystems::Keys.run_if(|| false));
+        app.update();
         let dialog = spawn_dialog(&mut app, 20, rows(3));
         let row = row_node(&mut app, dialog, 1);
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);
-        assert_eq!(cursor(&app, dialog), 0);
+        assert_eq!(cursor(&app, dialog), 0, "the keys were read");
         assert!(chosen(&app).is_empty());
         // The pointer is not held.
         click(&mut app, row);
@@ -733,10 +742,21 @@ mod tests {
         app.world_mut()
             .entity_mut(window)
             .observe(|_: On<PointerClick>, mut heard: ResMut<Heard>| heard.0 += 1);
-        // A control: a node of the game's own under the window is heard.
+        // The window hears a click on itself, and one on a node of the game's own
+        // under it (a control).
+        click(&mut app, window);
+        assert_eq!(
+            app.world().resource::<Heard>().0,
+            1,
+            "a click on the window"
+        );
         let bare = app.world_mut().spawn(ChildOf(window)).id();
         click(&mut app, bare);
-        assert_eq!(app.world().resource::<Heard>().0, 1);
+        assert_eq!(
+            app.world().resource::<Heard>().0,
+            2,
+            "a click on a bare child"
+        );
 
         // One row, so that the update draws the panel, a title and a row: the
         // clicks below hit what the crate drew, not nodes of the test's own.
@@ -760,7 +780,7 @@ mod tests {
         }
         assert_eq!(
             app.world().resource::<Heard>().0,
-            1,
+            2,
             "a click inside a dialog"
         );
     }
