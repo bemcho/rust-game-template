@@ -193,12 +193,12 @@ impl Plugin for RtsPlugin {
         add_show(app, args);
         add_sound(app, args);
         add_intro(app, args);
+        app.configure_sets(PostUpdate, VfxSystems.run_if(in_state(playing)));
         // A layer covering the window takes the mouse and keys, so the camera
         // takes none; over a HUD panel or the minimap the mouse is theirs.
         app.configure_sets(
             PostUpdate,
             (
-                VfxSystems.run_if(in_state(playing)),
                 OrbitCameraSystems
                     .run_if(settings_closed())
                     .run_if(map_closed())

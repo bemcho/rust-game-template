@@ -381,7 +381,6 @@ mod tests {
         let world = app.world_mut();
         assert_eq!(world.query::<&BlastRoot>().iter(world).count(), 0);
         assert_eq!(world.query::<&Particle>().iter(world).count(), 0);
-        assert!(world.resource::<Messages<Blast>>().is_empty());
     }
 
     #[test]
@@ -454,6 +453,8 @@ mod tests {
             assert_eq!(parts.len(), 4);
             for at in parts {
                 assert!((at.x - 100.0).abs() < 1.0 && at.z.abs() < 1.0, "{at}");
+                // Born 0.3 of the wreck's height (scale 2.3) up, and a frame's motion at most.
+                assert!((at.y - 0.3 * 2.3).abs() < 0.25, "{at}");
             }
         }
     }

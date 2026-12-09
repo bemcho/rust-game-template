@@ -1408,11 +1408,11 @@ whose types do not mix.
   `validate` names the field it refuses.
 - **The blast.** A flash that fades as a square over `fade`; 16 fireball puffs that swell and cool
   through five materials; 28 sparks that streak along their arcs and end on the ground; 9 shards
-  that tumble, bounce off the ground at 0.3 of their speed and settle; 14 smoke puffs that rise,
+  that tumble, bounce back up at 0.3 of their fall, losing half their slide and spin, and settle; 14 smoke puffs that rise,
   spread and thin for up to 9.5 s. One kit of two meshes and a dozen materials is shared by every
   blast. Each blast is numbered from 1 per run, and the number seeds every part. A `Smoulder` on
-  a wreck (with a `GlobalTransform`) gives off a wisp, three sparks and a puff, every 7 to 19 s
-  while it is seen. Without `Assets<Mesh>` and `Assets<StandardMaterial>` (a headless test) there
+  a wreck (with a `GlobalTransform` and a `Visibility`; it smoulders only while seen) gives off a
+  wisp, three sparks and a puff, every 7 to 19 s. Without `Assets<Mesh>` and `Assets<StandardMaterial>` (a headless test) there
   is no kit, and blasts are drained.
 - **What the game supplies.** The ground (`ground` is called once per part per frame, so it must
   be pure); who writes `Blast` and when; the set's gate and order (`VfxSystems` runs in

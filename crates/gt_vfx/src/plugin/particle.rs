@@ -158,8 +158,9 @@ pub(crate) fn particles(number: u32, size: f32) -> Vec<(Particle, Vec3)> {
 }
 
 /// A wreck that smoulders: every 7 to 19 s a few sparks hop and a puff rises from it, fixed by
-/// `seed` (its low 32 bits). Put it on an entity with a `GlobalTransform`; a wisp rises from 0.3
-/// of its height and is sized by its scale.
+/// `seed` (its low 32 bits). Put it on an entity with a `GlobalTransform` and a `Visibility`: it
+/// smoulders only while seen (its inherited visibility), and a wisp rises from 0.3 of its height
+/// and is sized by its scale.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Smoulder {
     seed: u32,

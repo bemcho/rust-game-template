@@ -173,7 +173,9 @@ walks, `rts-sound` and `rts-sound-muted`, are there too: a scripted order,
 building and razing, judged by `game.wav` and `frames.csv`. All their shots and
 log checks are the `verify` row above. `blast` is the raze's fireball and sparks
 0.4 s after X; `removed` shows the building gone, with smoke and shards where it
-stood.
+stood. The raze's smoke may also show where a razed building stood in rts-route's
+`removed` and in the `moved` shots of rts-sound and rts-sound-muted: judge those
+against the last pass with that in mind.
 
 `rts-intro`, also in `pwq.json`, is the one walk with the intro. Its shots:
 `intro-card` the black title card, `intro-town` the letterbox over the town and
