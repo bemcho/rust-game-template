@@ -1351,7 +1351,7 @@ whose types do not mix.
 | | |
 |---|---|
 | Build | `encode_wav(rate, count, samples)`, `XorShift64`, `render`, `once`, `seamless`, `RATE` (22,050) |
-| Voices | `footstep(Surface, Tread)`, `step`, `door`, `engine`, `ready_signal`, `voice(seed, &[Note], rough, tremolo)`, `boom`, `burst(Burst)`, `rotor_loop` |
+| Voices | `footstep(Surface, Tread)`, `step`, `door`, `engine`, `ready_signal`, `menu_tick`, `menu_confirm`, `voice(seed, &[Note], rough, tremolo)`, `boom`, `burst(Burst)`, `rotor_loop` |
 | Data | `Surface` (`ALL`, eight grounds), `Heel`, `Texture`, `Tread` (`WALK`, `RUN`, `CRAWL`), `Burst` (`LIGHT`, `HEAVY`); the wind's `Puff`, `Flap`, `Whistle`, `Tone`, `Rustle`, `Creak`, `Odds` and their banks |
 | Wind | `GustScheduler` (`advance(gust, dt, exposed)`), `GustBank` (`STOCK`, `rate`, `variants`, `voices`), `Gusted`, `Family`, `Cadence` |
 | Plugin, flags | none: std only |
@@ -1366,6 +1366,9 @@ whose types do not mix.
   own grain. Map your ground kinds to the stock `Surface::ALL` or to your own.
   Pitch each step a few percent apart (a playback speed of 0.93-1.11) so a walk
   does not repeat.
+- **UI cues.** `menu_tick` (35 ms) is a soft noise click with no tone, for a
+  cursor that moves and repeats; `menu_confirm` (0.22 s) is two rising pings in
+  `ready_signal`'s family, shorter and quieter, for a choice taken.
 - **Loops.** `engine` (1 s) is an idle: raise its speed and volume with the
   load. `rotor_loop` (2 s) is at full speed: slow it as the rotor spins down.
   Both are whole cycles, so they loop. `seamless` makes such a loop from any
