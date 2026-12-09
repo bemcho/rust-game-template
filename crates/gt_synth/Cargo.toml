@@ -1,0 +1,8 @@
+[package]
+name = "gt_synth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Std only: the clips are bytes, and the game hands them to Bevy's AudioSource.
+[dependencies]

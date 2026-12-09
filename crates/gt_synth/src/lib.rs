@@ -1,0 +1,18 @@
+//! Sound clips made in code, with no audio files: a WAV encoder, a seeded noise
+//! generator, render helpers and stock voices. Every clip is a pure function of
+//! its numbers and seeds, the same bytes on every run.
+//!
+//! A clip is mono 16-bit PCM WAV in an `Arc<[u8]>`, ready for Bevy's
+//! `AudioSource { bytes }` (Bevy's `wav` feature plays it). When, where and how
+//! loud a clip plays is the game's.
+
+/// Samples a second of every stock voice and of [`render`], [`once`] and [`seamless`].
+pub const RATE: u32 = 22_050;
+
+mod clip;
+mod noise;
+mod wav;
+
+pub use clip::{once, render, seamless};
+pub use noise::XorShift64;
+pub use wav::encode_wav;
