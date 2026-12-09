@@ -3,8 +3,14 @@
 
 mod area;
 mod fog;
+// The marks' maths is here before the plugin that uses it: dead code until the
+// gestures and the drawing are in.
+#[allow(dead_code)]
+mod look;
 mod outline;
 mod paint;
+#[allow(dead_code)]
+mod pen;
 mod pins;
 mod plugin;
 mod pointer;
@@ -14,6 +20,7 @@ mod view;
 
 pub use area::MapArea;
 pub use fog::FogStyle;
+pub use pen::{Pen, PenStep};
 pub use pins::{Draft, NOTE_CHARS, NoteKey, PIN_CAP, Pin, Pins, clean_note};
 pub use plugin::{
     CloseFullMap, FullMap, FullMapChrome, FullMapFrame, FullMapKeys, FullMapOpen, FullMapView,

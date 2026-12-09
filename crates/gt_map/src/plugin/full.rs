@@ -12,9 +12,8 @@ use bevy::ui::RelativeCursorPosition;
 
 use super::layers::{MapImages, Sheet, fill_parent, spawn_panel};
 use super::{Config, FullMapKeys, FullMapView, MapHit};
+use crate::pen::FRAME_BORDER;
 use crate::pointer::MapPanel;
-
-const FRAME_BORDER: f32 = 2.0;
 
 /// Opens the full map; nothing when it is open.
 #[derive(Message, Clone, Copy, Debug, Default)]
