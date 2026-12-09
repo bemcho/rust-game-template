@@ -14,8 +14,10 @@ use crate::units::{SeparationRules, UnitEntry, UnitGrid};
 #[cfg(feature = "gizmos")]
 mod gizmos;
 mod pillars;
+mod walker;
 
 pub use pillars::{Pillars, posed_pillars};
+pub use walker::{Roll, Surroundings, WalkIntent, Walked, Walker};
 
 const SHOW_FLAG: &str = "--show-collision";
 

@@ -342,7 +342,7 @@ The doc comments there are the reference; this is the map.
 - Removing `ManualVolume`, `VolumeChannel` or `BaseVolume` from a playing sound
   takes effect at the next settings change.
 
-### `gt_collision`: solids, separation, what is near, and pillars
+### `gt_collision`: solids, separation, what is near, pillars and a walker
 
 | | |
 |---|---|
@@ -356,10 +356,11 @@ The doc comments there are the reference; this is the map.
 | Flags | `--show-collision` |
 | Pillars | `Pillars(&'static [Pillar])` component (`posed(transform)`), `posed_pillars(colliders)`, `Pillar { x, z, radius, bottom, top }` (`centered(radius, height)`, `xz()`), `Upright { radius, height }` |
 | Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
+| Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose` and `Walker::hold` |
 
 Two models that share nothing: `Solid` and `Unit`, flat and indexed, for many
-units; and [pillars](#pillars), with heights, for a walking hero. Down to
-**Pillars**, this section is about the first.
+units; and [pillars](#pillars), with heights, for a walking hero, which the
+[walker](#walker) moves. Down to **Pillars**, this section is about the first.
 
 **The ground**
 
@@ -463,11 +464,12 @@ Posing reads the `GlobalTransform`, so a solid just spawned is at the identity
 until propagation unless it is spawned with one. The cost is proportional to
 what is passed.
 
-**What the game does**
-
-It moves the body. Cut the step into pieces of at most half the radius, so that
-a long frame cannot cross a thin pillar. Here `open` and `fences` are queries of
-`(&Pillars, &GlobalTransform)`, without and with the game's fence marker:
+**What the game does**: it hands each query the pillars it wants checked, as
+above. For a walking hero it steps a [`Walker`](#walker). For any other mover (a
+creature, a vehicle) it moves the body itself; cut the step into pieces of at
+most half the radius, so that a long frame cannot cross a thin pillar. Here
+`open` and `fences` are queries of `(&Pillars, &GlobalTransform)`, without and
+with the game's fence marker:
 
 ```rust
 let step = velocity * dt; // on (x, z)
@@ -497,6 +499,114 @@ let ceiling = rules.ceiling(
     posed_pillars(&open).chain(posed_pillars(&fences)),
 );
 ```
+
+#### Walker
+
+One upright body that walks, runs, crouches, crawls, jumps, rolls and climbs
+over the pillars: `Walker` is its component, `WalkerRules` its numbers,
+`WalkIntent` what it is asked this frame, `Walker::step` the call.
+
+**The model**
+
+- Three postures, each with its own `Upright` in `WalkerRules` (all of one
+  radius): standing, crouching and prone. A posture that does not fit where the
+  body stands falls back to the highest lower one that does; with none that fits,
+  a lower request is taken and a taller one refused, and the solver separates the
+  body. The fit is asked every frame, so a solid that streams in over a body that
+  holds still lowers it.
+- A pace per posture (`walk`, `run`, `crouch`, `crawl`), scaled by
+  `WalkLimits::speed_scale`; a limp leaves `limp_pace` of the walk and the crouch
+  and allows no run, jump or roll. The velocity is steered to the asked one with
+  `acceleration`, or `braking` while slowing or reversing, and the body turns to
+  face it at `turn_rate`.
+- The step is cut into pieces of at most half the radius; each is pushed out of
+  the blocking pillars, held by the fences and checked against deep water
+  (`wade_depth`, or `crawl_wade_depth` lying down; deeper water may be left).
+  The feet then stand on the ground or on a pillar top within a step, climb a
+  pillar the body presses against (`climb`), and rise no higher than the
+  lowest ceiling. A drop of up to `snap_down` is followed while walking, a
+  deeper one fallen. A jump leaves at `jump` and may not rise into a roof.
+- A roll sweeps the `rolling` body, wider than a standing one. A tap tumbles a
+  third of `RollRules::speed * clip_seconds`; holding the key past `tap_window`
+  stretches it up to the whole of it over `full_hold_seconds`. It steers at
+  `steer_rate` toward the asked direction and ends at its first blocked
+  piece.
+
+**No plugin and no system**
+
+Spawn a body that starts on the ground as `Walker { grounded: true, ..default() }`:
+`Walker::default()` is airborne, so its first step would land it with
+`JumpPose::Landing { age: 0.0 }` and a landing thud.
+
+The game builds a `WalkIntent`, the `Surroundings` from its ground and its pillar
+query with a fence marker, and calls `step` from its own system. `Walked` says
+what the step did. Keep what is asked and what stops the body in the game:
+input, the camera's heading, the order, effort, and which solids block.
+
+```rust
+fn move_hero(
+    time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ground: Res<MyGround>,
+    solids: Query<(&Pillars, &GlobalTransform, Has<Fence>)>,
+    mut hero: Single<(&mut Walker, &mut Transform), With<Hero>>,
+) {
+    let pillars: Vec<(Pillar, bool)> = solids.iter()
+        .flat_map(|(p, pose, fence)| p.posed(pose).map(move |pillar| (pillar, fence)))
+        .collect();
+    let height = |at: Vec2| ground.point(at); // clamped to the map, at its height
+    let depth = |at: Vec2| ground.water(at);
+    let around = Surroundings { ground: &height, water_depth: &depth, pillars: &pillars };
+    let intent = WalkIntent { direction: wasd_on_camera(&keys), run: .., jump: .., ..default() };
+    let (walker, transform) = &mut *hero;
+    walker.step(&WalkerRules::default(), transform, &intent, WalkLimits::default(), &around, time.delta_secs());
+}
+```
+
+- `pillars` is one slice in the game's order, each marked `true` for a fence;
+  leave out what the body walks through (a solid light enough to give way). The
+  order matters: a push is a fold over it.
+- `ground` is where the body stands at (x, z), inside the world's edges, at the
+  ground's height; `water_depth` is 0 on dry land.
+- While the game holds the body (a cut scene, a death) it calls
+  `walker.hold(keep_gait)` instead of `step`.
+
+**Hooks for animation and sound**
+
+The game reads the component after its system that calls `step`; nothing is
+sent.
+
+| Field | What it says |
+|---|---|
+| `gait` | The clip: idle, walk, run, crouch idle and walk, crawl, prone, climb, jump. `gait as u32` is stable |
+| `posture` | Standing, crouching or prone, also while still or airborne |
+| `action` | Who owns the step: free, a takeoff, airborne, a roll, the game's own `Busy`, `Overridden` (held) |
+| `jump_pose` | Rising, falling, `Landing { age }` for `landing_seconds` |
+| `roll` | `pose` (which roll clip), `clip_time()` (where in it), `direction` |
+| `planar_velocity`, `vertical_speed`, `grounded` | The accepted motion |
+| `Transform` | The root, moved |
+
+A model faces +Z at rest and has its origin at the soles. Footsteps come from
+`gait` and distance, a landing thud from `jump_pose` turning
+`Landing { age: 0.0 }`, a roll's sound from `Walked::Rolled { started: true }`.
+
+**Orders.** Put the next waypoint of a click order in `intent.waypoint`, so that
+a long frame does not carry the body past it. After `Walked::Stepped { at, moved,
+planned }` call `gt_path`'s `WaypointOrder::track_progress(at, moved, planned,
+dt, Turning::InPlace)`; cancel the order on `Walked::Rolled { started: true }`.
+
+**The game's own action.** `WalkAction::Busy` is the game's: set it after a step
+that left the body grounded (reaching for an item). The next `step` replaces it,
+but the game ends it before then when any of these holds, so that a refused press
+does not keep a pickup:
+
+- the body was not grounded before the step;
+- its posture is not standing;
+- `intent.direction` is not zero, even if a wall stops the body;
+- `intent.jump` is pressed, even if the jump is refused (crouching, limping);
+- `intent.roll` is pressed, even if the roll is refused.
+
+**Defaults.** `WalkerRules::default()` is a 1.8 m person: 0.35 m radius, walk
+1.8, run 4.5, crouch 1.0 and crawl 0.7 m/s, a step of 0.4 m. Every number is a
+field.
 
 ### `gt_path`: the walk grid and group orders, and one mover's trip
 
