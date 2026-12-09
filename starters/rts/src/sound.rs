@@ -10,7 +10,7 @@ use gt_settings::{BaseVolume, VolumeChannel};
 use gt_sound::{Loudness, PlaySound, SoundPlugin, SoundSystems, ears};
 
 use crate::AppState;
-use crate::cues::{CueKind, RATE, encode_wav};
+use crate::cues::{CueKind, RATE};
 use crate::units::UnitKind;
 
 /// How far apart the ears are, in metres.
@@ -83,7 +83,10 @@ pub(crate) fn add_sound(app: &mut App, args: &[String]) {
 fn make_clips(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>) {
     commands.insert_resource(CueClips(CueKind::ALL.map(|kind| {
         sources.add(AudioSource {
-            bytes: encode_wav(&kind.samples(), RATE).into(),
+            bytes: {
+                let samples = kind.samples();
+                gt_synth::encode_wav(RATE, samples.len(), samples)
+            },
         })
     })));
 }
