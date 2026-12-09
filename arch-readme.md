@@ -11,7 +11,8 @@ the whole command line, reads only its own flags and ignores the rest; `new`
 reads none.
 
 A plugin that runs with the game flow takes the game's state value under its own
-name: `active_in` (playtest), `run_in` (governor) and `in_game` (saves).
+name: `active_in` (playtest), `run_in` (governor, streaming) and `in_game`
+(saves).
 
 Inside each crate, `lib.rs` lists the public surface, the logic modules are
 plain Rust, and `plugin.rs` (with `plugin/`, once it grows) is the Bevy side.
@@ -1120,6 +1121,79 @@ who falls and stands.
 `3d`, `parry-f32` and `xpbd_joints`. A game pins the same Avian, or it builds two
 whose types do not mix.
 
+### `gt_stream`: big models on the GPU within the VRAM budget
+
+| | |
+|---|---|
+| Plugins | `StreamPlugin<S> { run_in, rules, assumed_card_gb, fallback_rest_gb, vram_cap_gb, entering, asset_path, log_noun, log_nouns }` (`new(run_in)`) |
+| Resource | `StreamedModels`. Ask: `want`, `pin`, `prefill`, `near`, `estimate`, `next_prefill`; show: `scene`, `settled`; loading screen and relocation: `entered`, `relocating`, `still_relocating`, `relocated`, `is_relocating`, `relocation_room`; set up and feed (the plugin does): `new`, `entering`, `with_rules`, `set_budget`, `apply_reading`, `note_usage`; other allocations: `allocation_room`, `extra_room`, `reserve_extra`, `extra_reserved`, `release_extra`; read: `budget`, `used`, `resident_bytes`, `driver_usage`, `first_reading`, `rules`; tests: `plan`, `measured`, `insert_resident`, `last_shown` |
+| Hooks | `StreamRules` (`rules`), `run_in`, `asset_path`, `log_noun`, `log_nouns`; the `StreamSystems` set; the `StreamTraffic` message (`Loading`, `Left`, `Landed`) |
+| Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission` |
+| Flags | None |
+
+- **Asking.** Each frame, for each model a caller would show, `want(path,
+  distance)`: `distance` is how far the asker is from where the model shows;
+  `<= 0` is showing now (and stamps it shown), more is wanted ahead of showing
+  (Roadside asks from 40 m out). Every caller must measure alike: models queue
+  and make way by it. The smallest ask of a frame stands. Show `scene(path)` once
+  it is `Some` (spawn a `WorldAssetRoot`), keep your stand-in until then, and
+  despawn the instance when the model is evicted (`scene` turns `None`): the GPU
+  copy is freed only when the last handle goes. `near` orders the prefill within
+  `prefill_lead`; `prefill` proposes a file to the next plan, one at a time
+  (`next_prefill(order)` picks it); `pin` loads first, within the budget, and
+  never makes way (only a budget shrunk below the resident models drops it).
+- **The plan, once a frame in `Last`:** pinned first, then the nearest ask, then
+  the prefill. A wanted model may drop models that nobody wants, or that are
+  wanted further out, and that have not shown for `keep_seconds` (one never
+  shown, at once). Resident models over a shrunk budget leave one a plan, least
+  recently shown first, unpinned before pinned. A prefill only fills room
+  `headroom_gb` short of the budget and never evicts.
+- **The budget.** Once a second (four times while an extra reserve is held) the
+  driver's `VK_EXT_memory_budget` reading, capped by `vram_cap_gb`, less the
+  most the rest of the game has used and `margin_gb`. Dropped bytes count until
+  a reading shows them gone, and after `free_wait_seconds` stop holding room
+  (one wanted model at a time may try that room). The reading is Vulkan only
+  (Linux, Windows, Android, FreeBSD); elsewhere, or without the extension
+  (wgpu-hal drops it on Mesa's AMD driver, RADV, so AMD cards on that driver get
+  no reading), the fallback `assumed_card_gb - fallback_rest_gb - margin_gb`
+  stays. A reading taken while a model uploads does not move the budget.
+  `read_vram` holds the template's only `unsafe` code.
+- **Loading.** Admitted models load through `asset_path(path)` with meshes and
+  materials in the main world only, are measured when the load finishes
+  (vertices, indices and the five core PBR maps; with a `pbr_*_textures` feature
+  on, those images go unmeasured), and are handed to the render world
+  `upload_bytes_per_frame` at a time (a larger part goes alone): Bevy's mesh
+  allocator uploads every mesh extracted in a frame at once, whatever
+  `RenderAssetBytesPerFrame` says. A model is resident, and `scene` returns it,
+  once the render world has prepared every mesh and image.
+- **Loading screen and relocation.** `entering: true` keeps `headroom_gb` free
+  until `entered()`. `relocating(now)` (a respawn, a load, a teleport) stops
+  admissions and drops unwanted resident models until `relocation_room()` (the
+  driver shows `relocation_free_gb` free); `still_relocating(now)` each frame the
+  relocation is still pending restarts its watchdog; `relocated(now)` holds
+  admissions `settle_seconds` more. A relocation never applied is released after
+  `orphaned_relocation_seconds`, with a warning (a bug). `now` is
+  `Time<Real>::elapsed_secs()`, the plan's clock.
+- **Other large allocations** (shadow maps): `extra_room(bytes, cap_gb)` says
+  whether they fit beside the admitted models, `reserve_extra` holds that room
+  (call it before `StreamSystems` in `Last`), and `release_extra()` lets it go
+  after the next reading.
+- **Out of memory.**
+  `app.insert_resource(RenderErrorHandler(gt_stream::recover_from_out_of_memory))`:
+  an out-of-memory render error (or a validation error within 2 s of one) drops
+  every model and the render world's texture cache, lowers the budget by
+  `oom_squeeze_gb` for the run and renders on; a fourth within 60 s quits, as
+  Bevy does with any render error. An app has one handler, so the plugin does not
+  install it.
+- **What the game supplies:** model files split so that no primitive is over 8 MB
+  (each part is sent whole); `MeshAllocatorSettings` that give large meshes
+  their own buffers (Roadside: 128 MiB slabs, a 4 MiB own-buffer threshold) and
+  `WgpuSettings::memory_hints` `Manual` with 32-128 MiB blocks, so freed models
+  reach the driver; and each file's size by `estimate(path, file_len)` before the
+  first plan (a model never estimated counts 0 bytes until measured).
+- The log lines call a model `log_noun` and several `log_nouns`.
+- No starter uses it: neither has a glTF model.
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings, walkers of its own and the load test, built on
@@ -1460,10 +1534,11 @@ the new version. The workspace is shaped for this:
 6. **A recipe.** Each upgrade appends below what broke and how it was fixed,
    so the next one is faster.
 
-Besides that: move `wgpu-types` in the root `Cargo.toml` to the wgpu version the
-new Bevy uses (and the `rodio` dev-dependencies of `gt_settings` and `gt_sound`
-to its rodio version; `gt_sound`'s test `rodio_swaps_the_channels` tells whether
-`ears` must still swap them),
+Besides that: move `wgpu-types` and `wgpu` in the root `Cargo.toml` to the wgpu
+version the new Bevy uses, and `ash` to the version that wgpu's Vulkan backend
+uses (`gt_stream`'s `read_vram` reaches into it); the `rodio` dev-dependencies of
+`gt_settings` and `gt_sound` to its rodio version (`gt_sound`'s test
+`rodio_swaps_the_channels` tells whether `ears` must still swap them);
 and `gt_terrain`'s offline shader check (`crates/gt_terrain/tests/ground_shader.rs`,
 which compiles `ground.wesl` with Bevy's own modules from the cargo registry):
 set its `BEVY` constant to the new version (the test

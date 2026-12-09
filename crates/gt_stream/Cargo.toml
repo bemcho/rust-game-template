@@ -1,0 +1,13 @@
+[package]
+name = "gt_stream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_gltf", "bevy_log", "bevy_render", "bevy_state"] }
+
+# Where wgpu builds its Vulkan backend (the cfg of `read_vram`).
+[target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
+ash.workspace = true
+wgpu.workspace = true
