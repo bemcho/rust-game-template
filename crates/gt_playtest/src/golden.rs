@@ -120,7 +120,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "Record it with:\npwq test record_x")]
     fn a_missing_fixture_says_how_to_record_it() {
-        let none = std::env::temp_dir().join("gt-playtest-golden-none.csv");
+        let none = std::env::temp_dir().join(format!(
+            "gt-playtest-golden-none-{}.csv",
+            std::process::id()
+        ));
         read_fixture(&none, "pwq test record_x");
     }
 
