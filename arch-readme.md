@@ -1385,6 +1385,7 @@ whose types do not mix.
 |---|---|
 | Bends (no plugin) | `squash`, `twist`, `sag`, `scorch`, `Footprint`, `Bounds`, `Deformation::{apply, wring}` |
 | Mesh (no plugin) | `VertexData::{from_mesh, write_to, deformed}`, `deformed_mesh` |
+| Look | `BlastLook` (`Glow`, `Haze`, `Shard`, `FlashLook`, `STAGES`), `at_exposure`, `REFERENCE_EV100`, `validate` |
 | Also | `mix`, `unit` |
 
 - **Bends.** Each moves or tints one point in the owner's local space; `Deformation` runs one
@@ -1396,6 +1397,10 @@ whose types do not mix.
   `to_bounds`. `deformed_mesh` clones, so it never writes a shared asset. A bend costs about
   seven evaluations per vertex: bend a big mesh a slice a frame (`VertexData` slices) and keep
   the bent copy.
+- **The look.** Glows are in physical units, tuned for EV100 13 (a bright day): a game at another
+  exposure passes `BlastLook::default().at_exposure(its_ev100)`. Fire and sparks are lit, black,
+  matte and additive, so only the glow adds to what is behind; smoke is alpha-blended.
+  `validate` names the field it refuses.
 
 ## `starters/rts`: the starter game
 
