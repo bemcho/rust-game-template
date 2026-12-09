@@ -1366,14 +1366,16 @@ whose types do not mix.
   own grain. Map your ground kinds to the stock `Surface::ALL` or to your own.
   Pitch each step a few percent apart (a playback speed of 0.93-1.11) so a walk
   does not repeat.
-- **Loops.** `engine` (1 s) and `rotor_loop` (2 s) are whole cycles, recorded at
-  full speed: play them looped and raise the speed and volume with the load or
-  the rotor's spin. `seamless` makes such a loop from any `f(t, noise)`: it runs
-  the loop once before recording, so its filters start where they end.
+- **Loops.** `engine` (1 s) is an idle: raise its speed and volume with the
+  load. `rotor_loop` (2 s) is at full speed: slow it as the rotor spins down.
+  Both are whole cycles, so they loop. `seamless` makes such a loop from any
+  `f(t, noise)`: it runs the loop once before recording, so its filters start
+  where they end.
 - **Wind.** Each frame, feed `GustScheduler::advance` the gust you want heard (0
   in a calm) and play each `Gusted` one-shot at its `volume`; a calm drops the
   gust's generator, so the next gust is new. Leave headroom: overlapping
-  one-shots each peak at their volume (the stock mix limits their sum to 0.3).
+  one-shots each peak at their volume (the stock gains were tuned for a mix that
+  scales overlapping peaks to sum to at most 0.3; gt_synth does not mix).
 - **What the game supplies:** when each clip plays, where, and how loud
   (`gt_sound`'s law and budget, or its own sinks).
 
@@ -1381,7 +1383,7 @@ whose types do not mix.
 
 Selection, orders, buildings, walkers of its own and the load test, built on
 `gt_terrain`, `gt_collision`, `gt_path`, `gt_npc`, `gt_camera`, `gt_map`,
-`gt_hud`, `gt_sound` and `gt_cutscene`. The map is a 4 km square of rolling hills, a mesa with a 60 m
+`gt_hud`, `gt_sound`, `gt_cutscene` and `gt_synth`. The map is a 4 km square of rolling hills, a mesa with a 60 m
 cliff, a 230 m ridge with a walkable pass through it at z = -400 (so the land
 west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
@@ -1518,7 +1520,7 @@ and settings hold the entire orbit rig; settings also hold map input.
 **Sound** ([sound.rs](starters/rts/src/sound.rs),
 [cues.rs](starters/rts/src/cues.rs)): the ears (`ears(4.0)`) are at the orbit's
 focus, turned as the camera is, so left and right are the screen's. Six clips are
-synthesized and WAV-encoded in memory (no audio files); Bevy's `wav` feature is
+synthesized and WAV-encoded in memory by `gt_synth`'s encoder (no audio files); Bevy's `wav` feature is
 what makes them playable. The game asks with a `Cue` message: select, order,
 refused, build and raze answer the player (mouse, keys, maps and `--script`
 alike), flat and at priority 2; each unit's `Arrived` sounds where the unit

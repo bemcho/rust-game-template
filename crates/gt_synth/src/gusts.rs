@@ -50,7 +50,7 @@ pub struct Cadence {
 
 /// The one-shots a scheduler picks from, and each family's cadence (by
 /// `Family as usize`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GustBank {
     pub puffs: &'static [Puff],
     pub flaps: &'static [Flap],
@@ -351,14 +351,11 @@ mod tests {
     }
 
     #[test]
-    fn the_stock_bank_is_the_default() {
+    fn the_default_bank_is_the_stock_one_with_its_sizes() {
         let stock_sizes = [8, 8, 21, 8, 5];
+        assert_eq!(GustBank::default(), GustBank::STOCK);
         for (family, size) in Family::ALL.into_iter().zip(stock_sizes) {
-            assert_eq!(GustBank::default().variants(family), size, "{family:?}");
-            assert_eq!(
-                GustBank::default().variants(family),
-                GustBank::STOCK.variants(family)
-            );
+            assert_eq!(GustBank::STOCK.variants(family), size, "{family:?}");
         }
     }
 
@@ -376,6 +373,7 @@ mod tests {
             creaks: &[],
             cadences: GustBank::STOCK.cadences,
         };
+        assert_ne!(bank, GustBank::STOCK);
         let events = blow(&mut GustScheduler::new(bank), 1.0, 60.0, true);
         assert!(count(&events, Family::Puff) > 0);
         assert!(count(&events, Family::Rustle) > 0);

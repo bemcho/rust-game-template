@@ -331,8 +331,12 @@ impl Flap {
     /// A cluster of cloth's cracks: short band-passed snaps at its flutter,
     /// each a little off the beat and of its own strength.
     ///
-    /// The one-shot, peaking at 1: its volume is the peak it plays at.
+    /// The one-shot, peaking at 1: its volume is the peak it plays at. A flap
+    /// of no cracks is an empty clip.
     pub fn samples(&self) -> Vec<f32> {
+        if self.cracks == 0 {
+            return Vec::new();
+        }
         let gap = 1.0 / self.flutter;
         let crack = sample_count(self.crack);
         let mut sound = vec![0.0; sample_count((self.cracks - 1) as f32 * gap + self.crack + 0.03)];
@@ -577,6 +581,17 @@ mod tests {
                 spec.pitch
             );
         }
+    }
+
+    #[test]
+    // A flap of one's own with no cracks is silent, not a panic (debug) or a
+    // wrapped length (release).
+    fn a_flap_of_no_cracks_is_an_empty_clip() {
+        let none = Flap {
+            cracks: 0,
+            ..FLAPS[0]
+        };
+        assert!(none.samples().is_empty());
     }
 
     #[test]
