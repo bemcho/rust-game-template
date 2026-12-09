@@ -1148,6 +1148,35 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_closed_map_marks_nothing_changed() {
+        // The closed branch of `follow_marks` ends a stroke and closes a note
+        // only when one is there: a closed map with neither must not report
+        // the draft, the pen or the strokes changed, frame after frame.
+        fn touch_marks(
+            mut touched: ResMut<Touched>,
+            (draft, pen, strokes): (Res<MapDraft>, Res<MapPen>, Res<MapStrokes>),
+        ) {
+            if draft.is_changed() || pen.is_changed() || strokes.is_changed() {
+                touched.0 += 1;
+            }
+        }
+        let mut app = game_app();
+        app.init_resource::<Touched>();
+        app.add_systems(Update, touch_marks);
+        draw_stroke(&mut app, Vec2::ZERO, Vec2::new(0.1, 0.0));
+        show_map(&mut app, false);
+        // The frame that finds the map shut may settle things; the idle
+        // frames after it must not write.
+        app.update();
+        app.world_mut().resource_mut::<Touched>().0 = 0;
+        for frame in 0..3 {
+            app.update();
+            let touched = app.world().resource::<Touched>().0;
+            assert_eq!(touched, 0, "reported changed on closed frame {frame}");
+        }
+    }
+
+    #[test]
     fn marks_read_the_presses_and_clear_nothing() {
         // The crate consumes no input: a left press, a right press and a wheel
         // notch over the open map in one frame leave `ButtonInput` and the

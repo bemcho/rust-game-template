@@ -890,10 +890,7 @@ mod tests {
         assert_eq!(placed.len(), 1);
         assert_eq!((placed[0].at, placed[0].note.as_str()), ([1.0, 2.0], "ab"));
 
-        // Closing a closed draft writes nothing.
         let mut closed = MapDraft::default();
-        closed.close();
-        assert_eq!(closed, MapDraft::default());
         let mut open = MapDraft::default();
         open.open([0.0, 0.0]);
         open.close();
