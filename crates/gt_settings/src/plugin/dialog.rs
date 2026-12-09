@@ -732,18 +732,26 @@ mod tests {
         click(&mut app, bare);
         assert_eq!(app.world().resource::<Heard>().0, 1);
 
-        let dialog = app
-            .world_mut()
-            .spawn((Dialog::default(), ChildOf(window)))
-            .id();
-        let panel = app.world_mut().spawn((DialogPanel, ChildOf(dialog))).id();
-        let row = app
-            .world_mut()
-            .spawn((DialogRowNode { dialog, row: 0 }, ChildOf(dialog)))
-            .id();
+        // One row, so that the update draws the panel, a title and a row: the
+        // clicks below hit what the crate drew, not nodes of the test's own.
+        let content = Dialog {
+            title: "title".into(),
+            rows: rows(1),
+            ..default()
+        };
+        app.world_mut().spawn((content, ChildOf(window)));
         app.update();
-        click(&mut app, panel);
-        click(&mut app, row);
+        let world = app.world_mut();
+        let mut drawn = world.query_filtered::<Entity, Or<(
+            With<DialogPanel>,
+            With<DialogTitle>,
+            With<DialogRowNode>,
+        )>>();
+        let drawn: Vec<Entity> = drawn.iter(world).collect();
+        assert_eq!(drawn.len(), 3, "the panel, the title and the row");
+        for node in drawn {
+            click(&mut app, node);
+        }
         assert_eq!(
             app.world().resource::<Heard>().0,
             1,
