@@ -7,8 +7,11 @@ use gt_collision::SolidIndex;
 use gt_map::{CloseFullMap, OpenFullMap};
 use gt_path::{MoveOrder, NavGrid, PathSystems};
 use gt_terrain::TerrainHeights;
+use gt_vfx::Blast;
 
-use crate::buildings::{Building, BuildingLook, building_at, placed_building, spawn_building};
+use crate::buildings::{
+    Building, BuildingLook, blast_from, building_at, placed_building, spawn_building,
+};
 use crate::cues::CueKind;
 use crate::npc::{NpcLook, spawn_herd};
 use crate::script::{Act, Event, Who};
@@ -74,10 +77,11 @@ struct Stage<'w, 's> {
     grid: Res<'w, NavGrid>,
     heights: Res<'w, TerrainHeights>,
     solids: Res<'w, SolidIndex>,
-    buildings: Query<'w, 's, (), With<Building>>,
+    buildings: Query<'w, 's, &'static Transform, With<Building>>,
     units: Query<'w, 's, (Entity, &'static UnitKind)>,
     orders: MessageWriter<'w, MoveOrder>,
     cues: MessageWriter<'w, Cue>,
+    blasts: MessageWriter<'w, Blast>,
     cameras: Query<'w, 's, &'static mut OrbitCamera>,
     open_map: Option<ResMut<'w, Messages<OpenFullMap>>>,
     close_map: Option<ResMut<'w, Messages<CloseFullMap>>>,
@@ -203,6 +207,9 @@ impl Stage<'_, '_> {
         let [x, z] = at;
         match building_at(at.into(), &self.solids, &self.buildings) {
             Some(building) => {
+                if let Ok(pose) = self.buildings.get(building) {
+                    self.blasts.write(blast_from(pose));
+                }
                 self.commands.entity(building).despawn();
                 info!("Removed a building at ({x:.0}, {z:.0})");
                 self.cues.write(Cue::flat(CueKind::Raze));
@@ -236,6 +243,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::RtsPlugin;
+    use crate::buildings::BLAST_SIZE;
     use crate::nav::add_nav;
     use crate::script::parse;
     use crate::units::add_units;
@@ -261,7 +269,7 @@ pub(crate) mod tests {
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             100,
         )));
-        app.add_message::<Cue>();
+        app.add_message::<Cue>().add_message::<Blast>();
         add_nav(&mut app);
         add_units(&mut app);
         add_play(&mut app, parse(script).expect("a good script"));
@@ -414,6 +422,24 @@ pub(crate) mod tests {
         assert_eq!(buildings(&mut app).len(), 1);
         run(&mut app, 6);
         assert!(buildings(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_scripted_raze_sets_off_a_blast_at_the_building() {
+        let mut app = app("0 build 10 10 8 4 30; 0.5 raze -40 -40; 1 raze 10 10");
+        let mut blasts = Vec::new();
+        for _ in 0..14 {
+            app.update();
+            let mut sent = app.world_mut().resource_mut::<Messages<Blast>>();
+            blasts.extend(sent.drain());
+        }
+        // The raze of empty ground sets off none; the building's takes it.
+        assert!(buildings(&mut app).is_empty());
+        assert_eq!(blasts.len(), 1, "{blasts:?}");
+        let Blast { at, size } = blasts[0];
+        let want = Vec3::new(10.0, 0.45 * BLAST_SIZE, 10.0);
+        assert!(at.abs_diff_eq(want, 1e-3), "{at} for {want}");
+        assert_eq!(size, BLAST_SIZE);
     }
 
     #[test]

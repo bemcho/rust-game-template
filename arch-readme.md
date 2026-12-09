@@ -1508,11 +1508,52 @@ whose types do not mix.
 - **What the game supplies:** the numbers (`Atmos`), the spawn, the pause, the
   time-lapse key, the interiors and every consumer (HUD, lamps, surfaces, sounds).
 
+### `gt_vfx`: a seeded blast and mesh wrecking
+
+| | |
+|---|---|
+| Bends (no plugin) | `squash`, `twist`, `sag`, `scorch`, `Footprint`, `Bounds`, `Deformation::{apply, wring}` |
+| Mesh (no plugin) | `VertexData::{from_mesh, write_to, deformed}`, `deformed_mesh` |
+| Look | `BlastLook` (`Glow`, `Haze`, `Shard`, `FlashLook`, `STAGES`), `at_exposure`, `REFERENCE_EV100`, `validate` |
+| Plugin | `VfxPlugin { look, ground }`, `VfxPlugin::new(ground)` |
+| Messages | `Blast { at, size }` |
+| Components | `Smoulder`, `BlastRoot`, `Particle` (`Mote`) |
+| Hooks | `ground` (a closure); `VfxSystems`; `clear_blasts` |
+| Flags | none |
+| Also | `mix`, `unit` |
+
+- **Bends.** Each moves or tints one point in the owner's local space; `Deformation` runs one
+  at a progress from 0 (intact) to 1, so an animation is the same call with a growing progress;
+  points a bend leaves alone come back bit for bit.
+- **Bending a mesh.** Normals and tangents follow the surface through a finite-difference
+  Jacobian in cofactor form (a box pressed flat keeps finite normals; handedness is kept).
+  Vertices a bend leaves alone keep every bit. Pass the mesh's placement under its owner as
+  `to_bounds`. `deformed_mesh` clones, so it never writes a shared asset. A bend costs about
+  seven evaluations per vertex: bend a big mesh a slice a frame (`VertexData` slices) and keep
+  the bent copy.
+- **The look.** Glows are in physical units, tuned for EV100 13 (a bright day): a game at another
+  exposure passes `BlastLook::default().at_exposure(its_ev100)`. Fire and sparks are lit, black,
+  matte and additive, so only the glow adds to what is behind; smoke is alpha-blended.
+  `validate` names the field it refuses.
+- **The blast.** A flash that fades as a square over `fade`; 16 fireball puffs that swell and cool
+  through five materials; 28 sparks that streak along their arcs and end on the ground; 9 shards
+  that tumble, bounce back up at 0.3 of their fall, losing half their slide and spin, and settle; 14 smoke puffs that rise,
+  spread and thin for up to 9.5 s. One kit of two meshes and a dozen materials is shared by every
+  blast. Each blast is numbered from 1 per run, and the number seeds every part. A `Smoulder` on
+  a wreck (with a `GlobalTransform` and a `Visibility`; it smoulders only while seen) gives off a
+  wisp, three sparks and a puff, every 7 to 19 s. Without `Assets<Mesh>` and `Assets<StandardMaterial>` (a headless test) there
+  is no kit, and blasts are drained.
+- **What the game supplies.** The ground (`ground` is called once per part per frame, so it must
+  be pure); who writes `Blast` and when; the set's gate and order (`VfxSystems` runs in
+  `PostUpdate` before transform propagation: put it after the systems that write `Blast`, and
+  gate it on the running state); `clear_blasts` where its world goes; the sound, for example
+  `gt_synth::boom` on its own `Blast` reader.
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings, walkers of its own and the load test, built on
 `gt_terrain`, `gt_collision`, `gt_path`, `gt_npc`, `gt_camera`, `gt_map`,
-`gt_hud`, `gt_sound`, `gt_cutscene` and `gt_synth`. The map is a 4 km square of rolling hills, a mesa with a 60 m
+`gt_hud`, `gt_sound`, `gt_cutscene`, `gt_synth` and `gt_vfx`. The map is a 4 km square of rolling hills, a mesa with a 60 m
 cliff, a 230 m ridge with a walkable pass through it at z = -400 (so the land
 west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
@@ -1645,6 +1686,14 @@ left press or drag; the full map jumps and closes on left click, pans on drag
 and zooms on wheel. Right click on either orders the selection. Over the minimap, as over a HUD
 panel, selection, orders, building and camera mouse input are held. The full map
 and settings hold the entire orbit rig; settings also hold map input.
+
+**Blast** ([buildings.rs](starters/rts/src/buildings.rs)): razing a building (X, or
+the script's `raze`) writes `blast_from(pose)`, a `gt_vfx::Blast` at the building's
+centre lowered to its ground and raised 0.45 of `BLAST_SIZE` (half the building's
+height), before it despawns; the `VfxPlugin` on `land::height` sets it off in
+`PostUpdate`, gated on `AppState::Playing`. The camera takes Bevy's default exposure,
+so the look is `BlastLook::default().at_exposure(Exposure::default().ev100)`. The blast
+makes no sound: the raze's cue is the starter's own.
 
 **Sound** ([sound.rs](starters/rts/src/sound.rs),
 [cues.rs](starters/rts/src/cues.rs)): the ears (`ears(4.0)`) are at the orbit's

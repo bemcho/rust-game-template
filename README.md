@@ -24,6 +24,7 @@ no `gt_*` crate depends on another.
 | [`gt_synth`](crates/gt_synth) | Sound clips made in code, no audio files: footsteps by surface and gait, a step, a door, an engine, menu cues (a tick and a confirm), a blast, bursts of fire, a rotor, the wind's gusts and a call voice, plus a WAV encoder, seeded noise and render helpers; std only |
 | [`gt_anim`](crates/gt_anim) | Helpers for skinned characters: rigs out of sight stop costing bone animation, a bounded two-bone IK, foot contact and swing over a stride phase kept by distance, bone roles by name |
 | [`gt_atmos`](crates/gt_atmos) | The sky over a world: a clock a story can hold and skip, the sun and a full moon by latitude, a seeded week of clear, humid, overcast and rainy days, a breeze with gusts, the water rain leaves on the ground, and the light those give the lights and the camera |
+| [`gt_vfx`](crates/gt_vfx) | Visual damage: a seeded blast (flash, fireball, sparks, bouncing shards, smoke) and bends that wreck a mesh (press, wring, sink, scorch) with normals and tangents carried along |
 | [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using five of them; copy it to start a game |
 | [`starters/rts`](starters/rts) | A 4 km map of hills, a mesa and a ridge with a walkable pass, under a top-down camera: units of two sizes, box selection and group orders, buildings placed and removed, townsfolk, a caravan, deer and wolves on `gt_npc`, and a load test for thousands of units; copy it to start a strategy game |
 
