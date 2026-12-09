@@ -1521,6 +1521,7 @@ a crate this small costs the same.
 | `cargo test --workspace --no-run`, warm | 5.0 s |
 | `pwq check`, the repo's first queue job (cold queue checkout) | 575 s |
 | `pwq gate`, the next job (warm queue checkout) | 22 s (fmt, clippy and all 127 tests) |
+| `pwq gate` test build the first time `gt_ragdoll` brought Avian in (2026-12-09, warm queue cache; a second gate with only that crate edited: 4 s) | 523 s |
 
 What this means:
 
