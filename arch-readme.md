@@ -1379,6 +1379,17 @@ whose types do not mix.
 - **What the game supplies:** when each clip plays, where, and how loud
   (`gt_sound`'s law and budget, or its own sinks).
 
+### `gt_vfx`: a seeded blast and mesh wrecking
+
+| | |
+|---|---|
+| Bends (no plugin) | `squash`, `twist`, `sag`, `scorch`, `Footprint`, `Bounds`, `Deformation::{apply, wring}` |
+| Also | `mix`, `unit` |
+
+- **Bends.** Each moves or tints one point in the owner's local space; `Deformation` runs one
+  at a progress from 0 (intact) to 1, so an animation is the same call with a growing progress;
+  points a bend leaves alone come back bit for bit.
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings, walkers of its own and the load test, built on

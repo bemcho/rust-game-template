@@ -22,6 +22,7 @@ no `gt_*` crate depends on another.
 | [`gt_ragdoll`](crates/gt_ragdoll) | A physical body for a skinned character, on Avian: a fall from the animated pose with a bounded hit, the solved pose on the skin, measured rest, and an authored get-up fitted to the ground |
 | [`gt_stream`](crates/gt_stream) | Big glTF models on the GPU within the live VRAM budget: asked for by distance, loaded nearest first, uploaded a few parts a frame, shown once resident, dropped least recently shown first |
 | [`gt_synth`](crates/gt_synth) | Sound clips made in code, no audio files: footsteps by surface and gait, a step, a door, an engine, a blast, bursts of fire, a rotor, the wind's gusts and a call voice, plus a WAV encoder, seeded noise and render helpers; std only |
+| [`gt_vfx`](crates/gt_vfx) | Visual damage: a seeded blast (flash, fireball, sparks, bouncing shards, smoke) and bends that wreck a mesh (press, wring, sink, scorch) with normals and tangents carried along |
 | [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using five of them; copy it to start a game |
 | [`starters/rts`](starters/rts) | A 4 km map of hills, a mesa and a ridge with a walkable pass, under a top-down camera: units of two sizes, box selection and group orders, buildings placed and removed, townsfolk, a caravan, deer and wolves on `gt_npc`, and a load test for thousands of units; copy it to start a strategy game |
 
