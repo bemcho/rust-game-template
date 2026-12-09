@@ -21,6 +21,7 @@ use bevy::window::WindowResized;
 
 use crate::args::flag_value;
 use crate::bindings::{ActionDef, BindingTable, RebindError};
+use crate::dialog::MenuMove;
 use crate::file;
 use crate::folder::data_folder;
 use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key};
@@ -115,6 +116,15 @@ pub struct OpenSettings;
 /// screen if it likes.
 #[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingsClosed;
+
+/// The focus moved in a menu: the settings screen's rows and tabs, and a
+/// dialog's rows and answers. Written only when the choice changed, never in the
+/// frame a menu opens. Nothing here plays: the game gives each [`MenuMove`] its
+/// cue.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuMoved {
+    pub kind: MenuMove,
+}
 
 /// In `PreUpdate`: `Apply` after Bevy's input, then `Actions`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -539,6 +549,7 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             .add_message::<Rebound<A>>()
             .add_message::<OpenSettings>()
             .add_message::<SettingsClosed>()
+            .add_message::<MenuMoved>()
             .init_resource::<Actions<A>>()
             .configure_sets(
                 PreUpdate,

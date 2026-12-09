@@ -2,7 +2,7 @@
 //! The screen draws `rows()`, feeds `input` and carries out the effects.
 
 use crate::bindings::BindingTable;
-use crate::dialog::step;
+use crate::dialog::{MenuMove, step};
 use crate::values::{DisplayMode, DisplaySettings, PixelSize, Values};
 
 const VOLUME_STEP: f32 = 0.05;
@@ -24,6 +24,21 @@ pub(crate) enum Tab {
 impl Tab {
     /// In the order of the enum, which indexes it.
     pub(crate) const ALL: [Tab; 4] = [Tab::Display, Tab::Audio, Tab::Graphics, Tab::Controls];
+}
+
+/// What the player looks at: the shown tab and the selected row.
+pub(crate) type Focus = (Tab, usize);
+
+/// What moved the focus between two inputs: a tab, else a row; nothing if
+/// neither changed.
+pub(crate) fn moved(before: Focus, after: Focus) -> Option<MenuMove> {
+    if before.0 != after.0 {
+        Some(MenuMove::Tab)
+    } else if before.1 != after.1 {
+        Some(MenuMove::Step)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -223,6 +238,10 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
 
     pub(crate) fn tab(&self) -> Tab {
         self.tab
+    }
+
+    pub(crate) fn focus(&self) -> Focus {
+        (self.tab, self.selected())
     }
 
     /// The tabs offered: Controls only when the game declares an action.

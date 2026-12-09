@@ -19,6 +19,22 @@ pub enum MenuKey {
     Delete,
 }
 
+/// What moved the focus of a menu. A game gives each its own cue, or one for
+/// all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuMove {
+    /// A key lit another row (or the other answer of a question).
+    Step,
+    /// The pointer moved onto another row.
+    Hover,
+    /// The settings screen showed another tab.
+    Tab,
+    /// Enter or a click picked a row, answered yes or asked a question.
+    Confirm,
+    /// Escape, or a no.
+    Back,
+}
+
 /// One step from `at` among `count`, wrapping both ways; 0 when `count` is 0.
 /// An `at` past the end counts as the last.
 pub fn step(at: usize, count: usize, forward: bool) -> usize {
@@ -203,6 +219,36 @@ impl DialogState {
             | DialogInput::Answer(_) => {}
         }
         None
+    }
+
+    /// What `input` moved, given the state it started from and what it chose.
+    /// Nothing when the lit row, the lit answer and the question stayed: a step
+    /// that ran into the end of a row of buttons moves nothing.
+    pub fn moved(
+        &self,
+        before: &DialogState,
+        input: DialogInput,
+        choice: Option<DialogChoice>,
+    ) -> Option<MenuMove> {
+        match choice {
+            Some(DialogChoice::Back | DialogChoice::Answer { yes: false, .. }) => {
+                return Some(MenuMove::Back);
+            }
+            Some(_) => return Some(MenuMove::Confirm),
+            None => {}
+        }
+        if self.asking.is_some() && self.asking != before.asking {
+            Some(MenuMove::Confirm)
+        } else if (self.lit, self.yes) != (before.lit, before.yes) {
+            let hovered = matches!(input, DialogInput::Hover(_));
+            Some(if hovered {
+                MenuMove::Hover
+            } else {
+                MenuMove::Step
+            })
+        } else {
+            None
+        }
     }
 
     /// An input while a question waits. Keep the row and the pending answer
@@ -615,5 +661,148 @@ mod tests {
             assert_eq!(key(&mut state, &rows, code), None);
             assert_eq!(state.lit(), 1, "{code:?}");
         }
+    }
+
+    /// What an input moved: the state before it, the input, then `moved`.
+    fn moved_by(
+        state: &mut DialogState,
+        rows: &[DialogRow],
+        direction: DialogDirection,
+        input: DialogInput,
+    ) -> Option<MenuMove> {
+        let before = *state;
+        let choice = state.input(rows, direction, input);
+        state.moved(&before, input, choice)
+    }
+
+    fn key_moved(state: &mut DialogState, rows: &[DialogRow], code: MenuKey) -> Option<MenuMove> {
+        moved_by(state, rows, Column, DialogInput::Key(code))
+    }
+
+    #[test]
+    fn a_key_that_lit_another_row_steps_and_one_that_did_not_says_nothing() {
+        let rows = plain_rows(3);
+        let mut state = DialogState::default();
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Down),
+            Some(MenuMove::Step)
+        );
+        // A column wraps, and a wrap moves.
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Up),
+            Some(MenuMove::Step)
+        );
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Up),
+            Some(MenuMove::Step)
+        );
+        assert_eq!(state.lit(), 2);
+        // Nothing to move on in a column: its sides, Tab, a lone row.
+        for code in [
+            MenuKey::Left,
+            MenuKey::Right,
+            MenuKey::Next,
+            MenuKey::Previous,
+        ] {
+            assert_eq!(key_moved(&mut state, &rows, code), None, "{code:?}");
+        }
+        let one = plain_rows(1);
+        let mut state = DialogState::default();
+        assert_eq!(key_moved(&mut state, &one, MenuKey::Down), None);
+    }
+
+    #[test]
+    fn a_row_of_buttons_stops_at_its_ends_without_a_move() {
+        let rows = plain_rows(2);
+        let mut state = DialogState::default();
+        let mut go = |code| {
+            moved_by(
+                &mut state,
+                &rows,
+                DialogDirection::Row,
+                DialogInput::Key(code),
+            )
+        };
+        assert_eq!(go(MenuKey::Left), None);
+        assert_eq!(go(MenuKey::Right), Some(MenuMove::Step));
+        assert_eq!(go(MenuKey::Right), None);
+        assert_eq!(go(MenuKey::Left), Some(MenuMove::Step));
+    }
+
+    #[test]
+    fn a_pointer_that_lit_another_row_hovers_and_one_on_the_lit_row_does_not() {
+        let rows = plain_rows(3);
+        let mut state = DialogState::default();
+        let hover =
+            |state: &mut DialogState, row| moved_by(state, &rows, Column, DialogInput::Hover(row));
+        assert_eq!(hover(&mut state, 2), Some(MenuMove::Hover));
+        assert_eq!(hover(&mut state, 2), None);
+        // A row that is not there lights nothing.
+        assert_eq!(hover(&mut state, 9), None);
+    }
+
+    #[test]
+    fn enter_and_a_click_that_did_something_confirm_and_escape_goes_back() {
+        let rows = [
+            plain("a"),
+            DialogRow {
+                enabled: false,
+                ..plain("b")
+            },
+        ];
+        let mut state = DialogState::default();
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Confirm),
+            Some(MenuMove::Confirm)
+        );
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Back),
+            Some(MenuMove::Back)
+        );
+        let click =
+            |state: &mut DialogState, row| moved_by(state, &rows, Column, DialogInput::Click(row));
+        assert_eq!(click(&mut state, 0), Some(MenuMove::Confirm));
+        // A disabled row picks nothing: the click only lit it.
+        assert_eq!(click(&mut state, 1), Some(MenuMove::Step));
+        assert_eq!(click(&mut state, 1), None);
+        assert_eq!(key_moved(&mut state, &rows, MenuKey::Confirm), None);
+    }
+
+    #[test]
+    fn a_question_confirms_when_asked_steps_between_answers_and_goes_back_on_a_no() {
+        let rows = [asking("a")];
+        let mut state = DialogState::default();
+        // Delete asks too.
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Delete),
+            Some(MenuMove::Confirm)
+        );
+        // Yes is lit first: Left stays, Right goes to no, Right stays.
+        assert_eq!(key_moved(&mut state, &rows, MenuKey::Left), None);
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Right),
+            Some(MenuMove::Step)
+        );
+        assert_eq!(key_moved(&mut state, &rows, MenuKey::Right), None);
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Confirm),
+            Some(MenuMove::Back)
+        );
+        // Again: yes is lit, and Enter confirms.
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Confirm),
+            Some(MenuMove::Confirm)
+        );
+        assert_eq!(
+            key_moved(&mut state, &rows, MenuKey::Confirm),
+            Some(MenuMove::Confirm)
+        );
+        // The buttons: yes confirms, no goes back.
+        key_moved(&mut state, &rows, MenuKey::Confirm);
+        let answer =
+            |state: &mut DialogState, yes| moved_by(state, &rows, Column, DialogInput::Answer(yes));
+        assert_eq!(answer(&mut state, true), Some(MenuMove::Confirm));
+        key_moved(&mut state, &rows, MenuKey::Confirm);
+        assert_eq!(answer(&mut state, false), Some(MenuMove::Back));
     }
 }

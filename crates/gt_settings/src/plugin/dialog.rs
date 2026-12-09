@@ -11,6 +11,7 @@ use bevy::text::{FontSize, TextLayout};
 
 use draw::{draw_dialogs, hide_dialogs, light_dialogs};
 
+use super::MenuMoved;
 use super::keys::menu_keys;
 use super::screen::stop_pointer_events;
 use crate::dialog::{DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState};
@@ -22,6 +23,7 @@ pub struct DialogPlugin;
 impl Plugin for DialogPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<DialogChosen>()
+            .add_message::<MenuMoved>()
             .init_resource::<DialogInputs>()
             .configure_sets(
                 Update,
@@ -334,13 +336,14 @@ fn read_dialog_keys(
     inputs.0.extend(keys);
 }
 
-/// Runs the queued inputs, in order, on the top dialog's cursor. An input for
-/// another dialog, or for one that is gone, is dropped.
+/// Runs the queued inputs, in order, on the top dialog's cursor, and says what
+/// each moved. An input for another dialog, or for one that is gone, is dropped.
 fn run_dialogs(
     mut inputs: ResMut<DialogInputs>,
     mut dialogs: Query<(&Dialog, &mut DialogCursor)>,
     styles: Query<(Entity, &DialogStyle), With<Dialog>>,
     mut chosen: MessageWriter<DialogChosen>,
+    mut moves: MessageWriter<MenuMoved>,
 ) {
     let top = top_dialog(styles.iter().map(|(dialog, style)| (dialog, style.z)));
     for (dialog, input) in inputs.0.drain(..) {
@@ -350,9 +353,13 @@ fn run_dialogs(
         let Ok((content, mut cursor)) = dialogs.get_mut(dialog) else {
             continue;
         };
-        let mut state = cursor.0;
+        let before = cursor.0;
+        let mut state = before;
         let choice = state.input(&content.rows, content.direction, input);
         cursor.set_if_neq(DialogCursor(state));
+        if let Some(kind) = state.moved(&before, input, choice) {
+            moves.write(MenuMoved { kind });
+        }
         if let Some(choice) = choice {
             chosen.write(DialogChosen { dialog, choice });
         }
@@ -399,7 +406,7 @@ mod tests {
     use bevy::picking::pointer::{Location, PointerId};
 
     use super::*;
-    use crate::dialog::{Asked, Question};
+    use crate::dialog::{Asked, MenuMove, Question};
 
     /// What the dialogs said was chosen, collected every frame.
     #[derive(Resource, Default)]
@@ -409,6 +416,14 @@ mod tests {
         chosen
             .0
             .extend(messages.read().map(|message| message.choice));
+    }
+
+    /// What the dialogs said moved, collected every frame.
+    #[derive(Resource, Default)]
+    struct Moves(Vec<MenuMove>);
+
+    fn collect_moves(mut moves: ResMut<Moves>, mut messages: MessageReader<MenuMoved>) {
+        moves.0.extend(messages.read().map(|message| message.kind));
     }
 
     /// The game's own marker on a dialog's entity.
@@ -426,8 +441,9 @@ mod tests {
         app.add_plugins((MinimalPlugins, DialogPlugin))
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Chosen>()
+            .init_resource::<Moves>()
             .init_resource::<Heard>()
-            .add_systems(Update, collect.after(DialogSystems::Input));
+            .add_systems(Update, (collect, collect_moves).after(DialogSystems::Input));
         app.update();
         app
     }
@@ -468,6 +484,11 @@ mod tests {
 
     fn chosen(app: &App) -> Vec<DialogChoice> {
         app.world().resource::<Chosen>().0.clone()
+    }
+
+    /// What the dialogs said moved, and forgets it.
+    fn moves(app: &mut App) -> Vec<MenuMove> {
+        std::mem::take(&mut app.world_mut().resource_mut::<Moves>().0)
     }
 
     /// Presses `key` for a frame, then lets it go and ages it.
@@ -728,5 +749,70 @@ mod tests {
             1,
             "a click inside a dialog"
         );
+    }
+
+    #[test]
+    fn a_dialog_says_nothing_when_it_opens() {
+        let mut app = dialog_app();
+        spawn_dialog(&mut app, 20, rows(3));
+        app.update();
+        app.update();
+        assert!(moves(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_key_that_lit_another_row_says_step_and_one_at_the_end_says_nothing() {
+        let mut app = dialog_app();
+        let dialog = Dialog {
+            rows: rows(2),
+            direction: DialogDirection::Row,
+            ..default()
+        };
+        let dialog = app.world_mut().spawn(dialog).id();
+        tap(&mut app, KeyCode::ArrowLeft);
+        assert!(moves(&mut app).is_empty(), "no row before the first");
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(moves(&mut app), [MenuMove::Step]);
+        assert_eq!(cursor(&app, dialog), 1);
+        tap(&mut app, KeyCode::ArrowRight);
+        assert!(moves(&mut app).is_empty(), "the row stops at its end");
+    }
+
+    #[test]
+    fn the_pointer_moving_onto_another_row_says_hover_once() {
+        let mut app = dialog_app();
+        let dialog = spawn_dialog(&mut app, 20, rows(3));
+        let first = row_node(&mut app, dialog, 0);
+        let second = row_node(&mut app, dialog, 1);
+        // Row 0 is lit already.
+        hover(&mut app, first);
+        app.update();
+        assert!(moves(&mut app).is_empty());
+        hover(&mut app, second);
+        hover(&mut app, second);
+        app.update();
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+    }
+
+    #[test]
+    fn enter_says_confirm_and_escape_says_back() {
+        let mut app = dialog_app();
+        spawn_dialog(&mut app, 20, rows(2));
+        tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(moves(&mut app), [MenuMove::Confirm, MenuMove::Back]);
+    }
+
+    #[test]
+    fn only_the_top_dialog_says_anything() {
+        let mut app = dialog_app();
+        let low = spawn_dialog(&mut app, 16, rows(3));
+        spawn_dialog(&mut app, 20, rows(3));
+        let under = row_node(&mut app, low, 2);
+        hover(&mut app, under);
+        app.update();
+        assert!(moves(&mut app).is_empty());
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(moves(&mut app), [MenuMove::Step]);
     }
 }

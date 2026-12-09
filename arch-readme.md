@@ -309,8 +309,8 @@ faster per query, and the two can differ in the last bit on the same function
 | Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained) |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
-| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen` |
-| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
+| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
@@ -371,6 +371,16 @@ faster per query, and the two can differ in the last bit on the same function
   the one scheme a game's own menus read too (`MenuKey`; `step` moves a cursor
   round a list). Changes take effect on
   Apply; volumes are heard at once, and Back puts back what was not applied.
+- **The focus moved: `MenuMoved { kind: MenuMove }`**, for a cue or a flash of
+  your own. `Step` is a key lighting another row (a dialog's other answer too),
+  `Hover` the pointer lighting another row of a dialog, `Tab` the settings
+  screen showing another tab, `Confirm` Enter or a click that picked a row,
+  answered yes or asked a question, `Back` Escape or a no. It is written by the
+  screen's rows and tabs (keys and clicks; a click on a tab or a row's name, not
+  a changed value) and by the dialogs, only when the lit row, the lit answer or
+  the tab really changed (a wrapping list moves, the end of a row of buttons
+  does not), and never in the frame a menu opens or for a dialog under the top
+  one. Nothing here plays.
 - The Controls tab is listed only when the game declares an action: with
   `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
 - A click is the primary button (or a touch) pressed and released on the same
