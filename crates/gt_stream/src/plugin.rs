@@ -24,7 +24,7 @@ use crate::ledger::{Note, RelocationEnd, StreamRules};
 pub use models::StreamedModels;
 pub use ram::{RAM_SOURCE, RamFiles, from_ram};
 #[cfg(not(target_arch = "wasm32"))]
-pub use ram::{RamDir, RamFillPlugin};
+pub use ram::{RamDir, RamFill, RamFillPlugin};
 pub use recovery::recover_from_out_of_memory;
 use residency::{ModelParts, ModelResidency, model_bytes, publish_residency};
 use upload::{UploadQueue, release_parts};
