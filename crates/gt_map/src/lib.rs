@@ -24,9 +24,11 @@ pub use pen::{Pen, PenStep};
 pub use pins::{Draft, NOTE_CHARS, NoteKey, PIN_CAP, Pin, Pins, clean_note};
 pub use plugin::{
     CloseFullMap, FullMap, FullMapChrome, FullMapFrame, FullMapKeys, FullMapOpen, FullMapView,
-    KeySlide, Layers, MapAnchor, MapBackground, MapCamera, MapClicked, MapDot, MapFogLayer, MapHit,
-    MapPlugin, MapPointer, MapStats, MapStyle, MapSurvey, MapSystems, Minimap, OpenFullMap,
-    SetMapBackground, SheetLayer, map_closed, pointer_off_map,
+    KeySlide, LabelOffset, Layers, MapAnchor, MapBackground, MapCamera, MapClicked, MapDot,
+    MapDraft, MapFogLayer, MapHit, MapInkLayer, MapInkSegment, MapPen, MapPin, MapPinLayer,
+    MapPinNote, MapPins, MapPlugin, MapPointer, MapStats, MapStrokes, MapStyle, MapSurvey,
+    MapSwatch, MapSystems, MarkSettings, Minimap, OpenFullMap, SetMapBackground, SheetLayer,
+    map_closed, pointer_off_map, spawn_keyline_label,
 };
 pub use pointer::MapPanel;
 pub use strokes::{
