@@ -96,7 +96,9 @@ pub enum WalkAction {
     Airborne,
     Roll,
     /// The game's own grounded action (reaching for an item, pulling a lever). The walker
-    /// never sets it; the game sets it after a step and the next step replaces it.
+    /// never sets it; the game sets it after a step and the next step replaces it. The game
+    /// ends it when the body was airborne before the step, is not standing, is asked to
+    /// move in any direction, or has a jump or roll button pressed, even if refused.
     Busy,
     /// The game holds the body (`Walker::hold`): a cut scene, a death.
     Overridden,
@@ -203,7 +205,7 @@ pub struct WalkerRules {
     /// Step height for the pillar queries: tops within it are walked over and stood on.
     pub pillars: PillarRules,
     /// The three posture bodies share one radius: one query of what is overhead, made with
-    /// the standing body, answers for all of them.
+    /// the standing body, answers for all of them. `Walker::step` asserts it in debug builds.
     pub standing: Upright,
     pub crouching: Upright,
     pub prone: Upright,

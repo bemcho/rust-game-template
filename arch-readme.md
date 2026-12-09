@@ -356,7 +356,7 @@ The doc comments there are the reference; this is the map.
 | Flags | `--show-collision` |
 | Pillars | `Pillars(&'static [Pillar])` component (`posed(transform)`), `posed_pillars(colliders)`, `Pillar { x, z, radius, bottom, top }` (`centered(radius, height)`, `xz()`), `Upright { radius, height }` |
 | Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
-| Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame |
+| Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose` and `Walker::hold` |
 
 Two models that share nothing: `Solid` and `Unit`, flat and indexed, for many
 units; and [pillars](#pillars), with heights, for a walking hero, which the
@@ -534,6 +534,10 @@ over the pillars: `Walker` is its component, `WalkerRules` its numbers,
 
 **No plugin and no system**
 
+Spawn a body that starts on the ground as `Walker { grounded: true, ..default() }`:
+`Walker::default()` is airborne, so its first step would land it with
+`JumpPose::Landing { age: 0.0 }` and a landing thud.
+
 The game builds a `WalkIntent`, the `Surroundings` from its ground and its pillar
 query with a fence marker, and calls `step` from its own system. `Walked` says
 what the step did. Keep what is asked and what stops the body in the game:
@@ -590,8 +594,15 @@ planned }` call `gt_path`'s `WaypointOrder::track_progress(at, moved, planned,
 dt, Turning::InPlace)`; cancel the order on `Walked::Rolled { started: true }`.
 
 **The game's own action.** `WalkAction::Busy` is the game's: set it after a step
-that left the body grounded (reaching for an item), and end it when the body
-moves, jumps, rolls or changes posture. The next `step` replaces it.
+that left the body grounded (reaching for an item). The next `step` replaces it,
+but the game ends it before then when any of these holds, so that a refused press
+does not keep a pickup:
+
+- the body was not grounded before the step;
+- its posture is not standing;
+- `intent.direction` is not zero, even if a wall stops the body;
+- `intent.jump` is pressed, even if the jump is refused (crouching, limping);
+- `intent.roll` is pressed, even if the roll is refused.
 
 **Defaults.** `WalkerRules::default()` is a 1.8 m person: 0.35 m radius, walk
 1.8, run 4.5, crouch 1.0 and crawl 0.7 m/s, a step of 0.4 m. Every number is a

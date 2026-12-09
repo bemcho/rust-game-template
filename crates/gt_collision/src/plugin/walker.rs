@@ -139,6 +139,10 @@ pub enum Walked {
 
 /// One walking body's motion. Read by the game's animation and sound after its system that
 /// calls [`Walker::step`].
+///
+/// `Walker::default()` is airborne: spawn a body that starts on the ground as
+/// `Walker { grounded: true, ..default() }`, or its first step lands it with
+/// `JumpPose::Landing { age: 0.0 }`, the cue for a landing thud.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Walker {
     pub planar_velocity: Vec2,
@@ -176,6 +180,11 @@ impl Walker {
         around: &Surroundings,
         dt: f32,
     ) -> Walked {
+        debug_assert!(
+            rules.standing.radius == rules.crouching.radius
+                && rules.standing.radius == rules.prone.radius,
+            "the three posture bodies must share one radius"
+        );
         let before_grounded = self.grounded;
         let old_feet = transform.translation;
         if self.grounded {
@@ -787,5 +796,22 @@ mod tests {
         );
         assert!(walker.grounded);
         assert_eq!(pose.translation.y, 0.0);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "share one radius")]
+    fn postures_of_different_radii_are_refused() {
+        let mut rules = WalkerRules::default();
+        rules.crouching.radius += 0.1;
+        let around = flat(&[]);
+        standing().step(
+            &rules,
+            &mut Transform::default(),
+            &WalkIntent::default(),
+            WalkLimits::default(),
+            &around,
+            DT,
+        );
     }
 }
