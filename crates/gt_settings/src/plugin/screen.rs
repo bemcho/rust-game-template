@@ -1137,11 +1137,15 @@ mod tests {
         tap(&mut app, KeyCode::KeyJ);
         assert!(shows(&mut app, "J"));
 
-        // Escape is read first: it drops what Delete would only have staged.
+        // Escape is read first: it closes, and drops what Delete would only have staged.
         key(&mut app, KeyCode::Delete, ButtonState::Pressed);
         key(&mut app, KeyCode::Escape, ButtonState::Pressed);
         app.update();
         assert!(!is_open(&mut app));
+        key(&mut app, KeyCode::Delete, ButtonState::Released);
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        // The close is reported by a message the counters read one frame later.
+        app.update();
         assert_eq!(closed(&app), 1);
         assert_eq!(app.world().resource::<Rebinds>().0, 0);
         assert_eq!(
@@ -1150,10 +1154,6 @@ mod tests {
                 .binding(TestAction::Jump),
             Binding::Key(KeyCode::Space)
         );
-        key(&mut app, KeyCode::Delete, ButtonState::Released);
-        key(&mut app, KeyCode::Escape, ButtonState::Released);
-        app.update();
-        assert_eq!(closed(&app), 1);
     }
 
     #[test]
