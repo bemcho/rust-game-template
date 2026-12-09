@@ -1383,11 +1383,37 @@ whose types do not mix.
 
 | | |
 |---|---|
-| Bake | `bake::torus` (periodic `value`, `gradient`, `fbm`, `worley`, `Field`), `bake::patterns` (`Sample`, stones, soil, grass, tread plates, trowel arcs, cracks) |
+| Bake | `bake::torus` (periodic `value`, `gradient`, `fbm`, `worley`, `Field`), `bake::patterns` (`Sample`, stones, soil, grass, tread plates, trowel arcs, cracks), `Recipe` (every field public), `Texel`, `Maps`, `RECIPES` and the seven stock sets, `write_set`, `npy::{encode, write}` |
 
 - **Baked, not photographed.** Periodic noise runs on a lattice whose period
   divides the tile, so every map tiles; patterns are functions of a point of the
   tile in metres.
+- **The files and the encoder.** A set is written as `<set>_albedo.npy` (size,
+  size, 3: linear colour), `<set>_{height,roughness,occlusion,extra}.npy` (size,
+  size: 0 to 1) and `<set>.json` (`{"tile_m": .., "height_m": ..}`), and is
+  deterministic from one seed (the same on one thread or many). The game encodes
+  the `.npy` into its own textures: albedo sRGB, a normal from the height at
+  `height_m` over `tile_m / size`, and a surface map R occlusion, G roughness, B
+  height, A the set's own channel, with a full mip chain, which `map_mean` reads.
+  A game's own set is a `Recipe` with its own numbers and a stock `texel`:
+  `Recipe { name: "pale_concrete", albedo: [0.3; 3], ..CONCRETE }`.
+
+  ```rust
+  for recipe in gt_surface::bake::RECIPES {
+      let maps = recipe.bake(recipe.size, seed);
+      gt_surface::bake::write_set(dir, &recipe, &maps)?;
+  }
+  ```
+
+  | Set | Tile | Texel | What A holds |
+  |---|---|---|---|
+  | `steel_plate` | 3 m | 1.46 mm | the raised tread |
+  | `painted_steel` | 2 m | 0.98 mm | the chip field |
+  | `concrete` | 4 m | 1.95 mm | the crack depth |
+  | `soil` | 3 m | 1.46 mm | the stone share |
+  | `grass` | 3 m | 1.46 mm | the moss |
+  | `mud` | 3 m at 1024 px | 2.9 mm | the troughs' water |
+  | `asphalt` | 2 m | 0.98 mm | the polished tops |
 
 ## `starters/rts`: the starter game
 
