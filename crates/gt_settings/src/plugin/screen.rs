@@ -856,11 +856,15 @@ mod tests {
         let mut app = app(plugin);
         app.init_resource::<Closed>()
             .init_resource::<Moves>()
-            .add_systems(Update, (count_closed, collect_moves));
+            .add_systems(
+                Update,
+                (count_closed, collect_moves.after(run_screen::<TestAction>)),
+            );
         app
     }
 
-    /// What the screen said moved, collected every frame.
+    /// What the screen said moved, collected every frame. Ordered after the
+    /// screen, so that what a one-frame click said is in by the frame's end.
     #[derive(Resource, Default)]
     struct Moves(Vec<MenuMove>);
 
