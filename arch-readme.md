@@ -1379,6 +1379,28 @@ whose types do not mix.
 - **What the game supplies:** when each clip plays, where, and how loud
   (`gt_sound`'s law and budget, or its own sinks).
 
+### `gt_anim`: helpers for skinned characters
+
+| | |
+|---|---|
+| Roles | `BoneRole` (14 roles; `ALL`, `COUNT`, `mirror`), `RoleNames` (`new`, `name`, `role`) |
+| Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
+| Legs and Unseen rigs | Tasks 2 and 3 |
+| Plugin | none yet |
+| Flags | none |
+
+- **Roles.** `BoneRole` is the 14 bones every human rig has, in an order a table
+  indexed by `role as usize` can rely on. `RoleNames` is one rig's name for each; the
+  crate has no preset. A game that also uses `gt_ragdoll` passes the same names to both.
+- **Stride.** A stride phase (0 to 1) advances with the distance walked
+  (`advance_phase`, given the ground one whole clip covers), so the feet follow the
+  ground, not the clock, and run back when the body steps against its facing. Per
+  frame, `contact_weight` says how much a foot is down and `swing_lift` how far the
+  boot lifts on sticky ground, from the clip's `FootCycle`. The right foot is half a
+  phase behind the left.
+- **What the game supplies:** each rig's `RoleNames`; its gaits mapped to
+  `FootCycle`s, with the stances and cycle lengths of its own clips.
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings, walkers of its own and the load test, built on
