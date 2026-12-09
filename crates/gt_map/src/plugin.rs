@@ -2,13 +2,17 @@
 //! The images and panels are in `layers`, the background in `background`, the
 //! dots and the camera's outline in `repaint`, the pointer and clicks in
 //! `input`, the full map, its opening and its key slide in `full`, the game's
-//! nodes on it in `sheet`, its fog of war in `fog`.
+//! nodes on it in `sheet`, its fog of war in `fog`, the player's pins and pen in
+//! `marks`.
 
 mod background;
+mod draw;
 mod fog;
 mod full;
+mod gestures;
 mod input;
 mod layers;
+mod marks;
 mod repaint;
 mod sheet;
 
@@ -17,23 +21,33 @@ use std::time::Duration;
 
 use bevy::asset::AssetEventSystems;
 use bevy::camera::CameraUpdateSystems;
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel};
 use bevy::input::InputSystems;
+use bevy::input::mouse::MouseButtonInput;
 use bevy::picking::PickingSystems;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use bevy::ui::UiSystems;
+use bevy::window::{CursorLeft, WindowFocused};
 
 use crate::area::MapArea;
 use crate::fog::FogStyle;
+use crate::look;
+use crate::strokes::PEN_COLOURS;
 use crate::survey::Survey;
 use crate::view::MapView;
 
 pub use background::{MapBackground, SetMapBackground};
 pub use fog::MapFogLayer;
 pub use full::{CloseFullMap, FullMapChrome, FullMapFrame, FullMapOpen, OpenFullMap, map_closed};
+pub use gestures::end_pen_stroke;
 pub use input::{MapClicked, MapPointer, pointer_off_map};
 pub use layers::Minimap;
+pub use marks::{
+    LabelOffset, MapDraft, MapInkLayer, MapInkSegment, MapPen, MapPin, MapPinLayer, MapPinNote,
+    MapPins, MapStrokes, MapSwatch, spawn_keyline_label,
+};
 pub use repaint::{MapCamera, MapDot};
 pub use sheet::{MapAnchor, SheetLayer};
 
@@ -74,6 +88,47 @@ pub struct MapPlugin {
     /// A fog of war over the full map, painted from [`MapSurvey`]; `None` has
     /// none.
     pub fog: Option<FogStyle>,
+    /// The player's pins with notes, free pen strokes and their undo on the full
+    /// map; `None` has none, and nothing of them exists. It needs
+    /// [`MapHit::Bounds`], a `full.drag_pan` of neither `Left` nor `Right` (the
+    /// pen draws with the left button and the pins take the right) and a
+    /// `zoom_max` above 1. The map reads the presses and clears none: see
+    /// [`MapSystems::Input`].
+    pub marks: Option<MarkSettings>,
+}
+
+/// What the player's marks look like, and the key that undoes a stroke.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkSettings {
+    /// The near-black outline of notes, strokes and swatches, and the plate
+    /// under a pin.
+    pub keyline: [u8; 3],
+    /// The bright fill of notes, and the border of the chosen swatch.
+    pub fill: [u8; 3],
+    /// The pin's cross.
+    pub pin: [u8; 3],
+    /// The five colours of the pen, one a swatch.
+    pub inks: [[u8; 3]; PEN_COLOURS],
+    /// What shows after the text of a note being typed.
+    pub caret: String,
+    /// The key that takes back the last stroke while the map is open and no
+    /// note is; `None` undoes nothing.
+    pub undo: Option<KeyCode>,
+}
+
+impl Default for MarkSettings {
+    /// A near-black keyline, a bright fill, a sky blue cross and Okabe and
+    /// Ito's colour-blind-safe inks that read over pale paper and black fog.
+    fn default() -> Self {
+        Self {
+            keyline: look::KEYLINE,
+            fill: look::FILL,
+            pin: look::PIN_CROSS,
+            inks: look::INKS,
+            caret: "_".to_string(),
+            undo: Some(KeyCode::Backspace),
+        }
+    }
 }
 
 /// What has been seen, for the fog of war. The game inserts it and reveals; the
@@ -241,6 +296,7 @@ impl MapPlugin {
             open_schedule: PostUpdate.intern(),
             hit: MapHit::Picking,
             fog: None,
+            marks: None,
         }
     }
 
@@ -326,6 +382,31 @@ impl MapPlugin {
             slid("fast_times", fast_times, fast_times >= 1.0, "at least 1")?;
             slid("max_step", max_step, max_step > 0.0, "above 0")?;
         }
+        self.validate_marks()
+    }
+
+    /// The marks read the frame's rectangle, and take the left and right
+    /// buttons and the width law's `zoom_max - 1`.
+    fn validate_marks(&self) -> Result<(), String> {
+        if self.marks.is_none() {
+            return Ok(());
+        }
+        if self.hit != MapHit::Bounds {
+            return Err("MapPlugin.marks needs hit: MapHit::Bounds, not Picking".to_string());
+        }
+        let pan = self.full.drag_pan;
+        if matches!(pan, Some(MouseButton::Left | MouseButton::Right)) {
+            return Err(format!(
+                "MapPlugin.marks needs full.drag_pan other than Left or Right \
+                 (the pen and the pins use them), not {pan:?}"
+            ));
+        }
+        if self.zoom_max <= 1.0 {
+            return Err(format!(
+                "MapPlugin.marks needs zoom_max above 1, not {}",
+                self.zoom_max
+            ));
+        }
         Ok(())
     }
 }
@@ -336,7 +417,9 @@ pub enum MapSystems {
     /// In `PreUpdate`, after picking and the UI have found what is under the
     /// pointer:
     /// [`MapPointer`], clicks, the wheel and drags. While a game holds it,
-    /// [`MapPointer`] keeps its value and nothing is sent.
+    /// [`MapPointer`] keeps its value and nothing is sent. The player's marks
+    /// read the left and right presses here and clear none: a game that wants
+    /// the open map to keep them from its own world hides them after this set.
     Input,
     /// In [`MapPlugin::open_schedule`]: [`OpenFullMap`] and [`CloseFullMap`]
     /// take effect. The map never holds it, so a close always goes through.
@@ -344,6 +427,10 @@ pub enum MapSystems {
     /// In [`MapPlugin::open_schedule`], after `Open`: the [`KeySlide`] moves the
     /// view. Hold it while the keys are for something else.
     Slide,
+    /// In [`MapPlugin::open_schedule`], after `Slide`: the undo and the drawing
+    /// of the pins, notes, strokes and swatches. Hold it outside the running
+    /// game.
+    Marks,
     /// In `PostUpdate`: the panels and what they show.
     Paint,
 }
@@ -414,7 +501,7 @@ impl Plugin for MapPlugin {
             )
             .configure_sets(
                 self.open_schedule,
-                (MapSystems::Open, MapSystems::Slide).chain(),
+                (MapSystems::Open, MapSystems::Slide, MapSystems::Marks).chain(),
             )
             .add_systems(
                 self.open_schedule,
@@ -426,7 +513,7 @@ impl Plugin for MapPlugin {
             // These matter when `open_schedule` is `PostUpdate`.
             .configure_sets(
                 PostUpdate,
-                (MapSystems::Open, MapSystems::Slide)
+                (MapSystems::Open, MapSystems::Slide, MapSystems::Marks)
                     .before(MapSystems::Paint)
                     .before(UiSystems::Layout),
             )
@@ -463,6 +550,66 @@ impl Plugin for MapPlugin {
                 fog::paint_fog_layer
                     .before(AssetEventSystems)
                     .in_set(MapSystems::Paint),
+            );
+        if self.marks.is_some() {
+            self.build_marks(app);
+        }
+    }
+}
+
+impl MapPlugin {
+    /// What the player's marks add: their resources, the pin's image and, in
+    /// the sections below, the systems.
+    fn build_marks(&self, app: &mut App) {
+        // The crate reads these streams to end a stroke or a drag that lost its
+        // button; `DefaultPlugins` has them, and adding one twice is harmless.
+        app.add_message::<MouseButtonInput>()
+            .add_message::<WindowFocused>()
+            .add_message::<CursorLeft>()
+            // `init_resource`: a game's own, inserted before the plugin, wins.
+            .init_resource::<MapPins>()
+            .init_resource::<MapStrokes>()
+            .init_resource::<MapPen>()
+            .init_resource::<MapDraft>()
+            .init_resource::<gestures::MarkHand>()
+            .add_systems(
+                Startup,
+                marks::create_pin_image
+                    .after(layers::create_images)
+                    .before(full::spawn_full_map),
+            )
+            // Round the crate's wheel and clicks: a drag or a stroke follows
+            // the view as the pointer last saw it, a press lands on the zoomed
+            // one.
+            .add_systems(
+                PreUpdate,
+                (
+                    gestures::follow_marks.before(input::drive_full_map),
+                    gestures::press_marks.after(input::click_minimap),
+                )
+                    .in_set(MapSystems::Input),
+            )
+            .add_systems(
+                self.open_schedule,
+                (gestures::end_pen_on_close, gestures::undo_stroke)
+                    .chain()
+                    .in_set(MapSystems::Marks),
+            )
+            .add_systems(
+                self.open_schedule,
+                (draw::draw_strokes, draw::draw_pins, draw::draw_swatches)
+                    .chain()
+                    .in_set(MapSystems::Marks)
+                    .after(gestures::undo_stroke),
+            )
+            // Before the layout and the visibility pass, which read what the
+            // notes' placement writes.
+            .add_systems(
+                PostUpdate,
+                draw::place_notes
+                    .in_set(MapSystems::Paint)
+                    .before(UiSystems::Layout)
+                    .before(VisibilitySystems::VisibilityPropagate),
             );
     }
 }

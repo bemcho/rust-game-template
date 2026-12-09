@@ -134,3 +134,18 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Suggested fix:** fetch `UploadQueue` beside `ModelResidency` in the handler and call `uploads.forget(path)` for each
   dropped path (both are `pub(crate)` in the crate), with a test beside `recovers_from_running_out_of_memory_a_few_times_only`
   that queues a model's parts, recovers and finds the queue empty. Then bump Roadside's pin.
+
+## gt_map: the pointer gestures rest on `RelativeCursorPosition`
+
+- **What:** the full map's pins, pen and notes read the pointer from the frame's `RelativeCursorPosition`
+  (`MapHit::Bounds`, which `marks` requires), as the crate's wheel and clicks do. Its updater, `ui_focus_system`, also
+  drives the deprecated `Interaction` (Bevy 0.20.1 marks it deprecated, `bevy_ui-0.20.1/src/focus.rs:61-65`, and
+  `ui_focus_system` carries an `expect(deprecated)` for its removal, `:163-167`).
+- **Shows:** nothing today. The component may stop being written at a later Bevy (not checked against one); the
+  pointer would then read as off the frame and the map's gestures go dead.
+- **Where:** `crates/gt_map/src/plugin/gestures.rs` (`FramePointer`), `crates/gt_map/src/plugin/input.rs`
+  (`UnderMouse::within`, `:88`); the component is inserted at `crates/gt_map/src/plugin/full.rs:150` and
+  `crates/gt_map/src/plugin/layers.rs:177`.
+- **Found:** 2026-12-09, writing the marks' pointer gestures (`gt_map` step 2, Task 5).
+- **Suggested fix:** at the upgrade, read the frame's rectangle from `ComputedNode` and `UiGlobalTransform` and the
+  cursor from the primary window, in one place both files share.

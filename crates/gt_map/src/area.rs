@@ -66,6 +66,14 @@ impl MapArea {
     }
 }
 
+/// The distance between two world points, with `Vec2::distance`'s operation
+/// order (the sum of squares, then the root), so a moved test or trace keeps
+/// its bits.
+pub(crate) fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dz) = (a[0] - b[0], a[1] - b[1]);
+    (dx * dx + dz * dz).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +157,18 @@ mod tests {
         assert!(min.contains("MapArea.min"), "{min}");
         assert!(MapArea::centred(f32::INFINITY).validate().is_err());
         assert_eq!(MapArea::centred(4096.0).validate(), Ok(()));
+    }
+
+    #[test]
+    fn distance_is_glams_order() {
+        assert_eq!(distance([0.0, 0.0], [3.0, 4.0]), 5.0);
+        for (a, b) in [
+            ([0.1_f32, 0.7], [3.3, -2.9]),
+            ([-512.5, 80.25], [30.0, -7.0]),
+            ([1e-3, 2e3], [-4e2, 5e-2]),
+        ] {
+            let by_hand = ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])).sqrt();
+            assert_eq!(distance(a, b).to_bits(), by_hand.to_bits(), "{a:?} {b:?}");
+        }
     }
 }

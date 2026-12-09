@@ -9,6 +9,7 @@ use bevy::ui::widget::NodeImageMode;
 use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
 
 use super::fog::MapFogLayer;
+use super::marks::{MapInkLayer, MapPinLayer};
 use super::sheet::SheetLayer;
 use super::{Config, MapHit, MapPlugin};
 use crate::pointer::MapPanel;
@@ -132,7 +133,13 @@ pub(crate) fn spawn_panel(
                         if config.fog.is_some() {
                             sheet.spawn((fill_parent(), MapFogLayer, Pickable::IGNORE));
                         }
+                        if config.marks.is_some() {
+                            sheet.spawn((fill_parent(), MapInkLayer, Pickable::IGNORE));
+                        }
                         sheet.spawn(layer(SheetLayer::OverFog));
+                        if config.marks.is_some() {
+                            sheet.spawn((fill_parent(), MapPinLayer, Pickable::IGNORE));
+                        }
                     });
                 }
             }

@@ -11,10 +11,10 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
 use super::layers::{MapImages, Sheet, fill_parent, spawn_panel};
+use super::marks::spawn_swatches;
 use super::{Config, FullMapKeys, FullMapView, MapHit};
+use crate::pen::FRAME_BORDER;
 use crate::pointer::MapPanel;
-
-const FRAME_BORDER: f32 = 2.0;
 
 /// Opens the full map; nothing when it is open.
 #[derive(Message, Clone, Copy, Debug, Default)]
@@ -151,6 +151,9 @@ pub(super) fn spawn_full_map(mut commands: Commands, images: Res<MapImages>, con
         }
         framed.with_children(|frame| {
             spawn_panel(frame, MapPanel::Full, &images, &config.0);
+            if let Some(marks) = &config.0.marks {
+                spawn_swatches(frame, 0, marks);
+            }
         });
         root.spawn(slot(FullMapChrome::Bottom));
     });
