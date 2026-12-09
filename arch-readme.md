@@ -1385,6 +1385,10 @@ whose types do not mix.
 |---|---|
 | Bake | `bake::torus` (periodic `value`, `gradient`, `fbm`, `worley`, `Field`), `bake::patterns` (`Sample`, stones, soil, grass, tread plates, trowel arcs, cracks), `Recipe` (every field public), `Texel`, `Maps`, `RECIPES` and the seven stock sets, `write_set`, `npy::{encode, write}` |
 | Library | `gt_surface::plugin::noise` (`patch_hash`, `pcg2d`, `hash2`, `gnoise`, `fbm`, `worley`), `filter` (`band`, `stripes`, `grating`, `shows`, `inside`, `line_cover`, `groove`, `dome`, `roughen`, `specular_aa`), `layers` (`stochastic`, `stochastic_turned`, `map_mean`), `wet` (`wet_surface`, `hollow_at`, `puddle_edge`, `puddle_cover`, `puddle_rim`, `ripples`); `SHADER_LIBRARY`, `ShaderModule`, `PROCEDURAL`, `UNFILTERED` |
+| Plugin | `SurfacePlugin`: registers the library under `gt_surface::plugin::<module>`; no config, no flags. Add it after `DefaultPlugins` |
+| Resources | `SurfaceDetail` (`Classic`, `Procedural`, `Unfiltered`; `parse`, `name`), inserted by the game |
+| Key | `SurfaceKey` (from a `SurfaceDetail`; `define` sets the shader defs on both stages) |
+| Wetness | `SurfaceWater` (`wet`, `puddles`, `raining`; `lanes()`), `water_stale`, `WATER_STEP` |
 
 - **Baked, not photographed.** Periodic noise runs on a lattice whose period
   divides the tile, so every map tiles; patterns are functions of a point of the
@@ -1425,6 +1429,20 @@ whose types do not mix.
   compute NaN. `SHADER_LIBRARY` serves the package to a game's own offline shader
   test, as the crate's `tests/library_shader.rs` does for `tests/library.wesl`,
   which calls every function in each of the three variants.
+- **A material on the library.** The game's material extension holds a
+  `SurfaceDetail` field, carries `#[bind_group_data(SurfaceKey)]`, implements
+  `From<&YourExtension> for SurfaceKey`, and calls
+  `key.bind_group_data.define(descriptor)` in `specialize`, so a change of
+  detail specializes the material again. The game's own `set_detail` swaps the
+  maps. `Classic` must not need the library's maps: bind a 1 x 1 fallback.
+- **Wet from the weather.** The game converts its weather's numbers into
+  `SurfaceWater` and writes `lanes()` into its material's uniform only when
+  `water_stale(current, target)` says so, reading through `Assets::get` before
+  `get_mut`: `get_mut` alone marks the material changed and prepares it again.
+  The crate knows no ramp, clock or rain.
+- **What the game supplies.** The materials and their shaders, the maps as its
+  own assets (a sampler that repeats, with anisotropy), the choice of detail
+  (by GPU, preset or flag) and the weather.
 
 ## `starters/rts`: the starter game
 

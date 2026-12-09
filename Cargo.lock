@@ -3337,6 +3337,7 @@ dependencies = [
 name = "gt_surface"
 version = "0.1.0"
 dependencies = [
+ "bevy",
  "naga",
  "wesl",
 ]

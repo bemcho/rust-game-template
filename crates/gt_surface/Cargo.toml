@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# Std only so far: the bake and the library's sources. Bevy comes with the plugin.
+# The bake, the library's sources and the wetness input are std; only the plugin and the key use Bevy.
 [dependencies]
+bevy = { workspace = true, features = ["bevy_render"] }
 
 [dev-dependencies]
 # The versions Bevy uses, for the offline shader check.
