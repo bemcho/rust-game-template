@@ -133,8 +133,9 @@ impl Ragdoll {
         }
     }
 
-    /// Lifts or lowers the pelvis so the rise sample rests on the ground, when it is within
-    /// 18 cm of it; returns the ground's height above the lowest sample (what was corrected).
+    /// Fits the rise sample to the ground by lifting or lowering the pelvis. Returns the
+    /// largest ground-minus-sample gap, measured before the fit; it is applied (through
+    /// `align_recovery_support`) only within 18 cm.
     pub fn align_rise_to_ground(
         &self,
         world: &mut World,

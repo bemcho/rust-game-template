@@ -256,7 +256,8 @@ impl RagdollBody {
     }
 
     /// Part 0 is on bone 0 with no parent; every later part has an earlier parent; at most
-    /// 31 parts; every bone index in range; every key has one pitch per bone.
+    /// 31 parts; every bone index in range; every key has one pitch per bone; each get-up's
+    /// `at`s rise strictly, inside 0..1 and not at its ends.
     pub fn is_valid(&self) -> bool {
         let known = |bone: usize| bone < self.bones.len();
         self.parts
@@ -277,6 +278,9 @@ impl RagdollBody {
                 .iter()
                 .chain(&self.face_down)
                 .all(|key| key.pitch.len() == self.bones.len())
+            && [&self.face_up, &self.face_down]
+                .into_iter()
+                .all(|keys| rising_within_the_rise(keys))
     }
 
     /// Avian collision layers of a part as `(membership, filter)` bits: bit 0 is the world,
@@ -300,6 +304,17 @@ impl RagdollBody {
         }
         (1 << (index + 1), filter)
     }
+}
+
+/// The rise's start and end are implicit keys: one at either, or two at the same `at`,
+/// would leave a span of no length to blend over.
+fn rising_within_the_rise(keys: &[GetUpKey]) -> bool {
+    let mut previous = 0.0;
+    keys.iter().all(|key| {
+        let rises = key.at > previous && key.at < 1.0;
+        previous = key.at;
+        rises
+    })
 }
 
 fn ball(swing: f32, twist: f32) -> JointLimit {
@@ -442,6 +457,20 @@ mod tests {
             let mut body = RagdollBody::humanoid();
             fault(&mut body);
             assert!(!body.is_valid(), "fault {index}");
+        }
+    }
+
+    #[test]
+    fn get_up_keys_must_rise_strictly_inside_the_rise() {
+        // The humanoid's keys are at 0.25, 0.52 and 0.76.
+        for (key, at) in [(0, 0.0), (2, 1.0), (1, 0.25), (1, 0.1), (0, f32::NAN)] {
+            let humanoid = RagdollBody::humanoid();
+            let mut face_up = humanoid.clone();
+            face_up.face_up[key].at = at;
+            assert!(!face_up.is_valid(), "face up key {key} at {at}");
+            let mut face_down = humanoid;
+            face_down.face_down[key].at = at;
+            assert!(!face_down.is_valid(), "face down key {key} at {at}");
         }
     }
 

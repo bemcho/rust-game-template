@@ -1087,7 +1087,9 @@ index, so two ragdolls physical at once partly pass through each other.
   still in bind pose: the joint axes are measured from it.
 - Avian's `PhysicsPlugins` in the schedule it wants, at a fixed rate (Roadside:
   `FixedPostUpdate`, 120 Hz, 6 substeps).
-- Its world's colliders on membership bit 0, which the parts collide with.
+- Its world's colliders on membership bit 0, with filters that include the parts'
+  bits (1 to the number of parts): Avian needs each side to accept the other, or
+  the parts fall through. Avian's default layers do both.
 - Its ground as height functions, for `measure_floor` and `align_rise_to_ground`.
 
 **The lifecycle, Roadside's recipe.** The crate has no system: the game decides
@@ -1363,6 +1365,8 @@ update the `keep` pattern.
   what a `MapClicked` does.
 - Your scenes, the skip key and the hint text, what is held while one plays,
   and what happens on `CutsceneEnded`.
+- Your falling bodies: the `RagdollBody`, the systems running the ragdoll's
+  lifecycle, the world's collision layers and the ground's height function.
 - Your own plugins, content and menus.
 
 ## UI layers and input

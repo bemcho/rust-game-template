@@ -5,11 +5,12 @@ use bevy::prelude::*;
 use super::rig::Ragdoll;
 use crate::rules::RestRules;
 
-// Require sustained, supported pose stability. Instantaneous velocity is still a hard
-// safety guard; low-amplitude contact jitter is judged by the actual segment envelopes
-// over the whole dwell, not its angular derivative.
 /// Rest measured over a window: each sample must be supported and slow, and no part may
 /// drift from where it was when the window opened. Moving resets it.
+///
+/// It requires sustained, supported pose stability. Instantaneous velocity is still a hard
+/// safety guard; low-amplitude contact jitter is judged by the actual segment envelopes
+/// over the whole dwell, not its angular derivative.
 #[derive(Clone, Debug, Default)]
 pub struct RestWindow {
     rules: RestRules,
