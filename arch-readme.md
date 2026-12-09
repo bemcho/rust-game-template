@@ -86,7 +86,7 @@ The doc comments there are the reference; this is the map.
 | Send | `SaveTo(Slot)`, `LoadFrom(Slot)` |
 | Receive | `Saved`, `SaveFailed`, `Loaded<T>` (apply it yourself), `LoadFailed` |
 | Resources | `SaveSlots` (`list()`, `delete(slot)`, `newest_loadable(codec)`, for menus; `new(store)` for tests and tools), `StartChoice`, `AutosaveHold`, `SavesOff` |
-| Also | `Slot::{Autosave, Player(n)}`, `SaveStore` (`read`, `write`, `delete`, `list`), `data_folder` |
+| Also | `Slot::{Autosave, Player(n)}`, `SaveStore` (`read`, `write`, `delete`, `list`), `data_folder`, `SlotRow`, `save_rows`, `load_rows`, `civil_date` |
 | Flags | `--new`, `--continue` (loads the newest save that decodes, on entering `in_game`) |
 
 - Files are `autosave.txt` and `save-N.txt` in `<data>/<game_id>/saves/`, where
@@ -109,7 +109,10 @@ The doc comments there are the reference; this is the map.
 - `--continue` loads on `OnEnter(in_game)`, so `Loaded<T>` arrives the frame
   after entering. A game that must restore before entering uses
   `StartChoice::Ask` and continues itself with `SaveSlots::newest_loadable`.
-- No menus: save and load UI is the game's.
+- **A save or load menu:** list the slots (`SaveSlots::list`), decode them,
+  build the rows with `save_rows` or `load_rows` and show them in a
+  `gt_settings` dialog (or your own); send `SaveTo` or `LoadFrom` on its
+  `DialogChosen`. The crates do not know each other: your system wires them.
 
 ### `gt_camera`: orbit rig
 
