@@ -20,7 +20,7 @@ mod wav;
 mod wind;
 
 pub use clip::{once, render, seamless};
-pub use effects::{Note, door, engine, ready_signal, step, voice};
+pub use effects::{Note, door, engine, menu_confirm, menu_tick, ready_signal, step, voice};
 pub use fire::{Burst, boom, burst};
 pub use footsteps::{Heel, Surface, Texture, Tread, footstep};
 pub use gusts::{Cadence, Family, GustBank, GustScheduler, Gusted};
