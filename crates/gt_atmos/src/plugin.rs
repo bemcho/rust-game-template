@@ -412,19 +412,36 @@ mod tests {
 
     const FRAME: Duration = Duration::from_nanos(16_666_667);
 
+    /// A game's own day: nothing in it equals the defaults the clock tests could hide behind.
+    fn own_day() -> Atmos {
+        Atmos {
+            seconds_per_hour: 30.0,
+            start_hour: 9.0,
+            ..Atmos::default()
+        }
+    }
+
     /// The plugin with manual time, as an app with nothing else.
-    fn headless() -> App {
+    fn headless_with(atmos: Atmos) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<ScatteringMedium>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
-            .add_plugins(AtmosPlugin::default());
+            .add_plugins(AtmosPlugin::new(atmos));
         app
+    }
+
+    fn headless() -> App {
+        headless_with(Atmos::default())
     }
 
     /// Started, and past Bevy's first update, whose delta is zero.
     fn started() -> App {
-        let mut app = headless();
+        started_with(Atmos::default())
+    }
+
+    fn started_with(atmos: Atmos) -> App {
+        let mut app = headless_with(atmos);
         app.world_mut()
             .run_system_once(start_clock)
             .expect("start_clock runs");
@@ -489,13 +506,13 @@ mod tests {
 
     #[test]
     fn start_clock_sets_the_start() {
-        let mut app = headless();
+        let mut app = headless_with(own_day());
         app.world_mut()
             .run_system_once(start_clock)
             .expect("start_clock runs");
         let atmos = *app.world().resource::<Atmos>();
         let clock = *app.world().resource::<WorldClock>();
-        assert_eq!(clock, WorldClock::at(6.25));
+        assert_eq!(clock, WorldClock::at(9.0));
         assert_eq!(*app.world().resource::<Weather>(), atmos.weather(&clock));
         let wind = app.world().resource::<Wind>();
         assert_eq!(wind.velocity, Vec2::ZERO);
@@ -504,18 +521,18 @@ mod tests {
 
     #[test]
     fn the_clock_runs_at_its_rate_and_stands_held() {
-        let mut app = started();
+        let mut app = started_with(own_day());
         let start = hours(&app);
         app.update();
         let dt = frame_secs(&app);
         assert!(dt > 0.0, "the warm-up is over");
-        assert_eq!(hours(&app), start + dt * 1.0 / 60.0);
+        assert_eq!(hours(&app), start + dt * 1.0 / 30.0);
 
         app.insert_resource(ClockRate(40.0));
         let before = hours(&app);
         app.update();
         let dt = frame_secs(&app);
-        assert_eq!(hours(&app), before + dt * 40.0 / 60.0);
+        assert_eq!(hours(&app), before + dt * 40.0 / 30.0);
 
         app.world_mut().resource_mut::<WorldClock>().hold();
         let held = hours(&app);

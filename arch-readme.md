@@ -1415,9 +1415,8 @@ whose types do not mix.
   camera marked `SkyCamera`. Take the marker off a camera to fix its exposure and
   fog (an interior); give it back when it leaves.
 - **Exact numbers.** The blends and the veer follow glam's order of operations, the
-  gust's length and peak the monotonic one; a test compares each helper with glam
-  bit for bit, so a game that recorded its numbers before moving to the crate
-  gets the same ones.
+  gust's length and peak the monotonic one; a test compares the glam-order helpers
+  and the sky's light law with glam's own, bit for bit.
 - **What the game supplies:** the numbers (`Atmos`), the spawn, the pause, the
   time-lapse key, the interiors and every consumer (HUD, lamps, surfaces, sounds).
 

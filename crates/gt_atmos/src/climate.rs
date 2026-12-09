@@ -11,6 +11,7 @@ use crate::wetness::{Ramp, level};
 /// Days in a week: each one holds one spell of bad weather.
 pub const WEEK: i32 = 7;
 
+/// What the sky is doing: how much cloud, and whether it rains.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sky {
     Clear,
