@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn pins_write_todays_lines() {
-        // Review Focus 6: Roadside's save text, byte for byte.
+        // Review Focus 6: the save text of the game the pins came from, byte for byte.
         let mut pins = Pins::default();
         pins.place([-512.5, 80.25], "camp by the \\ well");
         pins.place([30.0, -7.0], "");
