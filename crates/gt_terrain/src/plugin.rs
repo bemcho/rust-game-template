@@ -6,6 +6,9 @@ mod chunks;
 mod ground;
 mod load;
 
+#[cfg(test)]
+mod glam_order;
+
 use std::sync::Arc;
 
 use bevy::asset::AssetEventSystems;
