@@ -24,7 +24,7 @@ The doc comments there are the reference; this is the map.
 |---|---|
 | Plugins | `AgentPlaytestPlugin { enabled, active_in, ready_line }` (`new(active_in)`), `FrameTracePlugin { path, columns, header, active_in, warnings }` |
 | Hooks | `active_in` (your state value); `TraceColumns::set(name, value)` fills a column before the `FrameTraceSystems` set |
-| Also | `QUIT_SHORTCUT_LINE`, `DEFAULT_READY_LINE`, `csv_header`, `csv_row` |
+| Also | `QUIT_SHORTCUT_LINE`, `DEFAULT_READY_LINE`, `csv_header`, `csv_row`; `golden` (`print_recording`, `read_fixture`, `assert_lines_match`, `parse_rows`, `assert_rows_match`, `fnv1a`); `dump` (native: `source_commit`, `csv_with_source`) |
 | Flags | `--agent-playtest`, `--trace-frames <FILE>` |
 
 - `ready_line` is logged on entering `active_in`, with or without
@@ -35,6 +35,12 @@ The doc comments there are the reference; this is the map.
 - The writer runs in `Last`, in `FrameTraceSystems`. Fill your columns in an
   earlier schedule, or in `Last` with `.before(FrameTraceSystems)`; a cell
   filled after it lands in the next row.
+- **Golden traces.** Before moving code into a crate, record what it does: an
+  `#[ignore]` test prints `print_recording(tag, rows)`, the fixture is cut from
+  its log with `grep -h '^TRACE <tag> ' | cut -d' ' -f3-` and committed, and a
+  test compares every run with `read_fixture` and `assert_lines_match` (exact)
+  or `parse_rows` and `assert_rows_match` (your tolerances, your NaN rule).
+  After the move only the code that reads the old or new types changes.
 
 ### `gt_gpu`: know the GPU, stay within the frame budget
 
