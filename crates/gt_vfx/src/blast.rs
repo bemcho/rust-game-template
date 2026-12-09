@@ -4,6 +4,40 @@
 /// Fire and smoke each have this many stages: a part moves on to the next as it ages.
 pub const STAGES: usize = 5;
 
+/// Puffs, sparks and pieces in one blast.
+pub(crate) const FIRE: u32 = 16;
+pub(crate) const SPARKS: u32 = 28;
+pub(crate) const DEBRIS: u32 = 9;
+pub(crate) const SMOKE: u32 = 14;
+/// The longest any part of a blast lasts: the smoke's life after its delay.
+pub(crate) const LONGEST: f32 = 9.5;
+pub(crate) const GRAVITY: f32 = 9.8;
+/// Seconds between a wreck's wisps, the shortest and the longest: sparse,
+/// a tell for the eye that lingers, not a fire.
+pub(crate) const SMOULDER_EVERY: (f32, f32) = (7.0, 19.0);
+/// Sparks in a wisp.
+pub(crate) const WISP_SPARKS: u32 = 3;
+
+/// What one part of a blast is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mote {
+    Fire,
+    Smoke,
+    Spark,
+    Debris,
+}
+
+/// A part's material stage at `progress` of its life, of `stages`.
+pub(crate) fn stage_at(progress: f32, stages: usize) -> usize {
+    ((progress * stages as f32) as usize).min(stages - 1)
+}
+
+/// The flash's strength `age` seconds in: it fades as a square, to nothing at `fade`.
+pub(crate) fn flash_strength(peak: f32, fade: f32, age: f32) -> f32 {
+    let left = (1.0 - age / fade).max(0.0);
+    peak * left * left
+}
+
 /// A linear colour times a strength, in nits: an additive emissive.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glow {
@@ -296,5 +330,21 @@ mod tests {
         let mut look = BlastLook::default();
         look.smoke[0].alpha = 1.5;
         named(look, "smoke[0].alpha");
+    }
+
+    #[test]
+    fn stages_split_a_life_in_fifths() {
+        assert_eq!(stage_at(0.0, 5), 0);
+        assert_eq!(stage_at(0.2, 5), 1);
+        assert_eq!(stage_at(0.99, 5), 4);
+        assert_eq!(stage_at(1.0, 5), 4);
+    }
+
+    #[test]
+    fn the_flash_fades_as_a_square_to_nothing() {
+        assert_eq!(flash_strength(100.0, 0.7, 0.0), 100.0);
+        assert!((flash_strength(100.0, 0.7, 0.35) - 25.0).abs() < 1e-4);
+        assert_eq!(flash_strength(100.0, 0.7, 0.7), 0.0);
+        assert_eq!(flash_strength(100.0, 0.7, 2.0), 0.0);
     }
 }

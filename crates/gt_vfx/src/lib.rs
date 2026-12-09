@@ -7,8 +7,9 @@ mod deform;
 mod hash;
 mod plugin;
 
-pub use blast::{BlastLook, FlashLook, Glow, Haze, STAGES, Shard};
+pub use blast::{BlastLook, FlashLook, Glow, Haze, Mote, STAGES, Shard};
 pub use hash::{mix, unit};
 pub use plugin::{
-    Bounds, Deformation, Footprint, VertexData, deformed_mesh, sag, scorch, squash, twist,
+    Blast, BlastRoot, Bounds, Deformation, Footprint, Particle, Smoulder, VertexData, VfxPlugin,
+    VfxSystems, clear_blasts, deformed_mesh, sag, scorch, squash, twist,
 };
