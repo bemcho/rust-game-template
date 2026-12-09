@@ -9,14 +9,18 @@ use std::sync::{Arc, OnceLock};
 
 use crate::flat::{chebyshev, clamp_index, length2, lerp, normalize3};
 
-/// How far a ratio of two lengths may be from a whole number.
-const WHOLE_TOLERANCE: f32 = 1e-3;
-
 /// How open ground is cut. Lengths in metres; the lattices are anchored at the origin.
 ///
 /// Fine tiles cover `±fine_reach()` along x and z. Every tile line (a multiple of `tile`)
 /// is drawn as the straight segment between the vertices of the coarser ring beside it,
 /// so that a fine tile meets a coarse one with no crack.
+///
+/// That rule matches a vertex of one ring to another's by its position, compared exactly in
+/// `f32` (`at % tile == 0.0`, a whole `coarse` step), so every length must be a binary
+/// fraction (a whole number of 1/1024 m) and `tile / cells`, `tile / coarse` and
+/// `tile / far` whole numbers exactly in `f32`; [`Rings::validate`] rejects any other. A
+/// decimal length such as 2.4 m puts a fine tile's last column a last bit off the next
+/// tile's first, and the two tiles crack apart.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rings {
     /// The side of a tile; fine and coarse tiles meet on its multiples.
@@ -34,9 +38,12 @@ pub struct Rings {
 }
 
 impl Rings {
-    /// Checks that the lengths are positive and finite, `cells` and `fine_tiles` at least 1,
-    /// `coarse` a whole number of fine cells and `tile` a whole number of `coarse` and of
-    /// `far` cells. The error names the field and its value ("Rings.cells ...").
+    /// Checks that the lengths are positive, finite and binary fractions (a whole number of
+    /// 1/1024 m), `cells` and `fine_tiles` at least 1, `fine()` exactly `tile / cells`, and
+    /// `coarse` and `tile` exactly a whole number of the ring below them (`tile` also of
+    /// `far`). The rings' vertices are matched by comparing positions exactly in `f32`, so
+    /// a length or ratio that is only nearly whole cracks. The error names the field and
+    /// its value ("Rings.cells ...").
     pub fn validate(&self) -> Result<(), String> {
         for (name, value) in [
             ("tile", self.tile),
@@ -60,6 +67,26 @@ impl Rings {
             return Err(format!(
                 "Rings.fine_tiles must be at least 1, not {}",
                 self.fine_tiles
+            ));
+        }
+        for (name, value) in [
+            ("tile", self.tile),
+            ("coarse", self.coarse),
+            ("far", self.far),
+            ("fine", self.fine()),
+        ] {
+            if (value * 1024.0).fract() != 0.0 {
+                return Err(format!(
+                    "Rings.{name} {value} must be a binary fraction, a whole number of 1/1024 m"
+                ));
+            }
+        }
+        if self.fine() * self.cells as f32 != self.tile {
+            return Err(format!(
+                "Rings.fine {} must be Rings.tile {} / Rings.cells {} exactly",
+                self.fine(),
+                self.tile,
+                self.cells
             ));
         }
         whole_multiple(("coarse", self.coarse), ("fine", self.fine()))?;
@@ -615,10 +642,12 @@ impl OpenGround {
     }
 }
 
-/// Checks that `whole` is one or more times `part`.
+/// `whole` must be a whole number of `part`s, exactly in `f32`: the rings' vertices are
+/// matched by comparing their positions bit for bit, so a ratio that is only nearly whole
+/// leaves a tile line short of the next tile's vertices.
 fn whole_multiple(whole: (&str, f32), part: (&str, f32)) -> Result<(), String> {
     let ratio = whole.1 / part.1;
-    if ratio.round() >= 1.0 && (ratio - ratio.round()).abs() <= WHOLE_TOLERANCE {
+    if ratio.is_finite() && ratio >= 1.0 && ratio == ratio.round() {
         return Ok(());
     }
     Err(format!(
@@ -665,6 +694,28 @@ mod tests {
             "Rings.coarse",
         );
         bad(Rings { far: 12.0, ..RINGS }, "Rings.far");
+        // Nearly whole ratios, on a spacing that is no binary fraction: the coarse
+        // lattice misses the tile lines (0, 4.0005, ..., 16.002).
+        bad(
+            Rings {
+                coarse: 4.0005,
+                ..RINGS
+            },
+            "Rings.coarse",
+        );
+        // Whole ratios (coarse / fine 5, tile / coarse 10), but a fine spacing of 2.4 m:
+        // a fine tile's last column lands at 120.00001, off the next tile's first, and the
+        // two tiles crack.
+        bad(
+            Rings {
+                tile: 120.0,
+                cells: 50,
+                coarse: 12.0,
+                far: 24.0,
+                ..RINGS
+            },
+            "Rings.fine",
+        );
         assert_eq!(RINGS.validate(), Ok(()));
     }
 

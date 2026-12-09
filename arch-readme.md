@@ -254,7 +254,9 @@ faster per query, and the two can differ in the last bit on the same function
 - `Rings` cuts the ground: fine tiles near the middle, a coarse ring round
   them and a far ring out to the horizon. Every tile line is drawn as the
   segment between the coarser ring's vertices, so a fine tile meets a coarse
-  one with no crack.
+  one with no crack. Those vertices are matched bit for bit, so
+  `Rings::validate` (which `OpenGround::new` calls) demands binary fractions
+  and exactly whole ratios, and rejects a decimal ring spacing.
 - `Rings::surface_height` is the drawn height anywhere: the fine lattice
   within `fine_reach()`, else the coarse one, and the far one where the larger
   of |x| and |z| is more than `far_from` while `stitch` takes the far step
