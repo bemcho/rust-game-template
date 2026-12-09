@@ -14,8 +14,9 @@ mod walker;
 
 pub use pillar::{Pillar, PillarRules, Upright};
 pub use plugin::{
-    CollisionPlugin, CollisionStats, CollisionSystems, Pillars, Separation, Solid, SolidIndex,
-    SolidsChanged, Unit, UnitIndex, posed_pillars,
+    CollisionPlugin, CollisionStats, CollisionSystems, Pillars, Roll, Separation, Solid,
+    SolidIndex, SolidsChanged, Surroundings, Unit, UnitIndex, WalkIntent, Walked, Walker,
+    posed_pillars,
 };
 pub use shape::{Footprint, Shape};
 pub use units::SeparationRules;
