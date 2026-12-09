@@ -4,7 +4,12 @@
 //! sky's lights and the camera.
 
 mod clock;
+mod light;
+mod noise;
+mod sun;
 mod wetness;
 
 pub use clock::Clock;
+pub use light::{SkyLight, SkyLook};
+pub use sun::SunPath;
 pub use wetness::{Ramp, level};
