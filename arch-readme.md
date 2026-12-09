@@ -124,9 +124,10 @@ The doc comments there are the reference; this is the map.
   after entering. A game that must restore before entering uses
   `StartChoice::Ask` and continues itself with `SaveSlots::newest_loadable`.
 - **A save or load menu:** list the slots (`SaveSlots::list`), decode them,
-  build the rows with `save_rows` or `load_rows` and show them in a
-  `gt_settings` dialog (or your own); send `SaveTo` or `LoadFrom` on its
-  `DialogChosen`. The crates do not know each other: your system wires them.
+  build the rows with `save_rows` or `load_rows` and show them in a list of
+  your own (`gt_settings`' `DialogState` runs the cursor and the yes/no
+  question, `menu_keys` reads the keys); send `SaveTo` or `LoadFrom` on the
+  chosen row. The crates do not know each other: your system wires them.
 
 ### `gt_camera`: orbit rig
 
@@ -309,7 +310,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
-| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`; for a list's logic of your own, `DialogState` (`input`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
@@ -1540,7 +1541,7 @@ whose types do not mix.
   that tumble, bounce back up at 0.3 of their fall, losing half their slide and spin, and settle; 14 smoke puffs that rise,
   spread and thin for up to 9.5 s. One kit of two meshes and a dozen materials is shared by every
   blast. Each blast is numbered from 1 per run, and the number seeds every part. A `Smoulder` on
-  a wreck (with a `GlobalTransform` and a `Visibility`; it smoulders only while seen) gives off a
+  a wreck (with a `GlobalTransform` and a `Visibility`; it smoulders only while its inherited visibility is on) gives off a
   wisp, three sparks and a puff, every 7 to 19 s. Without `Assets<Mesh>` and `Assets<StandardMaterial>` (a headless test) there
   is no kit, and blasts are drained.
 - **What the game supplies.** The ground (`ground` is called once per part per frame, so it must

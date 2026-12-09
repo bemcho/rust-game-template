@@ -127,8 +127,8 @@ impl CaptureStart {
     }
 }
 
-/// The keys every menu reads: the settings screen's and the dialogs'. A game's
-/// own list may read them too.
+/// The keys every menu reads: the settings screen's. A game's own list (one
+/// run by `DialogState`, say) may read them too.
 ///
 /// This frame's new presses, in this order: the arrows, Tab (`Previous` while
 /// either Shift is held, else `Next`), Enter or `NumpadEnter`, Escape, Delete.

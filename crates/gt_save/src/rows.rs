@@ -15,6 +15,7 @@ pub enum SlotRow<T> {
 }
 
 impl<T> SlotRow<T> {
+    /// The slot this row stands for, whichever kind of row it is.
     pub fn slot(&self) -> Slot {
         match self {
             Self::Continue(_, slot) | Self::Saved(slot, _) | Self::Empty(slot) => *slot,
