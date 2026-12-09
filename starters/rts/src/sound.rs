@@ -170,7 +170,7 @@ fn mix_voice(add: On<Add<Loudness>>, voices: Query<&Loudness>, mut commands: Com
 #[cfg(test)]
 mod tests {
     use bevy::asset::AssetPlugin;
-    use bevy::input::ButtonState;
+    use bevy::input::{ButtonState, InputPlugin};
     use gt_camera::Orbit;
     use gt_settings::{MenuMove, MenuMoved};
     use gt_sound::{SoundStats, Voice};
@@ -179,6 +179,7 @@ mod tests {
     use crate::input::Selected;
     use crate::input::tests::{app as input_app, click, frame, mouse, point, unit};
     use crate::play::tests::{app as play_app, run};
+    use crate::settings_plugin;
     use crate::sites::PAD;
     use crate::spawn::{SPACING, spots};
     use crate::tests::{Scratch, key};
@@ -194,6 +195,19 @@ mod tests {
     /// The input tests' app, with sound.
     fn app(scratch: &Scratch) -> App {
         with_sound(input_app(scratch))
+    }
+
+    /// The script tests' app, with the settings the game always has (the menu
+    /// cue reads them) on a scratch file, and with sound.
+    fn script_app(scratch: &Scratch, script: &str) -> App {
+        let file = scratch.0.join("settings.txt");
+        let args = ["rts", "--settings", file.to_str().expect("UTF-8")];
+        let mut app = play_app(script);
+        app.add_plugins((
+            InputPlugin,
+            settings_plugin(args.map(String::from).to_vec()),
+        ));
+        with_sound(app)
     }
 
     /// The cues whose voices started since the last call. The voices are removed,
@@ -293,7 +307,8 @@ mod tests {
 
     #[test]
     fn a_wander_plays_one_order_cue() {
-        let mut app = with_sound(play_app("0 spawn 250 0 0; 1 wander"));
+        let scratch = Scratch::new("cue-wander");
+        let mut app = script_app(&scratch, "0 spawn 250 0 0; 1 wander");
         assert_eq!(run(&mut app, 12).len(), 3);
         // A unit already at its place may have arrived: that depends on when
         // its plan was done.
@@ -304,7 +319,8 @@ mod tests {
 
     #[test]
     fn the_script_builds_razes_and_refuses_as_the_keys_do() {
-        let mut app = with_sound(play_app("0 build 10 10 8 4; 0.5 raze 10 10; 1 order 0 0"));
+        let scratch = Scratch::new("cue-script");
+        let mut app = script_app(&scratch, "0 build 10 10 8 4; 0.5 raze 10 10; 1 order 0 0");
         run(&mut app, 1);
         assert_eq!(played(&mut app), [CueKind::Build]);
         run(&mut app, 6);
