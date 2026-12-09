@@ -1064,6 +1064,62 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   app.add_systems(PostUpdate, see_through_the_overlay.after(CutsceneSystems::Roll));
   ```
 
+### `gt_ragdoll`: a physical body for a skinned character
+
+| | |
+|---|---|
+| Data | `RagdollBody { bones, parts, contacts, brace, face_up, face_down }` with `RagdollPart`, `PartShape`, `JointLimit`, `PartKind`, `ContactSample`, `GetUpKey`; `humanoid()`, `is_valid()`, `layers(part)` |
+| Rules | `RagdollRules` (density, inertia, damping, sleep, contact, the hit's bounds), `RestRules`; the defaults suit a human |
+| Body (no plugin) | `Ragdoll`: `resolve`, `body`, `rules`, `bodies`, `metrics`, `set_metrics`; pose: `bind_pose`, `current_pose`, `brace_pose`, `write_pose`; fall: `activate`, `sample`, `measure_floor`, `hips`, `body_basis`, `speed`, `supported`, `rest_pose`, `rest_pose_change`, `rest_diagnostics`, `teardown`; rise: `recovery_pose`, `align_recovery_support`, `align_rise_to_ground`, `recovery_points`, `recovery_clearance`. `RagdollMetrics` |
+| Rest | `RestWindow`: `new(rules)`, `observe`, `elapsed`, `anchor` |
+| Get-up | `getup_facing(basis)`: face up or down, and the yaw to stand at |
+| Flags | none |
+
+`humanoid()` takes Rigify-style bone names (`hips`, `thigh.L`) on a body about
+one model unit tall; another skeleton is another `RagdollBody`. Part 0 must be
+on bone 0, the pelvis, and every later part must hang from an earlier one
+(`resolve` panics on a body that is not valid). Collision layers are per part
+index, so two ragdolls physical at once partly pass through each other.
+
+**What the game supplies:**
+
+- A model whose descendants carry the body's bone names, resolved while it is
+  still in bind pose: the joint axes are measured from it.
+- Avian's `PhysicsPlugins` in the schedule it wants, at a fixed rate (Roadside:
+  `FixedPostUpdate`, 120 Hz, 6 substeps).
+- Its world's colliders on membership bit 0, with filters that include the parts'
+  bits (1 to the number of parts): Avian needs each side to accept the other, or
+  the parts fall through. Avian's default layers do both.
+- Its ground as height functions, for `measure_floor` and `align_rise_to_ground`.
+
+**The lifecycle, Roadside's recipe.** The crate has no system: the game decides
+who falls and stands.
+
+1. Bind (`Ragdoll::resolve`) when the character's scene is ready.
+2. Capture an evaluated idle with `current_pose`, as the target of the rise.
+3. Knock down after animation and every pose overlay, before transform
+   propagation: `activate` with the velocity the character's controller
+   accepted, zero after a teleport.
+4. Stop the clips, and hold off every other writer of those bones.
+5. `sample` after the solver's last set (`PhysicsSystems::Last`), once a tick.
+6. Each frame, `write_pose` with the fixed clock's overstep fraction, and move
+   the gameplay root under `hips`.
+7. `RestWindow::observe` each tick; after 0.15 s at rest the character is
+   settling, after 0.6 s it may rise.
+8. Find a clear place to stand and turn the root there with `getup_facing`
+   of `body_basis`; then `write_pose(1.0)` onto the moved root, keep
+   `current_pose` as the start of the rise, and `teardown`.
+9. Each frame step the rise in samples of 1/120 s (at most 0.25 s):
+   `recovery_pose`, `align_rise_to_ground`, then check `recovery_points` and
+   `recovery_clearance` against solids.
+10. A blocked sample restores the last clear pose and calls `activate` with no
+    velocity.
+11. At the end restore the idle and resume the clips.
+
+**Avian.** One Avian in the workspace, default features off; the crate takes
+`3d`, `parry-f32` and `xpbd_joints`. A game pins the same Avian, or it builds two
+whose types do not mix.
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings, walkers of its own and the load test, built on
@@ -1309,6 +1365,8 @@ update the `keep` pattern.
   what a `MapClicked` does.
 - Your scenes, the skip key and the hint text, what is held while one plays,
   and what happens on `CutsceneEnded`.
+- Your falling bodies: the `RagdollBody`, the systems running the ragdoll's
+  lifecycle, the world's collision layers and the ground's height function.
 - Your own plugins, content and menus.
 
 ## UI layers and input
@@ -1432,6 +1490,14 @@ cargo clippy -p gt_collision --all-targets --features gizmos -- -D warnings
 cargo test -p gt_collision --features gizmos
 ```
 
+`gt_ragdoll` uses Avian, whose release for a new Bevy may come later than Bevy's.
+Move `avian3d` in `[workspace.dependencies]` to that release. If there is none
+yet, the upgrade commit adds `exclude = ["crates/gt_ragdoll"]` to `[workspace]`
+and removes the `avian3d` line, and says so under What broke; a later commit
+undoes both. Games that use the crate stay on the last rev with it meanwhile.
+After a new Avian, `cargo test -p gt_ragdoll` tells whether its joint frames
+moved (`avatar_impact_xpbd_axis_remap`, the swing-twist and hinge tests).
+
 ### What broke
 
 Nothing yet: no upgrade since the template was built on 0.20.1.
@@ -1455,6 +1521,7 @@ a crate this small costs the same.
 | `cargo test --workspace --no-run`, warm | 5.0 s |
 | `pwq check`, the repo's first queue job (cold queue checkout) | 575 s |
 | `pwq gate`, the next job (warm queue checkout) | 22 s (fmt, clippy and all 127 tests) |
+| `pwq gate` test build the first time `gt_ragdoll` brought Avian in (2026-12-09, warm queue cache; a second gate with only that crate edited: 4 s) | 523 s |
 
 What this means:
 

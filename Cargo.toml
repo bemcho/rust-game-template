@@ -13,6 +13,10 @@ ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 # Names `DeviceType`, which Bevy does not re-export; keep on Bevy's wgpu version.
 wgpu-types = { version = "30", default-features = false }
+# Physics for gt_ragdoll alone. Each Avian release follows one Bevy minor: see "How to
+# upgrade Bevy" in arch-readme.md. No default features: `parallel` changes a game's solver
+# order, and the debug renderer, picking and scenes are a game's choice.
+avian3d = { version = "0.8.0", default-features = false }
 
 # --- Release build: prioritize runtime speed (shipping). ---
 [profile.release]
