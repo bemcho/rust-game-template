@@ -3,8 +3,11 @@
 
 mod actions;
 mod audio;
+#[cfg(feature = "screen")]
+mod dialog;
 mod display;
 mod keys;
+mod menu_sound;
 #[cfg(feature = "screen")]
 mod screen;
 
@@ -19,6 +22,7 @@ use bevy::window::WindowResized;
 
 use crate::args::flag_value;
 use crate::bindings::{ActionDef, BindingTable, RebindError};
+use crate::dialog::MenuMove;
 use crate::file;
 use crate::folder::data_folder;
 use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key};
@@ -27,6 +31,11 @@ use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};
 pub use audio::{BaseVolume, ManualVolume, VolumeChannel};
 use audio::{apply_volumes, set_pending_volumes};
+#[cfg(feature = "screen")]
+pub use dialog::{
+    Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogDelete, DialogHint, DialogPanel,
+    DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle, TextLook,
+};
 use display::{
     HeldSize, WindowOutdated, apply_held_size, apply_keep_display, apply_set_display,
     apply_to_window, revert_display,
@@ -36,6 +45,7 @@ pub use display::{
 };
 pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name, menu_keys};
 use keys::{binding_name, parse_binding};
+pub use menu_sound::{MenuSoundPlugin, MenuSoundSystems, MenuSounds};
 #[cfg(feature = "screen")]
 pub use screen::{ScreenStyle, ScreenTexts};
 
@@ -108,6 +118,15 @@ pub struct OpenSettings;
 /// screen if it likes.
 #[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingsClosed;
+
+/// The focus moved in a menu: the settings screen's rows and tabs, and a
+/// dialog's rows and answers. Written only when the choice changed, never in the
+/// frame a menu opens. Nothing here plays: the game gives each [`MenuMove`] its
+/// cue.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuMoved {
+    pub kind: MenuMove,
+}
 
 /// In `PreUpdate`: `Apply` after Bevy's input, then `Actions`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -532,6 +551,7 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             .add_message::<Rebound<A>>()
             .add_message::<OpenSettings>()
             .add_message::<SettingsClosed>()
+            .add_message::<MenuMoved>()
             .init_resource::<Actions<A>>()
             .configure_sets(
                 PreUpdate,

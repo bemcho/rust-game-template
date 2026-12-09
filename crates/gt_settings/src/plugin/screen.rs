@@ -15,12 +15,14 @@ use bevy::window::{Monitor, OnMonitor, PrimaryMonitor, PrimaryWindow};
 
 use super::display::window_monitor;
 use super::{
-    Binding, Bindings, Capture, CaptureStart, KeepDisplay, OpenSettings, PendingDisplay, Rebind,
-    RevertDisplay, SetDisplay, SetPreset, SetVolume, Settings, SettingsClosed, SettingsOpen,
-    display_choices, display_name, menu_keys,
+    Binding, Bindings, Capture, CaptureStart, KeepDisplay, MenuMoved, OpenSettings, PendingDisplay,
+    Rebind, RevertDisplay, SetDisplay, SetPreset, SetVolume, Settings, SettingsClosed,
+    SettingsOpen, display_choices, display_name, menu_keys,
 };
 use crate::dialog::MenuKey;
-use crate::menu::{DisplayChoices, Effect, Menu, MenuInput, MenuTexts, Row, RowKind, Tab};
+use crate::menu::{
+    DisplayChoices, Effect, Focus, Menu, MenuInput, MenuTexts, Row, RowKind, Tab, moved,
+};
 use crate::values::PixelSize;
 
 /// Over the game's own UI.
@@ -219,9 +221,17 @@ struct Outbox<'w, A: Send + Sync + 'static> {
     rebind: MessageWriter<'w, Rebind<A>>,
     keep: MessageWriter<'w, KeepDisplay>,
     revert: MessageWriter<'w, RevertDisplay>,
+    focus: MessageWriter<'w, MenuMoved>,
 }
 
 impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
+    /// Says what an input moved, if it moved anything.
+    fn focus_moved(&mut self, before: Focus, after: Focus) {
+        if let Some(kind) = moved(before, after) {
+            self.focus.write(MenuMoved { kind });
+        }
+    }
+
     /// The effects that are messages; the screen carries out the others.
     fn send(&mut self, effect: Effect<A, Binding>) {
         match effect {
@@ -427,7 +437,9 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         .chain(clicked.into_iter().flat_map(Target::inputs));
     for input in inputs {
         screen.redraw = true;
+        let before = screen.menu.focus();
         let effects = screen.menu.input(input);
+        outbox.focus_moved(before, screen.menu.focus());
         if !carry_out(screen, effects, &mut outbox, &mut commands) {
             return;
         }
@@ -832,6 +844,7 @@ mod tests {
         SettingsPlugin,
     };
     use super::*;
+    use crate::dialog::MenuMove;
     use crate::values::{DisplayMode, DisplaySettings};
 
     /// The app after its first frame, with the screen, counting `SettingsClosed`.
@@ -842,8 +855,26 @@ mod tests {
     fn screen_app_with(plugin: SettingsPlugin<TestAction>) -> App {
         let mut app = app(plugin);
         app.init_resource::<Closed>()
-            .add_systems(Update, count_closed);
+            .init_resource::<Moves>()
+            .add_systems(
+                Update,
+                (count_closed, collect_moves.after(run_screen::<TestAction>)),
+            );
         app
+    }
+
+    /// What the screen said moved, collected every frame. Ordered after the
+    /// screen, so that what a one-frame click said is in by the frame's end.
+    #[derive(Resource, Default)]
+    struct Moves(Vec<MenuMove>);
+
+    fn collect_moves(mut moves: ResMut<Moves>, mut messages: MessageReader<MenuMoved>) {
+        moves.0.extend(messages.read().map(|message| message.kind));
+    }
+
+    /// What the screen said moved, and forgets it.
+    fn moves(app: &mut App) -> Vec<MenuMove> {
+        std::mem::take(&mut app.world_mut().resource_mut::<Moves>().0)
     }
 
     #[derive(Resource, Default)]
@@ -1110,6 +1141,65 @@ mod tests {
             Binding::Key(KeyCode::KeyJ)
         );
         assert!(is_open(&mut app));
+    }
+
+    #[test]
+    fn the_screen_says_nothing_when_it_opens() {
+        let scratch = Scratch::new("the_screen_says_nothing_when_it_opens");
+        let mut app = screen_app(&scratch);
+        // The press that opened it is in the opening frame, and is not its own.
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+        open(&mut app);
+        app.update();
+        assert!(moves(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_key_that_lit_another_row_says_step_and_a_wrap_says_it_too() {
+        let scratch = Scratch::new("a_key_that_lit_another_row_says_step_and_a_wrap_says_it_too");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(moves(&mut app), [MenuMove::Step]);
+        // From the first row up round to the last.
+        tap(&mut app, KeyCode::ArrowUp);
+        tap(&mut app, KeyCode::ArrowUp);
+        assert_eq!(moves(&mut app), [MenuMove::Step; 2]);
+    }
+
+    #[test]
+    fn changing_a_value_moves_no_focus() {
+        let scratch = Scratch::new("changing_a_value_moves_no_focus");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        tap(&mut app, KeyCode::ArrowRight);
+        tap(&mut app, KeyCode::ArrowLeft);
+        assert!(shows(&mut app, "windowed"));
+        assert!(moves(&mut app).is_empty());
+    }
+
+    #[test]
+    fn another_tab_says_tab_by_key_and_by_click_and_the_same_tab_nothing() {
+        let scratch = Scratch::new("another_tab_says_tab_by_key_and_by_click");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(moves(&mut app), [MenuMove::Tab]);
+        click(&mut app, Target::Tab(Tab::Graphics));
+        assert_eq!(moves(&mut app), [MenuMove::Tab]);
+        click(&mut app, Target::Tab(Tab::Graphics));
+        assert!(moves(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_click_that_selected_another_row_says_step() {
+        let scratch = Scratch::new("a_click_that_selected_another_row_says_step");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        click(&mut app, Target::Row(1));
+        assert_eq!(moves(&mut app), [MenuMove::Step]);
+        click(&mut app, Target::Row(1));
+        assert!(moves(&mut app).is_empty());
     }
 
     #[derive(Resource, Default)]

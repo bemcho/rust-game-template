@@ -177,6 +177,16 @@ stood. The raze's smoke may also show where a razed building stood in rts-route'
 `removed` and in the `moved` shots of rts-sound and rts-sound-muted: judge those
 against the last pass with that in mind.
 
+The settings screen's ticks (`gt_settings`' `MenuSoundPlugin`, with `gt_synth`'s
+`menu_tick`) are not in the `rts-sound` walk as it stands: it never opens the
+screen, so its `game.wav` check is unchanged. The recipe to prove them, run by
+hand in a `walk-rts-sound-menu` folder (unproven so far): the `rts-sound` command
+with `--units 0` and no `--script`, and the inputs `sleep:6 key:Escape:0.1 sleep:1
+key:Down:0.1 sleep:0.5 key:Down:0.1 sleep:0.5 key:Tab:0.1 sleep:1`. Then
+`game.wav` holds three short ticks after the screen opened (Down, Down, Tab) and
+none as it opened; with `volume.master = 0` in the settings file
+(`rts-sound-muted`'s way) it is silent.
+
 `rts-intro`, also in `pwq.json`, is the one walk with the intro. Its shots:
 `intro-card` the black title card, `intro-town` the letterbox over the town and
 its NPCs with its caption and neither HUD nor minimap, `intro-skipped` (after

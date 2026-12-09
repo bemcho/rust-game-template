@@ -189,6 +189,45 @@ fn up_and_down_skip_headers_and_wrap() {
     assert_eq!(selected_label(&menu), "Jump");
 }
 
+/// What an input moved: the focus before it and after it.
+fn moved_by(menu: &mut Menu<u8, char>, input: MenuInput) -> Option<MenuMove> {
+    let before = menu.focus();
+    menu.input(input);
+    moved(before, menu.focus())
+}
+
+#[test]
+fn a_tab_or_a_row_moves_the_focus_and_a_changed_value_does_not() {
+    let mut menu = open();
+    assert_eq!(moved_by(&mut menu, MenuInput::Down), Some(MenuMove::Step));
+    assert_eq!(moved_by(&mut menu, MenuInput::Right), None);
+    assert_eq!(moved_by(&mut menu, MenuInput::Delete), None);
+    assert_eq!(moved_by(&mut menu, MenuInput::Select(1)), None);
+    assert_eq!(
+        moved_by(&mut menu, MenuInput::Select(2)),
+        Some(MenuMove::Step)
+    );
+    assert_eq!(moved_by(&mut menu, MenuInput::NextTab), Some(MenuMove::Tab));
+    assert_eq!(moved_by(&mut menu, MenuInput::Tab(Tab::Audio)), None);
+    assert_eq!(
+        moved_by(&mut menu, MenuInput::Tab(Tab::Graphics)),
+        Some(MenuMove::Tab)
+    );
+    // A tab that is not offered is not shown.
+    let mut bare = open_with(&values(), &BindingTable::new(vec![], vec!['!']).unwrap());
+    assert_eq!(moved_by(&mut bare, MenuInput::Tab(Tab::Controls)), None);
+}
+
+#[test]
+fn keep_and_revert_move_between_them_without_wrapping() {
+    let mut menu = open();
+    menu.confirming(true);
+    // Revert is selected first.
+    assert_eq!(menu.focus(), (Tab::Display, 1));
+    assert_eq!(moved_by(&mut menu, MenuInput::Up), Some(MenuMove::Step));
+    assert_eq!(moved_by(&mut menu, MenuInput::Up), None);
+}
+
 #[test]
 fn tab_keys_cycle_tabs_and_reset_the_row() {
     let mut menu = open();

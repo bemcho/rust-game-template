@@ -304,13 +304,13 @@ faster per query, and the two can differ in the last bit on the same function
 
 | | |
 |---|---|
-| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen` |
+| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`) |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
-| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
-| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`; for a list's logic of your own, `DialogState` (`input`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
+| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
@@ -371,6 +371,28 @@ faster per query, and the two can differ in the last bit on the same function
   the one scheme a game's own menus read too (`MenuKey`; `step` moves a cursor
   round a list). Changes take effect on
   Apply; volumes are heard at once, and Back puts back what was not applied.
+- **The focus moved: `MenuMoved { kind: MenuMove }`**, for a cue or a flash of
+  your own. `Step` is a key lighting another row (a dialog's other answer too),
+  `Hover` the pointer lighting another row of a dialog, `Tab` the settings
+  screen showing another tab, `Confirm` Enter or a click that picked a row,
+  answered yes or asked a question, `Back` Escape or a no. It is written by the
+  screen's rows and tabs (keys and clicks; a changed value of the selected row
+  writes nothing) and by the dialogs, only when the lit row, the lit answer or
+  the tab really changed (a wrapping list moves, the end of a row of buttons
+  does not), and never in the frame a menu opens or for a dialog under the top
+  one. Nothing here plays.
+- **A sound for every move: `MenuSoundPlugin`** (opt-in, added by the game; it
+  needs `SettingsPlugin`). The crate cannot depend on the crate that makes the
+  sounds, so the game inserts `MenuSounds { tick, confirm }` (handles to its own
+  clips, made once its `Assets<AudioSource>` exist, in `Startup` say; `confirm`
+  may be `None`, then Enter makes the tick too) and the plugin plays the tick for
+  `Step`, `Hover`, `Tab` and `Back`, the confirm for `Confirm`. It plays on the
+  volume channel `MenuSoundPlugin::on_channel(name)` names (default `effects`;
+  one the game never declared follows master only), so the settings volumes
+  apply. **There is no mute in the crate**: a master or channel volume of 0 plays
+  nothing; a mute of the game's own gates `MenuSoundSystems` (`Update`). One cue
+  at a time (a new one cuts the old), the last move of a frame wins, and nothing
+  plays from before the plugin's first frame or without `MenuSounds`.
 - The Controls tab is listed only when the game declares an action: with
   `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
 - A click is the primary button (or a touch) pressed and released on the same
@@ -395,6 +417,44 @@ faster per query, and the two can differ in the last bit on the same function
 - Pointer presses, releases, clicks, drags and wheel turns stop at the root as
   they bubble up, so a game watching the window for them never acts on one made
   inside the screen.
+- **Dialogs** (`DialogPlugin`, feature `screen`; none exists until a game spawns
+  one). Spawn a `Dialog` (title, hint, `rows` of `DialogRow`, `direction`,
+  `delete_button`) to open it and despawn it to close it; its `DialogStyle` and
+  `DialogCursor` come with it (insert a `DialogCursor::at(row)` to start on
+  another row), and your own markers go on the same entity. A row with `confirm`
+  asks its `Question` before it is picked, one with `delete` on Delete; while a
+  question is asked the list holds still and Left and Right choose the answer.
+  The keys are `menu_keys`: Up and Down step round a column, Left and Right (and
+  Up and Down) go along a row of buttons and never wrap, Enter picks, Escape says
+  `Back`. The pointer: moving over a row lights it, a primary click picks it and
+  the answer and delete buttons answer and ask. **Only the dialog with the
+  highest `DialogStyle::z` takes input.** The crate reads the keys and clears
+  none; **gate `DialogSystems::Keys`** with a condition taken before `Update`
+  (`configure_sets(Update, DialogSystems::Keys.run_if(gt_hud::keys_on_world()))`),
+  never with `SettingsOpen`, so the Escape that closes the settings screen does
+  not reach the dialog under it. What was chosen comes as `DialogChosen { dialog,
+  choice }`, in input order (a pointer input of a frame before its keys): act on
+  it `.after(DialogSystems::Input).before(DialogSystems::Draw)`, so the rows you
+  change are drawn and the cursor fitted in the same frame.
+  **The drawing**, all from the `DialogStyle` on the dialog's entity: the root
+  covers the window at `z` in the `backdrop`; in it the `DialogPanel` (`panel`,
+  `panel_border`, `panel_background`) holds the `DialogTitle` (`title`; the
+  question's text while one is asked), the hint as a `DialogHint` (`hint`; the
+  question's while asking; under the title if `hint_under_title`, else under the
+  list; none when empty), the list (`list`, running the way `direction` says) of
+  one `DialogRowNode` per row (`row`, `row_border`, `row_background`; the name in
+  `row_text`, with `name` the name in that node and the detail after it, not
+  wrapped; `dim` for a disabled row), and the buttons (`buttons`, `button`,
+  `button_border`, `button_background`, `button_text`): the question's two
+  `DialogAnswer`s while one is asked, else a `DialogDelete` with the dialog's
+  `delete_button` word while a row has a `delete` question; no button row for a
+  dialog with neither. `font` is on every label, and the labels let the pointer
+  through. The tree is rebuilt only when the `Dialog`, its style or the question
+  asked changes; moving the cursor only changes the lit row's and the lit
+  answer's background to `lit_background`, so an idle frame changes nothing.
+  While `SettingsOpen` exists the panel is `Hidden` (in `PostUpdate`, so in the
+  frame the screen opens and also for a dialog built under it) and the backdrop
+  stays. The markers are for your trace and tests.
 - **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
   `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
   by writing `BaseVolume`, not the sink.
@@ -1672,8 +1732,8 @@ with the default units beside it and the town to the side.
 - `--no-npcs`: leaves the demo's walkers out, for comparison; `NpcPlugin` stays,
   so `herd` still works, and `NpcSystems` does not run until there is an NPC.
 - `--no-map`: omits the map plugin, panels and marker tagging for comparison.
-- `--no-sound`: omits `gt_sound`, the clips and the ears for comparison; the game
-  still asks for its cues, and nothing reads them.
+- `--no-sound`: omits `gt_sound`, the clips, the ears and the settings screen's
+  ticks for comparison; the game still asks for its cues, and nothing reads them.
 - `--no-intro`: no flyover on entering `Playing`
   ([scene.rs](starters/rts/src/scene.rs)), for walks and load tests, whose script
   and keys it would otherwise hold off the view.
@@ -1770,7 +1830,11 @@ refused, build and raze answer the player (mouse, keys, maps and `--script`
 alike), flat and at priority 2; each unit's `Arrived` sounds where the unit
 stands, at priority 0, silent 400 m from the ears. So a wander's many orders are
 one order cue, and thousands of arrivals are at most 16 voices. An observer on
-`Add<Loudness>` puts every voice on the `effects` volume channel.
+`Add<Loudness>` puts every voice on the `effects` volume channel. The settings
+screen ticks too (the template's second user of `MenuSoundPlugin`): `make_clips`
+hands `gt_settings` `MenuSounds` made of `gt_synth::menu_tick()` and
+`menu_confirm()`, and `MenuSoundPlugin::on_channel("effects")` plays them on that
+channel, so the Effects volume and a master of 0 apply to them.
 
 **The `--trace-frames` columns** ([show.rs](starters/rts/src/show.rs), in this
 order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,
@@ -1948,6 +2012,11 @@ other:
 | `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
 | `gt_map` pins and pen | Reads the press over the open full map | Passes the keys; a note's text comes from the game | A game's own (none in the starters) |
 | `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS also keeps `settings_closed()` on world and map input |
+| `gt_settings` dialogs | Cover the window; only the top dialog (highest `z`) takes the pointer, and its presses, clicks, drags and wheel turns stop at its root (the pointer's moves do not) | Pass the keys: the game gates `DialogSystems::Keys` (`keys_on_world()`) and owns Esc | A game's own (none in the starters) |
+
+A dialog is a covering layer that passes the keys, as `gt_map`'s
+`FullMapKeys::Pass`: do not open one over the settings screen (a press on it
+would clear the focus the screen then takes back).
 
 ## How to add a stock crate
 
