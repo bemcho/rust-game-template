@@ -1419,6 +1419,54 @@ whose types do not mix.
 - **What the game supplies:** when each clip plays, where, and how loud
   (`gt_sound`'s law and budget, or its own sinks).
 
+### `gt_anim`: helpers for skinned characters
+
+| | |
+|---|---|
+| Roles | `BoneRole` (14 roles; `ALL`, `COUNT`, `mirror`), `RoleNames` (`new`, `name`, `role`) |
+| Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
+| Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
+| Unseen rigs | `UnseenRigPlugin`, `UnseenRigSystems::{Note, Freeze}`, `SeenRigs` (`is_seen`, `mark_seen`, `is_known`), `UnseenRig` (`graph`), the systems `note_seen_rigs` and `freeze_unseen_rigs` |
+| Plugin | `UnseenRigPlugin` |
+| Flags | none |
+
+- **Roles.** `BoneRole` is the 14 bones every human rig has, in an order a table
+  indexed by `role as usize` can rely on. `RoleNames` is one rig's name for each; the
+  crate has no preset. A game that also uses `gt_ragdoll` passes the same names to both.
+- **Stride.** A stride phase (0 to 1) advances with the distance walked
+  (`advance_phase`, given the ground one whole clip covers), so the feet follow the
+  ground, not the clock, and run back when the body steps against its facing. Per
+  frame, `contact_weight` says how much a foot is down and `swing_lift` how far the
+  foot lifts on sticky ground, from the clip's `FootCycle`. The right foot is half a
+  phase behind the left.
+- **Two-bone IK over clips.** `solve_two_link` returns the world turns that
+  bring a chain's end to a point, keeping both bone lengths (`solve_leg` is the same
+  with the end moved at most `reach`); `turn_joints` and `aim_end` turn them into the
+  joints' local rotations. Write after the clips (`AnimationSystems`) and before
+  `TransformSystems::Propagate`; read the bones' world poses with
+  `TransformHelper`. The turns are world turns, so call `turn_joints` with the
+  local rotations before you write any of them. IK written over a clip that a
+  paused or frozen frame does not rewrite accumulates, so keep the shown pose and
+  restore it on such frames (a frozen rig's `AnimationTransitions` also keep
+  advancing in Bevy: hold them aside while it is frozen). `bind_legs` finds the
+  hips and both legs by `RoleNames` at scene readiness, before any clip has posed
+  the rig, and measures each ankle's height over the sole (it refuses a leg whose
+  sole is not within `max_sole`).
+- **Unseen rigs.** Bevy evaluates every bone of every rig each frame, seen or
+  not. In `PostUpdate`, after the camera and light visibility checks (a rig whose
+  shadow is seen counts as seen), `Note` records which players have a skinned mesh
+  in a view and `Freeze` takes the `AnimationGraphHandle` off the players with
+  none, keeping it in `UnseenRig`, and puts it back on the next frame a mesh is
+  seen (or once no mesh is known for the player). It acts at the next frame's
+  animation, so a rig coming into view shows its last pose for one frame. A
+  player no skinned mesh is known to belong to always runs. A game whose rig
+  copies another's `AnimationPlayer` (a far copy of a near rig) marks the source
+  seen while the copy is, in a system `.after(Note).before(Freeze)`. Clips hold
+  still while a rig is frozen, so no gameplay may wait on a frozen clip's
+  progress.
+- **What the game supplies:** each rig's `RoleNames`; its gaits mapped to
+  `FootCycle`s, with the stances and cycle lengths of its own clips.
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings, walkers of its own and the load test, built on

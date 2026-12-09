@@ -3227,6 +3227,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_anim"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "gt_camera"
 version = "0.1.0"
 dependencies = [
