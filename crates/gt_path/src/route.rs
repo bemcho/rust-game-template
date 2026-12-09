@@ -10,7 +10,8 @@ use crate::flat::{distance, lerp};
 pub struct RouteRules {
     /// Metres between the points of the line: close enough to follow hills. Default 2.
     pub step: f32,
-    /// At most this many steps in one leg, so a click across the map stays cheap. Default 64.
+    /// At most this many steps in one leg, so a click across the map stays cheap. At least 1
+    /// (`leg_points` panics on 0). Default 64.
     pub max_steps: usize,
     /// How far the line floats over the surface, in metres. Default 0.08.
     pub lift: f32,
