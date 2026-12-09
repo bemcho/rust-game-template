@@ -10,7 +10,7 @@ no `gt_*` crate depends on another.
 | [`gt_gpu`](crates/gt_gpu) | Refuses the wrong GPU, measures GPU frame time, steps a quality ladder to the frame budget |
 | [`gt_save`](crates/gt_save) | An autosave and numbered save slots, written atomically, in the game's own format |
 | [`gt_camera`](crates/gt_camera) | An orbit camera rig for the game's own camera, with top-down controls: key and screen-edge panning, per-camera buttons |
-| [`gt_terrain`](crates/gt_terrain) | The ground of a big map from one height function: a height grid built in the background, coarse and fine meshes around a focus, height and slope colours, queries and a ray cast |
+| [`gt_terrain`](crates/gt_terrain) | The ground of a big map from one height function: a height grid built in the background, coarse and fine meshes around a focus, height and slope colours, queries and a ray cast; and open ground from a live height function: rings out to the horizon, the drawn surface, vertex patches and tile geometry |
 | [`gt_settings`](crates/gt_settings) | A settings file and screen: display, volumes, graphics preset, rebindable keys |
 | [`gt_collision`](crates/gt_collision) | Solid footprints and a spatial index, soft separation between many units, "what is near" queries; upright pillars with heights (step over, pass under, climb, stand on); a walker that moves one body over them (walk, run, crouch, crawl, jump, roll, climb) |
 | [`gt_path`](crates/gt_path) | A walk grid for the whole map and group move orders planned off the main thread; and for one mover, a trip searched on a grid the size of the trip and a waypoint order that follows it |

@@ -44,8 +44,9 @@ pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Deterministic hash of a lattice point, in `0..=1`.
-fn lattice_hash(ix: i32, iz: i32, seed: u32) -> f32 {
+/// Deterministic hash of a lattice point, in `0..=1`: the same three numbers always give
+/// the same value. Also a seeded scatter: pick by comparing it with a fraction.
+pub fn lattice_hash(ix: i32, iz: i32, seed: u32) -> f32 {
     let mut h = (ix as u32).wrapping_mul(0x8da6_b343)
         ^ (iz as u32).wrapping_mul(0xd816_3841)
         ^ seed.wrapping_mul(0xcb1a_b31f);
@@ -102,6 +103,16 @@ mod tests {
             let step = (fbm(p, 3, 6) - fbm([p[0] + 1e-3, p[1]], 3, 6)).abs();
             assert!(step < 0.01, "{step} at {p:?}");
         }
+    }
+
+    #[test]
+    fn lattice_hash_keeps_its_values() {
+        assert_eq!(lattice_hash(0, 0, 0), 0.0);
+        assert_eq!(lattice_hash(1, -2, 7).to_bits(), 0x3e0a_f3f7);
+        assert_eq!(
+            lattice_hash(-123_456, 789, 0x1972_2016).to_bits(),
+            0x3d67_6f24
+        );
     }
 
     #[test]
