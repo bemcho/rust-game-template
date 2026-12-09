@@ -8,6 +8,7 @@ mod paint;
 mod pins;
 mod plugin;
 mod pointer;
+mod strokes;
 mod survey;
 mod view;
 
@@ -21,5 +22,9 @@ pub use plugin::{
     SetMapBackground, SheetLayer, map_closed, pointer_off_map,
 };
 pub use pointer::MapPanel;
+pub use strokes::{
+    BadStrokeLine, PEN_COLOURS, STROKE_CAP, STROKE_POINTS, STROKE_TOTAL_POINTS, Stroke, Strokes,
+    point_to_segment, simplify, spaced,
+};
 pub use survey::Survey;
 pub use view::MapView;

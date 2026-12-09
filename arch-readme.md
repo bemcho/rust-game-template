@@ -1057,7 +1057,7 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | Receive | `MapClicked { at, button, panel, drag }` |
 | Resources | `FullMapOpen`, `FullMapView`, `MapSurvey` (yours to insert), `MapPointer`, `MapStats { dots, paint_ms }` |
 | Hooks | `map_closed()` and `pointer_off_map()` for your input systems; the `MapSystems::{Input, Open, Slide, Paint}` sets; `FullMapFrame`, `FullMapChrome::{Top, Bottom}` and `SheetLayer::{UnderFog, OverFog}` for your nodes |
-| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `MapHit`, `Survey`, `FogStyle`, `Layers`, `MapStyle`, `MapBackground`, `Pins`, `Pin`, `Draft`, `NoteKey` |
+| Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `MapHit`, `Survey`, `FogStyle`, `Layers`, `MapStyle`, `MapBackground`, `Pins`, `Pin`, `Draft`, `NoteKey`, `Strokes`, `Stroke`, `BadStrokeLine` |
 | Flags | none |
 
 - **One conversion.** The map shows a square of the world, +X to the right and
