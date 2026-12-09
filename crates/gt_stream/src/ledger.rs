@@ -2,7 +2,6 @@
 //! Callers `want` and `pin` models each frame; `plan` says what to load and what
 //! to drop. The books log nothing: they note what is worth a log line, and the
 //! plugin logs it.
-#![allow(dead_code)] // The plugin uses these from the next commit on.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -1045,6 +1044,14 @@ impl Ledger {
 }
 
 #[cfg(test)]
+impl Ledger {
+    /// Sets a model's size directly, as if it were measured.
+    pub(crate) fn estimate_exact(&mut self, path: &'static str, bytes: u64) {
+        self.model_mut(path).bytes = bytes;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1064,13 +1071,6 @@ mod tests {
         orphaned_relocation_seconds: 600.0,
         upload_bytes_per_frame: 12 << 20,
     };
-
-    impl Ledger {
-        /// Sets a model's size directly, as if it were measured.
-        fn estimate_exact(&mut self, path: &'static str, bytes: u64) {
-            self.model_mut(path).bytes = bytes;
-        }
-    }
 
     /// The render world confirms the loaded model, as `note_resident_models` would.
     fn confirm(models: &mut Ledger, path: &'static str) {

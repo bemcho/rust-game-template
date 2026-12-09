@@ -1,5 +1,4 @@
 //! The driver's VRAM reading and the budgets it gives.
-#![allow(dead_code)] // The plugin uses these from the next commit on.
 
 /// The driver's device-local heap budget for this process and this process's
 /// usage of it, in bytes.
@@ -69,6 +68,16 @@ pub(crate) fn reading_due(now: f32, last: Option<f32>, reserved: bool) -> bool {
 /// heap's (device-local, size); `budgets` and `usages` are in the same order.
 /// `None` without a device-local heap, or when its budget is 0 (the driver
 /// does not report one).
+// Only the Vulkan arm of `read_vram` asks; the tests do everywhere.
+#[cfg_attr(
+    not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd"
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn heap_reading(
     heaps: &[(bool, u64)],
     budgets: &[u64],

@@ -3327,6 +3327,11 @@ dependencies = [
 [[package]]
 name = "gt_stream"
 version = "0.1.0"
+dependencies = [
+ "ash",
+ "bevy",
+ "wgpu",
+]
 
 [[package]]
 name = "gt_terrain"
