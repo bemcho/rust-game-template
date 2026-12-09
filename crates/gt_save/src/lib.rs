@@ -4,6 +4,7 @@
 mod codec;
 mod folder;
 mod plugin;
+mod rows;
 mod slot;
 mod store;
 
@@ -13,5 +14,6 @@ pub use plugin::{
     AutosaveHold, LoadFailed, LoadFrom, Loaded, SaveFailed, SavePlugin, SaveSlots, SaveTo, Saved,
     SavesOff, StartChoice,
 };
+pub use rows::{SlotRow, civil_date, load_rows, save_rows};
 pub use slot::Slot;
 pub use store::{SaveStore, SlotEntry};
