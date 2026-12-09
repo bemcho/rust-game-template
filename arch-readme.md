@@ -292,7 +292,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
-| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
@@ -349,7 +349,9 @@ faster per query, and the two can differ in the last bit on the same function
   made during the countdown are written at once, with the previous display).
   Sizes are physical pixels.
 - On the screen: arrows, Tab and Shift+Tab, Enter, Delete (an action's default
-  key), Esc and the mouse, none of them rebindable. Changes take effect on
+  key), Esc and the mouse, none of them rebindable. The keys are `menu_keys`,
+  the one scheme a game's own menus read too (`MenuKey`; `step` moves a cursor
+  round a list). Changes take effect on
   Apply; volumes are heard at once, and Back puts back what was not applied.
 - The Controls tab is listed only when the game declares an action: with
   `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
