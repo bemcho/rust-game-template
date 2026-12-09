@@ -1732,8 +1732,8 @@ with the default units beside it and the town to the side.
 - `--no-npcs`: leaves the demo's walkers out, for comparison; `NpcPlugin` stays,
   so `herd` still works, and `NpcSystems` does not run until there is an NPC.
 - `--no-map`: omits the map plugin, panels and marker tagging for comparison.
-- `--no-sound`: omits `gt_sound`, the clips and the ears for comparison; the game
-  still asks for its cues, and nothing reads them.
+- `--no-sound`: omits `gt_sound`, the clips, the ears and the settings screen's
+  ticks for comparison; the game still asks for its cues, and nothing reads them.
 - `--no-intro`: no flyover on entering `Playing`
   ([scene.rs](starters/rts/src/scene.rs)), for walks and load tests, whose script
   and keys it would otherwise hold off the view.
@@ -1830,7 +1830,11 @@ refused, build and raze answer the player (mouse, keys, maps and `--script`
 alike), flat and at priority 2; each unit's `Arrived` sounds where the unit
 stands, at priority 0, silent 400 m from the ears. So a wander's many orders are
 one order cue, and thousands of arrivals are at most 16 voices. An observer on
-`Add<Loudness>` puts every voice on the `effects` volume channel.
+`Add<Loudness>` puts every voice on the `effects` volume channel. The settings
+screen ticks too (the template's second user of `MenuSoundPlugin`): `make_clips`
+hands `gt_settings` `MenuSounds` made of `gt_synth::menu_tick()` and
+`menu_confirm()`, and `MenuSoundPlugin::on_channel("effects")` plays them on that
+channel, so the Effects volume and a master of 0 apply to them.
 
 **The `--trace-frames` columns** ([show.rs](starters/rts/src/show.rs), in this
 order): `frame_ms`, `gpu_ms`, `quality`, `fine_tiles`, `fine_pending`, `units`,

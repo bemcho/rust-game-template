@@ -1,12 +1,13 @@
 //! The starter's sound: the ears at the camera's focus, the cue clips, what each
 //! cue the game asks for sounds like, and the units' arrivals as cues.
-//! `gt_sound` decides which play.
+//! `gt_sound` decides which play. The settings screen's ticks are `gt_synth`'s,
+//! played by `gt_settings`.
 
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use gt_camera::{OrbitCamera, OrbitCameraSystems};
 use gt_path::{Arrived, PathSystems};
-use gt_settings::{BaseVolume, VolumeChannel};
+use gt_settings::{BaseVolume, MenuSoundPlugin, MenuSounds, VolumeChannel};
 use gt_sound::{Loudness, PlaySound, SoundPlugin, SoundSystems, ears};
 
 use crate::AppState;
@@ -61,7 +62,7 @@ pub(crate) fn add_sound(app: &mut App, args: &[String]) {
     if args.iter().any(|arg| arg == "--no-sound") {
         return;
     }
-    app.add_plugins(SoundPlugin::new())
+    app.add_plugins((SoundPlugin::new(), MenuSoundPlugin::on_channel(CHANNEL)))
         .add_systems(Startup, (make_clips, spawn_ears))
         .add_systems(
             Update,
@@ -81,6 +82,14 @@ pub(crate) fn add_sound(app: &mut App, args: &[String]) {
 }
 
 fn make_clips(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>) {
+    commands.insert_resource(MenuSounds {
+        tick: sources.add(AudioSource {
+            bytes: gt_synth::menu_tick(),
+        }),
+        confirm: Some(sources.add(AudioSource {
+            bytes: gt_synth::menu_confirm(),
+        })),
+    });
     commands.insert_resource(CueClips(CueKind::ALL.map(|kind| {
         sources.add(AudioSource {
             bytes: {
@@ -163,6 +172,7 @@ mod tests {
     use bevy::asset::AssetPlugin;
     use bevy::input::ButtonState;
     use gt_camera::Orbit;
+    use gt_settings::{MenuMove, MenuMoved};
     use gt_sound::{SoundStats, Voice};
 
     use super::*;
@@ -420,6 +430,46 @@ mod tests {
         app.update();
         let world = app.world_mut();
         assert!(!world.contains_resource::<SoundStats>());
+        assert!(!world.contains_resource::<MenuSounds>());
         assert_eq!(world.query::<&Voice>().iter(world).count(), 0);
+    }
+
+    /// The menu cues playing: their clip and channel.
+    fn menu_cues(app: &mut App) -> Vec<(Handle<AudioSource>, VolumeChannel)> {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(&AudioPlayer, &VolumeChannel), Without<Voice>>()
+            .iter(world)
+            .map(|(player, channel)| (player.0.clone(), channel.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_menu_move_ticks_on_the_effects_channel_and_a_confirm_rings() {
+        let scratch = Scratch::new("cue-menu");
+        let mut app = app(&scratch);
+        // The plugin's first frame; the clips are made at startup.
+        app.update();
+        let sounds = app.world().resource::<MenuSounds>().clone();
+        let sources = app.world().resource::<Assets<AudioSource>>();
+        let tick = sources.get(&sounds.tick).expect("the tick");
+        assert_eq!(tick.bytes, gt_synth::menu_tick());
+
+        let effects = VolumeChannel(CHANNEL.into());
+        app.world_mut().write_message(MenuMoved {
+            kind: MenuMove::Step,
+        });
+        app.update();
+        assert_eq!(
+            menu_cues(&mut app),
+            [(sounds.tick.clone(), effects.clone())]
+        );
+
+        app.world_mut().write_message(MenuMoved {
+            kind: MenuMove::Confirm,
+        });
+        app.update();
+        let confirm = sounds.confirm.expect("a confirm");
+        assert_eq!(menu_cues(&mut app), [(confirm, effects)]);
     }
 }
