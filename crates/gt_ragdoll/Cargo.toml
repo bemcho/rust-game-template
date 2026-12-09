@@ -5,3 +5,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+avian3d = { workspace = true, features = ["3d", "parry-f32", "xpbd_joints"] }
+bevy = { workspace = true }

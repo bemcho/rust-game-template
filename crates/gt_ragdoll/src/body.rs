@@ -40,6 +40,13 @@ pub enum PartKind {
     Leg,
 }
 
+impl PartKind {
+    /// Whether the part is judged by the core drift rather than the limbs'.
+    pub(crate) fn core(self) -> bool {
+        matches!(self, Self::Torso | Self::Head)
+    }
+}
+
 /// One rigid body of the ragdoll and the joint that holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RagdollPart {

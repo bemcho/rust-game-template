@@ -5,9 +5,12 @@
 //! falls and stands, its world's colliders and its animation: no plugin, no system.
 
 mod body;
+mod getup;
+mod plugin;
 mod rules;
 
 pub use body::{
     ContactSample, GetUpKey, JointLimit, PartKind, PartShape, RagdollBody, RagdollPart,
 };
+pub use plugin::{Ragdoll, RagdollMetrics, RestWindow, getup_facing};
 pub use rules::{RagdollRules, RestRules};

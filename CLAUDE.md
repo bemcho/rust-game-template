@@ -20,13 +20,17 @@ code in the same change.
   with `default-features = false`. Members use
   `bevy = { workspace = true, features = [...] }`: a crate takes the fewest
   features that compile, a starter takes a Bevy profile (such as `3d`).
+- **One Avian.** `avian3d` is declared once in `[workspace.dependencies]` with
+  `default-features = false`; only `gt_ragdoll` takes it, with `3d`,
+  `parry-f32` and `xpbd_joints`. Never its default features: `parallel` changes a
+  game's solver order.
 - **Orthogonal.** No `gt_*` crate depends on another. When two must cooperate,
   the game wires them with a system of its own, or they meet through Bevy's
   types.
 - **Bevy lives in `plugin.rs`.** In a crate, only `src/plugin.rs` (and files
-  under `src/plugin/` once it grows) may `use bevy`, which includes every
-  `Resource`, `Component`, `Message` and `States` type. Logic modules use std
-  types and `f32`s, and have the unit tests.
+  under `src/plugin/` once it grows) may `use bevy` (or `avian3d`), which
+  includes every `Resource`, `Component`, `Message` and `States` type. Logic
+  modules use std types and `f32`s, and have the unit tests.
 - **No framework, no wrapper.** A crate never owns `main`, the state machine,
   the window or the camera. No traits that hide Bevy: hooks are `States`,
   messages and resources.

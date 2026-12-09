@@ -56,6 +56,16 @@ impl Default for RagdollRules {
     }
 }
 
+impl RagdollRules {
+    /// The share of a hit's momentum the hit part takes: all of it, unless that would
+    /// change the part's speed or spin by more than the rules allow.
+    pub(crate) fn hit_fraction(&self, part_mass: f32, impulse: f32, spin: f32) -> f32 {
+        (self.hit_max_part_speed * part_mass / impulse)
+            .min(self.hit_max_spin / spin.max(f32::EPSILON))
+            .min(1.0)
+    }
+}
+
 /// When a ragdoll counts as lying still: every part slower than these, and over the window
 /// no core part (torso, head) or limb drifted further than these (metres, any point of the
 /// part).
@@ -133,6 +143,15 @@ mod tests {
                 max_limb_drift: 0.055,
             }
         );
+    }
+
+    #[test]
+    fn a_hit_is_bounded_by_the_part_speed_and_the_spin() {
+        let rules = RagdollRules::default();
+        assert_eq!(rules.hit_fraction(1.0, 14.0, 1.0), 0.5);
+        assert_eq!(rules.hit_fraction(1.0, 3.5, 28.0), 0.5);
+        assert_eq!(rules.hit_fraction(1.0, 1.0, 1.0), 1.0);
+        assert_eq!(rules.hit_fraction(1.0, 1.0, 0.0), 1.0);
     }
 
     #[test]
