@@ -16,6 +16,7 @@ mod footsteps;
 mod noise;
 mod rotor;
 mod wav;
+mod wind;
 
 pub use clip::{once, render, seamless};
 pub use effects::{Note, door, engine, ready_signal, step, voice};
@@ -24,3 +25,6 @@ pub use footsteps::{Heel, Surface, Texture, Tread, footstep};
 pub use noise::XorShift64;
 pub use rotor::rotor_loop;
 pub use wav::encode_wav;
+pub use wind::{
+    CREAKS, Creak, FLAPS, Flap, Odds, PUFFS, Puff, RUSTLES, Rustle, Tone, WHISTLES, Whistle,
+};
