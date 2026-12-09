@@ -6,7 +6,9 @@ contract are in [CLAUDE.md](CLAUDE.md).
 ## Crate map
 
 Add the crates' plugins **after `DefaultPlugins`**: several log while they are
-added, and a log line written before logging exists is lost. `from_args` takes
+added, and a log line written before logging exists is lost. The one exception
+is `gt_stream::RamFillPlugin`, which registers an asset source and so must come
+before. `from_args` takes
 the whole command line, reads only its own flags and ignores the rest; `new`
 reads none.
 
@@ -1301,10 +1303,10 @@ whose types do not mix.
 
 | | |
 |---|---|
-| Plugins | `StreamPlugin<S> { run_in, rules, assumed_card_gb, fallback_rest_gb, vram_cap_gb, entering, asset_path, log_noun, log_nouns }` (`new(run_in)`) |
-| Resource | `StreamedModels`. Ask: `want`, `pin`, `prefill`, `near`, `estimate`, `next_prefill`; show: `scene`, `settled`; loading screen and relocation: `entered`, `relocating`, `still_relocating`, `relocated`, `is_relocating`, `relocation_room`; set up and feed (the plugin does): `new`, `entering`, `with_rules`, `set_budget`, `apply_reading`, `note_usage`; other allocations: `allocation_room`, `extra_room`, `reserve_extra`, `extra_reserved`, `release_extra`; read: `budget`, `used`, `resident_bytes`, `driver_usage`, `first_reading`, `rules`; tests: `plan`, `measured`, `insert_resident`, `last_shown` |
-| Hooks | `StreamRules` (`rules`), `run_in`, `asset_path`, `log_noun`, `log_nouns`; the `StreamSystems` set; the `StreamTraffic` message (`Loading`, `Left`, `Landed`) |
-| Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission` |
+| Plugins | `StreamPlugin<S> { run_in, rules, assumed_card_gb, fallback_rest_gb, vram_cap_gb, entering, asset_path, log_noun, log_nouns }` (`new(run_in)`); `RamFillPlugin<S> { loading, root, headroom_bytes, reads_in_flight, log_noun, log_nouns }` (native; `new(loading)`; **before** `DefaultPlugins`) |
+| Resource | `StreamedModels`. Ask: `want`, `pin`, `prefill`, `near`, `estimate`, `next_prefill`; show: `scene`, `settled`; loading screen and relocation: `entered`, `relocating`, `still_relocating`, `relocated`, `is_relocating`, `relocation_room`; set up and feed (the plugin does): `new`, `entering`, `with_rules`, `set_budget`, `apply_reading`, `note_usage`; other allocations: `allocation_room`, `extra_room`, `reserve_extra`, `extra_reserved`, `release_extra`; read: `budget`, `used`, `resident_bytes`, `driver_usage`, `first_reading`, `rules`; tests: `plan`, `measured`, `insert_resident`, `last_shown`; `RamFill { is_full, failed, file_lens, skipped }` (native; tests of a loading screen: `test_pending`, `test_done`) |
+| Hooks | `StreamRules` (`rules`), `run_in`, `asset_path`, `log_noun`, `log_nouns`, `RamFiles` (the files to fill), `loading`, `headroom_bytes`, `reads_in_flight`; the `StreamSystems` set; the `StreamTraffic` message (`Loading`, `Left`, `Landed`) |
+| Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission`, `RAM_SOURCE`, `from_ram`, `RamDir` (native) |
 | Flags | None |
 
 - **Asking.** Each frame, for each model a caller would show, `want(path,
@@ -1361,6 +1363,17 @@ whose types do not mix.
   `oom_squeeze_gb` for the run and renders on; a fourth within 60 s quits, as
   Bevy does with any render error. An app has one handler, so the plugin does not
   install it.
+- **The `ram://` fill (native).** `RamFillPlugin` before `DefaultPlugins` reads
+  each file of `RamFiles` into RAM, `reads_in_flight` at a time in list order,
+  while `headroom_bytes` of the machine's free RAM would stay free (Linux
+  `MemAvailable`; other systems page memory out, so every file is read); the
+  first file that does not fit leaves the rest on disk. Load your big files
+  through `from_ram(path)` (also `StreamPlugin::asset_path`): from RAM when
+  filled, from disk otherwise, so no file is opened during play. Hold your
+  loading screen until `RamFill::is_full()`; `failed()` names a file that could
+  not be read; `file_lens()` sizes each file for `StreamedModels::estimate`.
+  Collection runs only in `loading`. Insert `RamFiles` before `Startup`
+  (the plugin starts with an empty list); `reads_in_flight` is at least 1.
 - **What the game supplies:** model files split so that no primitive is over 8 MB
   (each part is sent whole); `MeshAllocatorSettings` that give large meshes
   their own buffers (Roadside: 128 MiB slabs, a 4 MiB own-buffer threshold) and
