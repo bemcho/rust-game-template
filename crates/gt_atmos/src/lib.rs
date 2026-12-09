@@ -7,6 +7,7 @@ mod climate;
 mod clock;
 mod light;
 mod noise;
+mod plugin;
 mod sun;
 mod wetness;
 mod wind;
@@ -14,6 +15,11 @@ mod wind;
 pub use climate::{Climate, Conditions, GroundWater, Sky, WEEK};
 pub use clock::Clock;
 pub use light::{SkyLight, SkyLook};
+pub use plugin::{
+    Atmos, AtmosPlugin, AtmosSystems, ClockRate, SkyCamera, SkyMoon, SkySun, Weather, Wind,
+    WorldClock, advance_clock, blow_wind, light_the_sky, moon_light, sky_atmosphere, start_clock,
+    sun_light,
+};
 pub use sun::SunPath;
 pub use wetness::{Ramp, level};
 pub use wind::{FULL_BEND, GUST_SLOT, gust, strength as wind_strength, velocity as wind_velocity};

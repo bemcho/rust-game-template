@@ -3229,6 +3229,9 @@ dependencies = [
 [[package]]
 name = "gt_atmos"
 version = "0.1.0"
+dependencies = [
+ "bevy",
+]
 
 [[package]]
 name = "gt_camera"
