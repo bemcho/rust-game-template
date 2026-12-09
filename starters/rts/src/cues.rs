@@ -57,29 +57,6 @@ impl CueKind {
     }
 }
 
-/// `samples` as a RIFF/WAVE file: mono, 16-bit PCM, clamped to ±1.
-pub fn encode_wav(samples: &[f32], rate: u32) -> Vec<u8> {
-    let data = 2 * samples.len() as u32;
-    let mut wav = Vec::with_capacity(44 + data as usize);
-    wav.extend(b"RIFF");
-    wav.extend((36 + data).to_le_bytes());
-    wav.extend(b"WAVEfmt ");
-    wav.extend(16_u32.to_le_bytes()); // the size of the format
-    wav.extend(1_u16.to_le_bytes()); // PCM
-    wav.extend(1_u16.to_le_bytes()); // one channel
-    wav.extend(rate.to_le_bytes());
-    wav.extend((2 * rate).to_le_bytes()); // bytes a second
-    wav.extend(2_u16.to_le_bytes()); // bytes a frame
-    wav.extend(16_u16.to_le_bytes()); // bits a sample
-    wav.extend(b"data");
-    wav.extend(data.to_le_bytes());
-    for sample in samples {
-        let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
-        wav.extend(value.to_le_bytes());
-    }
-    wav
-}
-
 /// `ms` milliseconds of `wave` (of the time in seconds, within ±1) at `level`,
 /// with a 2 ms fade in and an exponential fade out, so that it does not click.
 fn shaped(ms: u32, level: f32, mut wave: impl FnMut(f32) -> f32) -> Vec<f32> {
@@ -113,6 +90,30 @@ fn noise() -> impl FnMut() -> f32 {
 mod tests {
     use super::*;
 
+    /// The starter's own encoder before `gt_synth`'s, kept as the reference the
+    /// cues must still match byte for byte.
+    fn old_encode_wav(samples: &[f32], rate: u32) -> Vec<u8> {
+        let data = 2 * samples.len() as u32;
+        let mut wav = Vec::with_capacity(44 + data as usize);
+        wav.extend(b"RIFF");
+        wav.extend((36 + data).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16_u32.to_le_bytes()); // the size of the format
+        wav.extend(1_u16.to_le_bytes()); // PCM
+        wav.extend(1_u16.to_le_bytes()); // one channel
+        wav.extend(rate.to_le_bytes());
+        wav.extend((2 * rate).to_le_bytes()); // bytes a second
+        wav.extend(2_u16.to_le_bytes()); // bytes a frame
+        wav.extend(16_u16.to_le_bytes()); // bits a sample
+        wav.extend(b"data");
+        wav.extend(data.to_le_bytes());
+        for sample in samples {
+            let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+            wav.extend(value.to_le_bytes());
+        }
+        wav
+    }
+
     #[test]
     fn every_clip_is_short_clean_and_audible() {
         for k in CueKind::ALL {
@@ -139,21 +140,11 @@ mod tests {
     }
 
     #[test]
-    fn the_wav_header_is_pcm_mono_16_bit() {
-        let w = encode_wav(&[0.0, 1.0, -1.0, 2.0], RATE);
-        assert_eq!(w.len(), 44 + 8);
-        assert_eq!(
-            (&w[0..4], &w[8..12], &w[12..16], &w[36..40]),
-            (&b"RIFF"[..], &b"WAVE"[..], &b"fmt "[..], &b"data"[..])
-        );
-        let u16_at = |at: usize| u16::from_le_bytes([w[at], w[at + 1]]);
-        let u32_at = |at: usize| u32::from_le_bytes([w[at], w[at + 1], w[at + 2], w[at + 3]]);
-        // The sizes of the file and of the samples.
-        assert_eq!((u32_at(4), u32_at(40)), (44, 8));
-        // PCM, one channel, its rate and 16 bits.
-        assert_eq!((u16_at(20), u16_at(22), u16_at(34)), (1, 1, 16));
-        assert_eq!((u32_at(24), u32_at(28)), (48_000, 96_000));
-        let samples = [44, 46, 48, 50].map(|at| i16::from_le_bytes([w[at], w[at + 1]]));
-        assert_eq!(samples, [0, 32767, -32767, 32767]);
+    fn the_cues_encode_byte_equal_on_gt_synth() {
+        for kind in CueKind::ALL {
+            let s = kind.samples();
+            let clip = gt_synth::encode_wav(RATE, s.len(), s.iter().copied());
+            assert_eq!(clip[..], old_encode_wav(&s, RATE)[..], "{kind:?}");
+        }
     }
 }

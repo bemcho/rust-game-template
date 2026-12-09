@@ -3334,6 +3334,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_synth"
+version = "0.1.0"
+
+[[package]]
 name = "gt_terrain"
 version = "0.1.0"
 dependencies = [
@@ -5401,6 +5405,7 @@ dependencies = [
  "gt_playtest",
  "gt_settings",
  "gt_sound",
+ "gt_synth",
  "gt_terrain",
 ]
 
