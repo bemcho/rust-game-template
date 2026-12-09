@@ -144,7 +144,7 @@ mod moved {
 
     /// Intermediate land and water vertices share the straight segments of the coarser
     /// tile.
-    fn edge_segment(at: Vec2) -> Option<(Vec2, Vec2, f32)> {
+    pub(super) fn edge_segment(at: Vec2) -> Option<(Vec2, Vec2, f32)> {
         let (axis, coordinate) = if at.x % TILE_SIZE == 0.0 {
             (Vec2::Y, at.y)
         } else if at.y % TILE_SIZE == 0.0 {
@@ -354,7 +354,11 @@ mod moved {
                 normals.push(normal.to_array());
             }
         }
-        let kept = ((spacing, cells) == (SPACING, CELLS))
+        // A detail tile's heights are kept, but only in its slot of the fine tiles.
+        let slot = (origin / TILE_SIZE).round().as_ivec2() + IVec2::splat(TILE_RADIUS);
+        let in_tiles =
+            slot.cmpge(IVec2::ZERO).all() && slot.cmplt(IVec2::splat(2 * TILE_RADIUS)).all();
+        let kept = ((spacing, cells) == (SPACING, CELLS) && in_tiles)
             .then(|| positions.iter().map(|position| position[1]).collect());
 
         let mut indices = Vec::with_capacity(cells * cells * 6);
@@ -552,66 +556,42 @@ fn patches_match_the_moved_code() {
     }
 }
 
-/// Fine, coarse, far and collision tiles, each as the crate's grid and as the moved code's:
-/// the fine tiles reach the border at ±14, and the rings meet on their shared edges.
-fn tile_cases() -> Vec<(TileGrid, moved::TerrainGrid)> {
+/// Fine, coarse, far and collision tiles as the moved code cuts them: the fine tiles reach
+/// the border at ±14, and the rings meet on their shared edges.
+fn tile_cases() -> Vec<moved::TerrainGrid> {
     let mut cases = Vec::new();
     for (x, z) in [(-1, 2), (0, 2), (-14, 2), (13, -14)] {
-        let tile = IVec2::new(x, z);
-        cases.push((
-            TileGrid {
-                origin: tile.as_vec2().to_array(),
-                spacing: RINGS.fine(),
-                cells: RINGS.cells,
-            },
-            moved::TerrainGrid::detail(tile),
-        ));
+        cases.push(moved::TerrainGrid::detail(IVec2::new(x, z)));
     }
     // The coarse ring's tiles are 128 m too, cut at 8 m; the far ones are 512 m at 16 m.
     for (x, z) in [(-15, 2), (-16, 2), (15, 15), (-16, -16)] {
-        let tile = IVec2::new(x, z);
-        cases.push((
-            TileGrid {
-                origin: tile.as_vec2().to_array(),
-                spacing: RINGS.coarse,
-                cells: (RINGS.tile / RINGS.coarse) as usize,
-            },
-            moved::TerrainGrid::distant(tile),
-        ));
+        cases.push(moved::TerrainGrid::distant(IVec2::new(x, z)));
     }
     for (x, z) in [(-5, 0), (4, -4)] {
-        let tile = IVec2::new(x, z);
-        cases.push((
-            TileGrid {
-                origin: (tile.as_vec2() * 512.0).to_array(),
-                spacing: RINGS.far,
-                cells: 32,
-            },
-            moved::TerrainGrid::horizon(tile),
-        ));
+        cases.push(moved::TerrainGrid::horizon(IVec2::new(x, z)));
     }
     for (x, z) in [(-80, 0), (52, -8)] {
-        let tile = IVec2::new(x, z);
-        cases.push((
-            TileGrid {
-                origin: (tile.as_vec2() * 16.0).to_array(),
-                spacing: RINGS.fine(),
-                cells: 8,
-            },
-            moved::TerrainGrid::collision(tile),
-        ));
+        cases.push(moved::TerrainGrid::collision(IVec2::new(x, z)));
     }
     cases
 }
 
 #[test]
 fn tiles_match_the_moved_code() {
-    for (ours_grid, moved_grid) in tile_cases() {
+    for moved_grid in tile_cases() {
+        // The crate's grid is built from the moved one, so the two cannot drift.
+        let ours_grid = TileGrid {
+            origin: moved_grid.origin.to_array(),
+            spacing: moved_grid.spacing,
+            cells: moved_grid.cells,
+        };
         let ground = OpenGround::new(RINGS);
-        let (geometry, _) = ground.tile(ours_grid, |p| (field(p), ()));
+        let (geometry, vertices) = ground.tile(ours_grid, |p| (field(p), ()));
         let moved = moved::build_grid(moved_grid, &moved_field);
 
         assert_eq!(geometry.indices, moved.indices);
+        assert_eq!(geometry.positions.len(), moved.positions.len(), "positions");
+        assert_eq!(geometry.normals.len(), moved.normals.len(), "normals");
         for (i, (ours, theirs)) in geometry.positions.iter().zip(&moved.positions).enumerate() {
             assert_eq!(
                 ours.map(f32::to_bits),
@@ -625,6 +605,29 @@ fn tiles_match_the_moved_code() {
                 theirs.map(f32::to_bits),
                 "normal {i}"
             );
+        }
+
+        // Each vertex's stitch is the moved code's edge segment: the same fraction, and
+        // the game's sample at its ends is the height function's value there.
+        for (i, (position, vertex)) in geometry.positions.iter().zip(&vertices).enumerate() {
+            let at = Vec2::new(position[0], position[2]);
+            match (&vertex.stitch, moved::edge_segment(at)) {
+                (None, None) => {}
+                (Some(stitch), Some((a, b, t))) => {
+                    assert_eq!(stitch.t.to_bits(), t.to_bits(), "stitch t of vertex {i}");
+                    assert_eq!(
+                        stitch.a.0.to_bits(),
+                        moved_field(a.x, a.y).to_bits(),
+                        "stitch a of vertex {i}"
+                    );
+                    assert_eq!(
+                        stitch.b.0.to_bits(),
+                        moved_field(b.x, b.y).to_bits(),
+                        "stitch b of vertex {i}"
+                    );
+                }
+                _ => panic!("one stitch, not both, at {at:?}"),
+            }
         }
 
         // A fine tile's drawn heights are kept for its patches, and no other grid's.

@@ -261,11 +261,13 @@ faster per query, and the two can differ in the last bit on the same function
   from `far_from` on (`>=`, one step earlier than the surface reads it).
 - `Rings::sampled_patch` samples the fine vertices over a box now, for many
   queries there, into a `GroundPatch` (drawn height, grade, `covers`, steep
-  rims). `OpenGround` keeps the finer cache: each fine tile's vertex heights,
-  sampled once a session, when its mesh is built or when a patch first reads
-  it. Nothing invalidates them, so the height function must be pure and fixed
-  for the session. `OpenGround::patch` reads that cache; `small_patch`
-  refuses a box that is too big or leaves the fine tiles.
+  rims). `OpenGround` keeps the fine-tile cache: each fine tile's vertex
+  heights, sampled once a session, when its mesh is built or when a patch
+  first reads it. Nothing invalidates them, so the height function must be
+  pure and fixed for the session. `OpenGround::patch` reads that cache;
+  `small_patch` refuses a box that is too big or leaves the fine tiles. A
+  patch is always the fine lattice: where a box reaches past the fine reach,
+  `height_at` there is not the drawn ground (`Rings::surface_height` is).
 - `OpenGround::tile` builds one tile's geometry: a `TileGeometry` (world
   positions, unit normals, a `u16` triangle list) and a `TileVertex` per
   vertex, whose `sample` is the game's own data there, and whose `stitch` (a
@@ -274,8 +276,9 @@ faster per query, and the two can differ in the last bit on the same function
   coarser than the fine lattice, the tile's edge normals use the fine spacing.
   `into_mesh` makes the render asset; insert the game's own attributes
   (colours, water) after it.
-- There is no plugin, no system and no resource: the game owns its terrain
-  resource, chooses which tiles to build and when, and streams them itself.
+- There is no plugin, no system, no resource and no material (the game brings
+  its own): the game owns its terrain resource, chooses which tiles to build
+  and when, and streams them itself.
 
 ### `gt_settings`: player settings and rebindable keys
 

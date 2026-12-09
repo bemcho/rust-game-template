@@ -128,8 +128,8 @@ impl Rings {
         }
     }
 
-    /// The fine vertices over `low..high`, sampled now without touching any cache; `None`
-    /// if either corner is past the fine reach.
+    /// The fine vertices over `low..high` (`low <= high` on both axes), sampled now without
+    /// touching any cache; `None` if either corner is past the fine reach.
     pub fn sampled_patch(
         &self,
         low: [f32; 2],
@@ -196,8 +196,10 @@ pub struct GroundPatch {
 }
 
 impl GroundPatch {
-    /// The drawn height at `at`, inside the patch's box (where `covers` holds it equals
-    /// `Rings::surface_height`); outside, the nearest edge square's plane.
+    /// The drawn height at `at` where `covers` holds and `at` is within
+    /// `Rings::fine_reach()` (there it equals `Rings::surface_height`); a patch is always
+    /// the fine lattice, so past the fine reach it is not the drawn ground. Outside the
+    /// box, the nearest edge square's plane.
     pub fn height_at(&self, at: [f32; 2]) -> f32 {
         let grid = [
             at[0] / self.spacing - self.origin[0] as f32,
@@ -337,8 +339,11 @@ impl GroundPatch {
 /// (the corner with the smallest x and z).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TileGrid {
+    /// The corner with the smallest x and z, in metres.
     pub origin: [f32; 2],
+    /// The distance between neighbouring vertices, in metres.
     pub spacing: f32,
+    /// Cells along a side: `(cells + 1)²` vertices.
     pub cells: usize,
 }
 
@@ -346,8 +351,11 @@ pub struct TileGrid {
 /// surface is (from `(x1, z0)` to `(x0, z1)`), row by row from `origin`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileGeometry {
+    /// The world position of each vertex, row by row from the grid's origin.
     pub positions: Vec<[f32; 3]>,
+    /// The unit normal of each vertex.
     pub normals: Vec<[f32; 3]>,
+    /// The triangle list: a lower and an upper triangle per cell, `[a, c, b, b, c, d]`.
     pub indices: Vec<u16>,
 }
 
@@ -364,8 +372,11 @@ pub struct TileVertex<S> {
 /// far along it lies. Lerp the game's data with `a + (b - a) * t` to match the height.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stitch<S> {
+    /// The height and the game's sample at the coarse vertex before it.
     pub a: (f32, S),
+    /// The height and the game's sample at the coarse vertex after it.
     pub b: (f32, S),
+    /// How far along the segment it lies, in `0..1`.
     pub t: f32,
 }
 
@@ -399,8 +410,10 @@ impl OpenGround {
         &self.rings
     }
 
-    /// The fine vertices over `low..high`, read from the fine tiles' heights (sampling a
-    /// whole tile the first time one of its vertices is read); past the fine reach, sampled.
+    /// The fine vertices over `low..high` (`low <= high` on both axes), read from the fine
+    /// tiles' heights (sampling a whole tile the first time one of its vertices is read);
+    /// past the fine reach, the fine lattice sampled now (not the drawn ground there: use
+    /// `Rings::surface_height`).
     pub fn patch(
         &self,
         low: [f32; 2],
@@ -412,7 +425,8 @@ impl OpenGround {
         })
     }
 
-    /// `patch`, unless the box holds more than `limit` vertices or leaves the fine reach.
+    /// `patch`, unless the box holds more than `limit` vertices or leaves the fine reach;
+    /// `low <= high` on both axes.
     pub fn small_patch(
         &self,
         low: [f32; 2],
@@ -434,7 +448,8 @@ impl OpenGround {
     /// the game's data per vertex. Normals are central differences of the unstitched samples
     /// (from one ring of samples round the tile); on the edges of a tile coarser than the
     /// fine lattice, of the heights one fine cell away. A fine tile's drawn heights are kept
-    /// for `patch`. Panics if `(cells + 1)²` exceeds 65,536.
+    /// for `patch`, but only when the grid is cut exactly as that tile: the fine spacing and
+    /// cells, and an origin on the tile lines. Panics if `(cells + 1)²` exceeds 65,536.
     pub fn tile<S>(
         &self,
         grid: TileGrid,
@@ -504,13 +519,21 @@ impl OpenGround {
                 stitches.push(stitch);
             }
         }
-        // A fine tile's heights are the ones `patch` reads: keep them.
+        // A fine tile's heights are the ones `patch` reads: keep them, but only from a grid
+        // cut exactly as the tile. One that rounds to the same tile from elsewhere holds
+        // shifted vertices, which would poison the slot of `patch`.
         if (spacing, cells) == (fine, self.rings.cells) {
             let tile = [
                 (origin[0] / self.rings.tile).round() as i32,
                 (origin[1] / self.rings.tile).round() as i32,
             ];
-            if let Some(slot) = self.slot(tile) {
+            let cut = [
+                tile[0] as f32 * self.rings.tile,
+                tile[1] as f32 * self.rings.tile,
+            ];
+            if origin == cut
+                && let Some(slot) = self.slot(tile)
+            {
                 let _ = slot.set(positions.iter().map(|position| position[1]).collect());
             }
         }
@@ -986,6 +1009,30 @@ mod tests {
             |p| (bumpy(p), p),
         );
         assert_eq!(coarse.kept(tile), None);
+    }
+
+    #[test]
+    fn a_fine_cut_off_the_tile_lattice_fills_no_slot() {
+        // The fine spacing and cells of a tile, but an origin 8 m off tile [1, 0]'s corner,
+        // which rounds to that tile: its heights must not stand in for the tile's.
+        let open = ground();
+        open.tile(
+            TileGrid {
+                origin: [8.0, 0.0],
+                spacing: RINGS.fine(),
+                cells: RINGS.cells,
+            },
+            |p| (bumpy(p), p),
+        );
+        assert_eq!(open.kept([1, 0]), None);
+
+        let (low, high) = ([16.0, 0.0], [20.0, 4.0]);
+        assert_eq!(
+            open.patch(low, high, bumpy),
+            RINGS
+                .sampled_patch(low, high, bumpy)
+                .expect("inside the fine reach")
+        );
     }
 
     #[test]
