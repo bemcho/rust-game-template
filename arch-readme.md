@@ -992,9 +992,9 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 - **The listener** is one `SpatialListener`, put where the game hears from and
   built with `ears(gap)`, because rodio 0.22 swaps the channels. With none, or
   several, positional sounds are culled.
-- **The game supplies** the clips (`AudioSource` plays only with a codec
-  feature such as `wav`; the `3d` profile has none), reaches, priorities and
-  volumes.
+- **The game supplies** the clips (`gt_synth` makes them in code; `AudioSource`
+  plays only with a codec feature such as `wav`; the `3d` profile has none),
+  reaches, priorities and volumes.
 - **With `gt_settings`**, which overwrites `PlaybackSettings::volume` of a
   pending sound, the game copies each voice's `Loudness` to `BaseVolume`:
 
@@ -1303,6 +1303,37 @@ whose types do not mix.
   first plan (a model never estimated counts 0 bytes until measured).
 - The log lines call a model `log_noun` and several `log_nouns`.
 - No starter uses it: neither has a glTF model.
+
+### `gt_synth`: sound clips with no audio files
+
+| | |
+|---|---|
+| Build | `encode_wav(rate, count, samples)`, `XorShift64`, `render`, `once`, `seamless`, `RATE` (22,050) |
+| Voices | `footstep(Surface, Tread)`, `step`, `door`, `engine`, `ready_signal`, `voice(seed, &[Note], rough, tremolo)`, `boom`, `burst(Burst)`, `rotor_loop` |
+| Data | `Surface` (`ALL`, eight grounds), `Heel`, `Texture`, `Tread` (`WALK`, `RUN`, `CRAWL`), `Burst` (`LIGHT`, `HEAVY`); the wind's `Puff`, `Flap`, `Whistle`, `Tone`, `Rustle`, `Creak`, `Odds` and their banks |
+| Wind | `GustScheduler` (`advance(gust, dt, exposed)`), `GustBank` (`STOCK`, `rate`, `variants`, `voices`), `Gusted`, `Family`, `Cadence` |
+| Plugin, flags | none: std only |
+
+- **Clips are bytes.** Each voice returns mono 16-bit PCM WAV as `Arc<[u8]>`. Make
+  them once at startup and add them as `AudioSource { bytes }`; the game needs
+  Bevy's `wav` feature (the `3d` profile has none). A clip is a pure function of
+  its numbers and seed, so a test can hash it.
+- **Footsteps.** A `Surface` is a heel thud under one `Texture` (brush, soil,
+  squelch, crunch, click, knock, clacks, clang) with its numbers; `drag` adds a
+  crawl's scrape, `min_seconds` lets metal ring on, `salt` gives each surface its
+  own grain. Map your ground kinds to the stock `Surface::ALL` or to your own.
+  Pitch each step a few percent apart (a playback speed of 0.93-1.11) so a walk
+  does not repeat.
+- **Loops.** `engine` (1 s) and `rotor_loop` (2 s) are whole cycles, recorded at
+  full speed: play them looped and raise the speed and volume with the load or
+  the rotor's spin. `seamless` makes such a loop from any `f(t, noise)`: it runs
+  the loop once before recording, so its filters start where they end.
+- **Wind.** Each frame, feed `GustScheduler::advance` the gust you want heard (0
+  in a calm) and play each `Gusted` one-shot at its `volume`; a calm drops the
+  gust's generator, so the next gust is new. Leave headroom: overlapping
+  one-shots each peak at their volume (the stock mix limits their sum to 0.3).
+- **What the game supplies:** when each clip plays, where, and how loud
+  (`gt_sound`'s law and budget, or its own sinks).
 
 ## `starters/rts`: the starter game
 
