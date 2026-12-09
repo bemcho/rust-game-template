@@ -185,7 +185,7 @@ The doc comments there are the reference; this is the map.
   read the placed camera's local transform can run after `OrbitCameraSystems`
   and before transform propagation.
 
-### `gt_terrain`: the ground of a big map
+### `gt_terrain`: the ground of a big map, and open ground
 
 | | |
 |---|---|
@@ -194,7 +194,8 @@ The doc comments there are the reference; this is the map.
 | Components | `TerrainFocus { radius }` on a marker the game moves; `TerrainChunk { tile, tier }` on the chunks the plugin spawns |
 | Hooks | `height`, a function of the world `[x, z]`; `Layout`; `Ground`; the `TerrainSystems` set; `Added<TerrainChunk>` for a game's own material (with `ground: None`) |
 | Material | `GroundMaterial` (`ExtendedMaterial<StandardMaterial, GroundExtension>`), `ground.wesl`: colour by height and slope, clustered decals |
-| Also | `noise::{value_noise, fbm, smoothstep}` for height functions |
+| Also | `noise::{value_noise, fbm, smoothstep, lattice_hash}` for height functions |
+| Open ground (no plugin) | `Rings`, `OpenGround`, `GroundPatch`, `TileGrid`, `TileGeometry`, `TileVertex`, `Stitch` |
 | Flags | none |
 
 - At `Startup` one background job samples `height` over the whole map (one
@@ -239,6 +240,42 @@ The doc comments there are the reference; this is the map.
   its height bounds to the current perspective viewport (extending zoom and
   far-plane limits if needed; no distance fog). M again restores the prior
   orbit and projection far plane.
+
+#### Open ground
+
+A second model in the same crate, for a world that reaches past any map you
+would sample whole, or whose height function is costly and read only near the
+player. It samples nothing up front: the game passes its own height function,
+a pure function of the world `[x, z]` in metres, and the crate answers where
+the ground is drawn. A game uses one model or the other: the frozen one is
+faster per query, and the two can differ in the last bit on the same function
+(open ground is `f32`, the frozen queries are `f64`).
+
+- `Rings` cuts the ground: fine tiles near the middle, a coarse ring round
+  them and a far ring out to the horizon. Every tile line is drawn as the
+  segment between the coarser ring's vertices, so a fine tile meets a coarse
+  one with no crack.
+- `Rings::surface_height` is the drawn height anywhere: the fine lattice
+  within `fine_reach()`, else the coarse one, and the far one where the larger
+  of |x| and |z| is more than `far_from` while `stitch` takes the far step
+  from `far_from` on (`>=`, one step earlier than the surface reads it).
+- `Rings::sampled_patch` samples the fine vertices over a box now, for many
+  queries there, into a `GroundPatch` (drawn height, grade, `covers`, steep
+  rims). `OpenGround` keeps the finer cache: each fine tile's vertex heights,
+  sampled once a session, when its mesh is built or when a patch first reads
+  it. Nothing invalidates them, so the height function must be pure and fixed
+  for the session. `OpenGround::patch` reads that cache; `small_patch`
+  refuses a box that is too big or leaves the fine tiles.
+- `OpenGround::tile` builds one tile's geometry: a `TileGeometry` (world
+  positions, unit normals, a `u16` triangle list) and a `TileVertex` per
+  vertex, whose `sample` is the game's own data there, and whose `stitch` (a
+  `Stitch`) has the two coarse vertices' heights and samples to lerp it with
+  on a tile line. Normals come from a halo of unstitched samples; on a tile
+  coarser than the fine lattice, the tile's edge normals use the fine spacing.
+  `into_mesh` makes the render asset; insert the game's own attributes
+  (colours, water) after it.
+- There is no plugin, no system and no resource: the game owns its terrain
+  resource, chooses which tiles to build and when, and streams them itself.
 
 ### `gt_settings`: player settings and rebindable keys
 

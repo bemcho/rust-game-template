@@ -5,6 +5,7 @@
 mod chunks;
 mod ground;
 mod load;
+mod open;
 
 #[cfg(test)]
 mod glam_order;

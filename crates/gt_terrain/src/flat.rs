@@ -19,9 +19,6 @@ pub(crate) fn length2(v: [f32; 2]) -> f32 {
 /// `Vec3::normalize`: scaled by the reciprocal of the length.
 ///
 /// Open ground's tile geometry builds the vertex normals with this.
-// The tile geometry, with the fine-tile cache, is its only caller; the bit test here pins
-// it now so that one test covers all of `flat.rs`.
-#[allow(dead_code)]
 pub(crate) fn normalize3(v: [f32; 3]) -> [f32; 3] {
     let rcp = 1.0 / (((v[0] * v[0]) + (v[1] * v[1])) + (v[2] * v[2])).sqrt();
     [v[0] * rcp, v[1] * rcp, v[2] * rcp]

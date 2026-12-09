@@ -5,7 +5,9 @@
 //! of a big map, and the two can differ in the last bit on the same function: a game uses
 //! one.
 
-use crate::flat::{chebyshev, clamp_index, length2, lerp};
+use std::sync::{Arc, OnceLock};
+
+use crate::flat::{chebyshev, clamp_index, length2, lerp, normalize3};
 
 /// How far a ratio of two lengths may be from a whole number.
 const WHOLE_TOLERANCE: f32 = 1e-3;
@@ -331,6 +333,265 @@ impl GroundPatch {
     }
 }
 
+/// The vertices of one tile's mesh: `(cells + 1)²` of them, `spacing` apart, from `origin`
+/// (the corner with the smallest x and z).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileGrid {
+    pub origin: [f32; 2],
+    pub spacing: f32,
+    pub cells: usize,
+}
+
+/// A tile's triangles: world positions, unit normals, a triangle list split as the
+/// surface is (from `(x1, z0)` to `(x0, z1)`), row by row from `origin`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileGeometry {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub indices: Vec<u16>,
+}
+
+/// What the game's `sample` gave at a vertex, for its own vertex data (colours, water).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileVertex<S> {
+    /// The vertex's own sample (its height may differ from the drawn one on a tile line).
+    pub sample: S,
+    /// On a tile line: what to stitch the game's data from, as the height was.
+    pub stitch: Option<Stitch<S>>,
+}
+
+/// A stitched vertex: the height and sample at the two coarse vertices around it, and how
+/// far along it lies. Lerp the game's data with `a + (b - a) * t` to match the height.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stitch<S> {
+    pub a: (f32, S),
+    pub b: (f32, S),
+    pub t: f32,
+}
+
+/// Open ground: its rings and each fine tile's vertex heights, sampled once a session (when
+/// the tile is built, or the first time a patch reads it). Clones share the heights, which
+/// are never sampled again: the height function must not change during a session.
+#[derive(Clone)]
+pub struct OpenGround {
+    rings: Rings,
+    fine: Arc<[OnceLock<Box<[f32]>>]>,
+}
+
+impl OpenGround {
+    /// Panics if `rings` fails [`Rings::validate`] ("OpenGround: Rings.cells ...").
+    pub fn new(rings: Rings) -> Self {
+        if let Err(error) = rings.validate() {
+            panic!("OpenGround: {error}");
+        }
+        let side = 2 * rings.fine_tiles as usize;
+        Self {
+            rings,
+            fine: (0..side * side)
+                .map(|_| OnceLock::new())
+                .collect::<Vec<_>>()
+                .into(),
+        }
+    }
+
+    /// The rings this ground is cut in.
+    pub fn rings(&self) -> &Rings {
+        &self.rings
+    }
+
+    /// The fine vertices over `low..high`, read from the fine tiles' heights (sampling a
+    /// whole tile the first time one of its vertices is read); past the fine reach, sampled.
+    pub fn patch(
+        &self,
+        low: [f32; 2],
+        high: [f32; 2],
+        height: impl Fn([f32; 2]) -> f32,
+    ) -> GroundPatch {
+        GroundPatch::gather(low, high, self.rings.fine(), |vertex| {
+            self.fine_vertex(vertex, &height)
+        })
+    }
+
+    /// `patch`, unless the box holds more than `limit` vertices or leaves the fine reach.
+    pub fn small_patch(
+        &self,
+        low: [f32; 2],
+        high: [f32; 2],
+        limit: usize,
+        height: impl Fn([f32; 2]) -> f32,
+    ) -> Option<GroundPatch> {
+        let fine = self.rings.fine();
+        let reach = self.rings.fine_reach();
+        let cells = [
+            ((high[0] - low[0]) / fine).ceil() + 2.0,
+            ((high[1] - low[1]) / fine).ceil() + 2.0,
+        ];
+        (chebyshev(low) <= reach && chebyshev(high) <= reach && cells[0] * cells[1] <= limit as f32)
+            .then(|| self.patch(low, high, height))
+    }
+
+    /// One tile's geometry from `sample` (the height and the game's data at a point), with
+    /// the game's data per vertex. Normals are central differences of the unstitched samples
+    /// (from one ring of samples round the tile); on the edges of a tile coarser than the
+    /// fine lattice, of the heights one fine cell away. A fine tile's drawn heights are kept
+    /// for `patch`. Panics if `(cells + 1)²` exceeds 65,536.
+    pub fn tile<S>(
+        &self,
+        grid: TileGrid,
+        sample: impl Fn([f32; 2]) -> (f32, S),
+    ) -> (TileGeometry, Vec<TileVertex<S>>) {
+        let TileGrid {
+            origin,
+            spacing,
+            cells,
+        } = grid;
+        let fine = self.rings.fine();
+        let n = cells + 1;
+        let halo = n + 2;
+        assert!(
+            n * n <= 65_536,
+            "a tile of {n} by {n} vertices is more than a u16 index holds"
+        );
+        let sample = &sample;
+        let samples: Vec<(f32, S)> = (0..halo)
+            .flat_map(|z| {
+                (0..halo).map(move |x| {
+                    sample([
+                        origin[0] + (x as f32 - 1.0) * spacing,
+                        origin[1] + (z as f32 - 1.0) * spacing,
+                    ])
+                })
+            })
+            .collect();
+        let mut positions = Vec::with_capacity(n * n);
+        let mut normals = Vec::with_capacity(n * n);
+        let mut stitches = Vec::with_capacity(n * n);
+        for iz in 0..n {
+            let z = origin[1] + iz as f32 * spacing;
+            for ix in 0..n {
+                let x = origin[0] + ix as f32 * spacing;
+                let i = (iz + 1) * halo + ix + 1;
+                // On a tile line the vertex sits on the coarser ring's segment; the ends'
+                // samples go back with it, so the game stitches its data the same way.
+                let stitch = self.rings.stitch([x, z]).map(|(a, b, t)| {
+                    let (ha, sa) = sample(a);
+                    let (hb, sb) = sample(b);
+                    Stitch {
+                        a: (ha, sa),
+                        b: (hb, sb),
+                        t,
+                    }
+                });
+                let drawn = stitch.as_ref().map_or(samples[i].0, |stitch| {
+                    lerp(stitch.a.0, stitch.b.0, stitch.t)
+                });
+                let normal =
+                    if spacing != fine && (ix == 0 || iz == 0 || ix == cells || iz == cells) {
+                        normalize3([
+                            sample([x - fine, z]).0 - sample([x + fine, z]).0,
+                            2.0 * fine,
+                            sample([x, z - fine]).0 - sample([x, z + fine]).0,
+                        ])
+                    } else {
+                        normalize3([
+                            samples[i - 1].0 - samples[i + 1].0,
+                            2.0 * spacing,
+                            samples[i - halo].0 - samples[i + halo].0,
+                        ])
+                    };
+                positions.push([x, drawn, z]);
+                normals.push(normal);
+                stitches.push(stitch);
+            }
+        }
+        // A fine tile's heights are the ones `patch` reads: keep them.
+        if (spacing, cells) == (fine, self.rings.cells) {
+            let tile = [
+                (origin[0] / self.rings.tile).round() as i32,
+                (origin[1] / self.rings.tile).round() as i32,
+            ];
+            if let Some(slot) = self.slot(tile) {
+                let _ = slot.set(positions.iter().map(|position| position[1]).collect());
+            }
+        }
+        let mut indices = Vec::with_capacity(cells * cells * 6);
+        for iz in 0..cells {
+            for ix in 0..cells {
+                let a = (iz * n + ix) as u16;
+                let b = a + 1;
+                let c = a + n as u16;
+                let d = c + 1;
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+        let inside = |i: usize| {
+            let row = i / halo;
+            let column = i % halo;
+            (1..=n).contains(&row) && (1..=n).contains(&column)
+        };
+        let vertices = samples
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| inside(*i))
+            .map(|(_, (_, data))| data)
+            .zip(stitches)
+            .map(|(sample, stitch)| TileVertex { sample, stitch })
+            .collect();
+        (
+            TileGeometry {
+                positions,
+                normals,
+                indices,
+            },
+            vertices,
+        )
+    }
+
+    /// The fine lattice vertex `vertex`'s drawn height, from its tile's heights or, past
+    /// the fine reach, sampled now.
+    fn fine_vertex(&self, vertex: [i32; 2], height: &impl Fn([f32; 2]) -> f32) -> f32 {
+        let cells = self.rings.cells as i32;
+        let tile = [vertex[0].div_euclid(cells), vertex[1].div_euclid(cells)];
+        let local = [vertex[0] - tile[0] * cells, vertex[1] - tile[1] * cells];
+        match self.slot(tile) {
+            Some(slot) => {
+                let heights = slot.get_or_init(|| self.sample_fine_tile(tile, height));
+                heights[(local[1] * (cells + 1) + local[0]) as usize]
+            }
+            None => self.rings.sample_vertex(vertex, height),
+        }
+    }
+
+    /// One fine tile's drawn heights at its lattice vertices, row by row.
+    fn sample_fine_tile(&self, tile: [i32; 2], height: &impl Fn([f32; 2]) -> f32) -> Box<[f32]> {
+        let cells = self.rings.cells as i32;
+        let first = [tile[0] * cells, tile[1] * cells];
+        let side = cells + 1;
+        (0..side)
+            .flat_map(|z| (0..side).map(move |x| [first[0] + x, first[1] + z]))
+            .map(|vertex| self.rings.sample_vertex(vertex, height))
+            .collect()
+    }
+
+    /// The heights a built fine tile keeps (`None` past the fine tiles or before it is
+    /// built).
+    #[cfg(test)]
+    pub(crate) fn kept(&self, tile: [i32; 2]) -> Option<&[f32]> {
+        self.slot(tile)?.get().map(|heights| &heights[..])
+    }
+
+    /// The fine-tile slot of `tile`; `None` past the fine tiles.
+    fn slot(&self, tile: [i32; 2]) -> Option<&OnceLock<Box<[f32]>>> {
+        let side = 2 * self.rings.fine_tiles;
+        let at = [
+            tile[0] + self.rings.fine_tiles,
+            tile[1] + self.rings.fine_tiles,
+        ];
+        (at[0] >= 0 && at[1] >= 0 && at[0] < side && at[1] < side)
+            .then(|| &self.fine[(at[1] * side + at[0]) as usize])
+    }
+}
+
 /// Checks that `whole` is one or more times `part`.
 fn whole_multiple(whole: (&str, f32), part: (&str, f32)) -> Result<(), String> {
     let ratio = whole.1 / part.1;
@@ -511,5 +772,248 @@ mod tests {
             .to_vec();
         assert_eq!(patch.steep_rims(1.0), rims);
         assert!(patch.steep_rims(5.0).is_empty());
+    }
+
+    fn ground() -> OpenGround {
+        OpenGround::new(RINGS)
+    }
+
+    /// The lattice of fine tile `tile`: its corner, `fine()` apart.
+    fn fine_grid(tile: [i32; 2]) -> TileGrid {
+        TileGrid {
+            origin: [tile[0] as f32 * RINGS.tile, tile[1] as f32 * RINGS.tile],
+            spacing: RINGS.fine(),
+            cells: RINGS.cells,
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "Rings.cells")]
+    fn open_ground_panics_on_bad_rings() {
+        let _ = OpenGround::new(Rings { cells: 0, ..RINGS });
+    }
+
+    #[test]
+    fn tile_vertices_carry_their_samples_and_stitches() {
+        let grid = fine_grid([-1, 0]);
+        let n = grid.cells + 1;
+        let (geometry, vertices) = ground().tile(grid, |p| (bumpy(p), p));
+        for (i, vertex) in vertices.iter().enumerate() {
+            let at = [geometry.positions[i][0], geometry.positions[i][2]];
+            assert_eq!(
+                vertex.sample.map(f32::to_bits),
+                at.map(f32::to_bits),
+                "sample of {at:?}"
+            );
+        }
+
+        // x = 0 is a tile line: z = 6 sits on the coarse segment from z = 4 to z = 8.
+        let at = [0.0, 6.0];
+        let ix = ((at[0] - grid.origin[0]) / grid.spacing) as usize;
+        let iz = ((at[1] - grid.origin[1]) / grid.spacing) as usize;
+        let stitch = vertices[iz * n + ix]
+            .stitch
+            .clone()
+            .expect("on a tile line");
+        assert_eq!(
+            stitch,
+            Stitch {
+                a: (bumpy([0.0, 4.0]), [0.0, 4.0]),
+                b: (bumpy([0.0, 8.0]), [0.0, 8.0]),
+                t: 0.5,
+            }
+        );
+        let drawn = geometry.positions[iz * n + ix][1];
+        assert_eq!(
+            drawn.to_bits(),
+            lerp(stitch.a.0, stitch.b.0, stitch.t).to_bits()
+        );
+        // Off the tile lines nothing is stitched.
+        for iz in 1..grid.cells {
+            for ix in 1..grid.cells {
+                assert_eq!(vertices[iz * n + ix].stitch, None);
+            }
+        }
+    }
+
+    #[test]
+    fn indices_split_from_x1z0_to_x0z1() {
+        let grid = TileGrid {
+            origin: [2.0, 2.0],
+            spacing: 2.0,
+            cells: 2,
+        };
+        let (geometry, _) = ground().tile(grid, |p| (bumpy(p), p));
+        assert_eq!(&geometry.indices[..6], &[0, 3, 1, 1, 3, 4]);
+        assert_eq!(geometry.indices.len(), 24);
+    }
+
+    #[test]
+    fn neighbouring_fine_tiles_share_their_edge() {
+        let n = RINGS.cells + 1;
+        let (left, _) = ground().tile(fine_grid([-1, 0]), |p| (bumpy(p), p));
+        let (right, _) = ground().tile(fine_grid([0, 0]), |p| (bumpy(p), p));
+        for row in 0..n {
+            let seam = row * n;
+            assert_eq!(
+                left.positions[seam + RINGS.cells].map(f32::to_bits),
+                right.positions[seam].map(f32::to_bits),
+                "position on row {row}"
+            );
+            assert_eq!(
+                left.normals[seam + RINGS.cells].map(f32::to_bits),
+                right.normals[seam].map(f32::to_bits),
+                "normal on row {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn fine_and_coarse_tiles_meet() {
+        let coarse = RINGS.tile / RINGS.coarse;
+        for (finer_grid, coarser_grid) in [
+            (
+                fine_grid([1, 0]),
+                TileGrid {
+                    origin: [32.0, 0.0],
+                    spacing: RINGS.coarse,
+                    cells: coarse as usize,
+                },
+            ),
+            (
+                TileGrid {
+                    origin: [32.0, 32.0],
+                    spacing: RINGS.coarse,
+                    cells: coarse as usize,
+                },
+                TileGrid {
+                    origin: [48.0, 32.0],
+                    spacing: RINGS.far,
+                    cells: 2,
+                },
+            ),
+        ] {
+            let (finer, _) = ground().tile(finer_grid, |p| (bumpy(p), p));
+            let (coarser, _) = ground().tile(coarser_grid, |p| (bumpy(p), p));
+            let finer_row = finer_grid.cells + 1;
+            let coarser_row = coarser_grid.cells + 1;
+            // Every vertex of the coarser tile's shared edge is a finer vertex too.
+            for row in 0..=coarser_grid.cells {
+                let theirs = coarser.positions[row * coarser_row];
+                let at = ((theirs[2] - finer_grid.origin[1]) / finer_grid.spacing) as usize;
+                let ours = finer.positions[at * finer_row + finer_grid.cells];
+                assert_eq!(
+                    ours.map(f32::to_bits),
+                    theirs.map(f32::to_bits),
+                    "at {theirs:?}"
+                );
+            }
+            // The finer edge's heights are the coarse segments between those vertices.
+            for row in 0..=finer_grid.cells {
+                let ours = finer.positions[row * finer_row + finer_grid.cells];
+                let skip = (ours[2] - coarser_grid.origin[1]) / coarser_grid.spacing;
+                let (lower, upper) = (skip.floor() as usize, skip.ceil() as usize);
+                let at = |row: usize| coarser.positions[row * coarser_row][1];
+                let drawn = lerp(at(lower), at(upper), skip.fract());
+                assert_eq!(ours[1].to_bits(), drawn.to_bits(), "at {ours:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn coarse_tile_edges_take_the_fine_normal() {
+        let grid = TileGrid {
+            origin: [32.0, 0.0],
+            spacing: RINGS.coarse,
+            cells: 4,
+        };
+        let (geometry, _) = ground().tile(grid, |p| (bumpy(p), p));
+        let n = grid.cells + 1;
+
+        // An edge vertex's normal comes from the unstitched heights one fine cell away.
+        let at = [32.0, 4.0];
+        let edge = normalize3([
+            bumpy([at[0] - RINGS.fine(), at[1]]) - bumpy([at[0] + RINGS.fine(), at[1]]),
+            2.0 * RINGS.fine(),
+            bumpy([at[0], at[1] - RINGS.fine()]) - bumpy([at[0], at[1] + RINGS.fine()]),
+        ]);
+        assert_eq!(
+            geometry.normals[n].map(f32::to_bits),
+            edge.map(f32::to_bits)
+        );
+
+        // An interior one's from the 4 m halo round the vertex at (36, 4).
+        let at = [36.0, 4.0];
+        let interior = normalize3([
+            bumpy([32.0, 4.0]) - bumpy([40.0, 4.0]),
+            2.0 * grid.spacing,
+            bumpy([36.0, 0.0]) - bumpy([36.0, 8.0]),
+        ]);
+        assert_eq!(
+            geometry.normals[n + 1].map(f32::to_bits),
+            interior.map(f32::to_bits),
+            "at {at:?}"
+        );
+    }
+
+    #[test]
+    fn a_built_fine_tile_keeps_the_heights_a_patch_samples() {
+        let built = ground();
+        let tile = [-1, 0];
+        built.tile(fine_grid(tile), |p| (bumpy(p), p));
+
+        let first = [tile[0] * RINGS.cells as i32, tile[1] * RINGS.cells as i32];
+        let sampled: Vec<u32> = (0..=RINGS.cells as i32)
+            .flat_map(|z| (0..=RINGS.cells as i32).map(move |x| [first[0] + x, first[1] + z]))
+            .map(|vertex| RINGS.sample_vertex(vertex, &bumpy).to_bits())
+            .collect();
+        let kept: Vec<u32> = built
+            .kept(tile)
+            .expect("a built fine tile keeps its heights")
+            .iter()
+            .map(|height| height.to_bits())
+            .collect();
+        assert_eq!(kept, sampled);
+
+        // Only a grid cut exactly like a fine tile fills the cache.
+        let coarse = ground();
+        coarse.tile(
+            TileGrid {
+                origin: [-16.0, 0.0],
+                spacing: RINGS.coarse,
+                cells: 4,
+            },
+            |p| (bumpy(p), p),
+        );
+        assert_eq!(coarse.kept(tile), None);
+    }
+
+    #[test]
+    fn patches_read_the_cache_or_sample() {
+        let inside = ([7.0, 5.0], [21.0, 26.0]);
+        assert_eq!(
+            ground().patch(inside.0, inside.1, bumpy),
+            RINGS
+                .sampled_patch(inside.0, inside.1, bumpy)
+                .expect("inside the fine reach")
+        );
+
+        let past = ([30.0, 30.0], [50.0, 50.0]);
+        let sampled = GroundPatch::gather(past.0, past.1, RINGS.fine(), |vertex| {
+            RINGS.sample_vertex(vertex, &bumpy)
+        });
+        assert_eq!(ground().patch(past.0, past.1, bumpy), sampled);
+    }
+
+    #[test]
+    fn small_patch_refuses_big_or_far_boxes() {
+        let open = ground();
+        let (low, high) = ([-5.0, 5.0], [5.0, 15.0]);
+        assert!(open.small_patch(low, high, 64, bumpy).is_some());
+        assert!(open.small_patch(low, high, 10, bumpy).is_none());
+        assert!(
+            open.small_patch([30.0, 30.0], [40.0, 40.0], 64, bumpy)
+                .is_none()
+        );
     }
 }

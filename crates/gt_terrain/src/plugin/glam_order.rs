@@ -5,7 +5,7 @@
 use bevy::prelude::{IVec2, Vec2, Vec3};
 
 use crate::flat::{chebyshev, clamp_index, length2, normalize3};
-use crate::{GroundPatch, Rings};
+use crate::{GroundPatch, OpenGround, Rings, TileGrid};
 
 /// The rings of the code the open ground was moved from, in metres.
 const RINGS: Rings = Rings {
@@ -49,7 +49,7 @@ impl Lcg {
 /// The code the open ground was moved from, on `Vec2` and `IVec2`, as the oracle. Its
 /// height function is a parameter; everything else is as written there.
 mod moved {
-    use bevy::prelude::{IVec2, Vec2};
+    use bevy::prelude::{IVec2, Vec2, Vec3};
 
     const TILE_SIZE: f32 = 128.0;
     const CELLS: usize = 64;
@@ -57,7 +57,51 @@ mod moved {
     const TILE_RADIUS: i32 = 14;
     const SCENIC_HALF_SIZE: f32 = 2048.0;
     const DISTANT_SPACING: f32 = 8.0;
+    const HORIZON_TILE_SIZE: f32 = TILE_SIZE * 4.0;
     const HORIZON_SPACING: f32 = 16.0;
+    const COLLISION_TILE_SIZE: f32 = TILE_SIZE / 8.0;
+
+    /// A tile's lattice, as the moved code cuts it.
+    #[derive(Clone, Copy)]
+    pub(super) struct TerrainGrid {
+        pub origin: Vec2,
+        pub spacing: f32,
+        pub cells: usize,
+    }
+
+    impl TerrainGrid {
+        pub(super) fn detail(tile: IVec2) -> Self {
+            Self {
+                origin: tile.as_vec2() * TILE_SIZE,
+                spacing: SPACING,
+                cells: CELLS,
+            }
+        }
+
+        pub(super) fn distant(tile: IVec2) -> Self {
+            Self {
+                origin: tile.as_vec2() * TILE_SIZE,
+                spacing: DISTANT_SPACING,
+                cells: (TILE_SIZE / DISTANT_SPACING) as usize,
+            }
+        }
+
+        pub(super) fn horizon(tile: IVec2) -> Self {
+            Self {
+                origin: tile.as_vec2() * HORIZON_TILE_SIZE,
+                spacing: HORIZON_SPACING,
+                cells: (HORIZON_TILE_SIZE / HORIZON_SPACING) as usize,
+            }
+        }
+
+        pub(super) fn collision(tile: IVec2) -> Self {
+            Self {
+                origin: tile.as_vec2() * COLLISION_TILE_SIZE,
+                spacing: SPACING,
+                cells: CELLS / 8,
+            }
+        }
+    }
 
     /// Height on the rendered tile triangles, including between grid vertices.
     pub(super) fn mesh_height_at(at: Vec2, h: &dyn Fn(f32, f32) -> f32) -> f32 {
@@ -251,6 +295,86 @@ mod moved {
         (low.abs().max_element() <= detail && high.abs().max_element() <= detail)
             .then(|| MeshPatch::gather(low, high, |vertex| sample_vertex(vertex, h)))
     }
+
+    /// A built tile's geometry: positions, normals, the triangle list, and the heights a
+    /// fine tile keeps for its patches.
+    pub(super) struct Grid {
+        pub positions: Vec<[f32; 3]>,
+        pub normals: Vec<[f32; 3]>,
+        pub indices: Vec<u16>,
+        pub kept: Option<Vec<f32>>,
+    }
+
+    /// `build_grid`'s geometry, without its colours and water.
+    pub(super) fn build_grid(grid: TerrainGrid, h: &dyn Fn(f32, f32) -> f32) -> Grid {
+        let TerrainGrid {
+            origin,
+            spacing,
+            cells,
+        } = grid;
+        let n = cells + 1;
+        let halo = n + 2;
+        let samples: Vec<_> = (0..halo)
+            .flat_map(|z| {
+                (0..halo).map(move |x| {
+                    h(
+                        origin.x + (x as f32 - 1.0) * spacing,
+                        origin.y + (z as f32 - 1.0) * spacing,
+                    )
+                })
+            })
+            .collect();
+        let mut positions = Vec::with_capacity(n * n);
+        let mut normals = Vec::with_capacity(n * n);
+
+        for iz in 0..n {
+            let z = origin.y + iz as f32 * spacing;
+            for ix in 0..n {
+                let x = origin.x + ix as f32 * spacing;
+                let i = (iz + 1) * halo + ix + 1;
+                let sampled = samples[i];
+                let drawn = vertex_height(Vec2::new(x, z), sampled, h);
+                let normal =
+                    if spacing != SPACING && (ix == 0 || iz == 0 || ix == cells || iz == cells) {
+                        Vec3::new(
+                            h(x - SPACING, z) - h(x + SPACING, z),
+                            2.0 * SPACING,
+                            h(x, z - SPACING) - h(x, z + SPACING),
+                        )
+                        .normalize()
+                    } else {
+                        Vec3::new(
+                            samples[i - 1] - samples[i + 1],
+                            2.0 * spacing,
+                            samples[i - halo] - samples[i + halo],
+                        )
+                        .normalize()
+                    };
+                positions.push([x, drawn, z]);
+                normals.push(normal.to_array());
+            }
+        }
+        let kept = ((spacing, cells) == (SPACING, CELLS))
+            .then(|| positions.iter().map(|position| position[1]).collect());
+
+        let mut indices = Vec::with_capacity(cells * cells * 6);
+        for iz in 0..cells {
+            for ix in 0..cells {
+                let a = (iz * n + ix) as u16;
+                let b = a + 1;
+                let c = a + n as u16;
+                let d = c + 1;
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+
+        Grid {
+            positions,
+            normals,
+            indices,
+            kept,
+        }
+    }
 }
 
 #[test]
@@ -425,5 +549,95 @@ fn patches_match_the_moved_code() {
                 .collect();
             assert_eq!(patch.steep_rims(max_grade), theirs, "rims at {max_grade}");
         }
+    }
+}
+
+/// Fine, coarse, far and collision tiles, each as the crate's grid and as the moved code's:
+/// the fine tiles reach the border at ±14, and the rings meet on their shared edges.
+fn tile_cases() -> Vec<(TileGrid, moved::TerrainGrid)> {
+    let mut cases = Vec::new();
+    for (x, z) in [(-1, 2), (0, 2), (-14, 2), (13, -14)] {
+        let tile = IVec2::new(x, z);
+        cases.push((
+            TileGrid {
+                origin: tile.as_vec2().to_array(),
+                spacing: RINGS.fine(),
+                cells: RINGS.cells,
+            },
+            moved::TerrainGrid::detail(tile),
+        ));
+    }
+    // The coarse ring's tiles are 128 m too, cut at 8 m; the far ones are 512 m at 16 m.
+    for (x, z) in [(-15, 2), (-16, 2), (15, 15), (-16, -16)] {
+        let tile = IVec2::new(x, z);
+        cases.push((
+            TileGrid {
+                origin: tile.as_vec2().to_array(),
+                spacing: RINGS.coarse,
+                cells: (RINGS.tile / RINGS.coarse) as usize,
+            },
+            moved::TerrainGrid::distant(tile),
+        ));
+    }
+    for (x, z) in [(-5, 0), (4, -4)] {
+        let tile = IVec2::new(x, z);
+        cases.push((
+            TileGrid {
+                origin: (tile.as_vec2() * 512.0).to_array(),
+                spacing: RINGS.far,
+                cells: 32,
+            },
+            moved::TerrainGrid::horizon(tile),
+        ));
+    }
+    for (x, z) in [(-80, 0), (52, -8)] {
+        let tile = IVec2::new(x, z);
+        cases.push((
+            TileGrid {
+                origin: (tile.as_vec2() * 16.0).to_array(),
+                spacing: RINGS.fine(),
+                cells: 8,
+            },
+            moved::TerrainGrid::collision(tile),
+        ));
+    }
+    cases
+}
+
+#[test]
+fn tiles_match_the_moved_code() {
+    for (ours_grid, moved_grid) in tile_cases() {
+        let ground = OpenGround::new(RINGS);
+        let (geometry, _) = ground.tile(ours_grid, |p| (field(p), ()));
+        let moved = moved::build_grid(moved_grid, &moved_field);
+
+        assert_eq!(geometry.indices, moved.indices);
+        for (i, (ours, theirs)) in geometry.positions.iter().zip(&moved.positions).enumerate() {
+            assert_eq!(
+                ours.map(f32::to_bits),
+                theirs.map(f32::to_bits),
+                "position {i}"
+            );
+        }
+        for (i, (ours, theirs)) in geometry.normals.iter().zip(&moved.normals).enumerate() {
+            assert_eq!(
+                ours.map(f32::to_bits),
+                theirs.map(f32::to_bits),
+                "normal {i}"
+            );
+        }
+
+        // A fine tile's drawn heights are kept for its patches, and no other grid's.
+        let tile = [
+            (moved_grid.origin.x / RINGS.tile).round() as i32,
+            (moved_grid.origin.y / RINGS.tile).round() as i32,
+        ];
+        let kept: Option<Vec<u32>> = ground
+            .kept(tile)
+            .map(|heights| heights.iter().map(|height| height.to_bits()).collect());
+        let moved_kept: Option<Vec<u32>> = moved
+            .kept
+            .map(|heights| heights.iter().map(|height| height.to_bits()).collect());
+        assert_eq!(kept, moved_kept, "kept heights of tile {tile:?}");
     }
 }
