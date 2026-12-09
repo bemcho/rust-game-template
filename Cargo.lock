@@ -3348,6 +3348,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_surface"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "naga",
+ "wesl",
+]
+
+[[package]]
 name = "gt_synth"
 version = "0.1.0"
 
