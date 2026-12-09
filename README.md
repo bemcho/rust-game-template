@@ -6,7 +6,7 @@ no `gt_*` crate depends on another.
 
 | Crate | What it gives a game |
 |---|---|
-| [`gt_playtest`](crates/gt_playtest) | The agent playtest contract: a "ready" log line, F12 to quit, a per-frame CSV trace |
+| [`gt_playtest`](crates/gt_playtest) | The agent playtest contract: a "ready" log line, F12 to quit, a per-frame CSV trace, golden-trace and dump helpers for tests |
 | [`gt_gpu`](crates/gt_gpu) | Refuses the wrong GPU, measures GPU frame time, steps a quality ladder to the frame budget; counts the pipelines still compiling, for a loading screen |
 | [`gt_save`](crates/gt_save) | An autosave and numbered save slots, written atomically, in the game's own format |
 | [`gt_camera`](crates/gt_camera) | An orbit camera rig for the game's own camera, with top-down controls: key and screen-edge panning, per-camera buttons |
