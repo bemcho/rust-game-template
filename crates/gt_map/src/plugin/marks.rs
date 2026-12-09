@@ -246,12 +246,26 @@ pub(super) fn spawn_swatches(
     }
 }
 
-/// The full map's frame and its settings, as the tests of the marks build them.
+/// The apps and the hand the tests of the marks share: a map shaped like a
+/// wide painted one, open under a 1000 x 600 frame, and a pointer to move over
+/// it.
 #[cfg(test)]
 pub(super) mod rig {
-    use super::super::{FullMap, MapHit, MapPlugin};
+    use bevy::input::ButtonState;
+    use bevy::input::mouse::{AccumulatedMouseScroll, MouseButtonInput};
+    use bevy::ui::RelativeCursorPosition;
+    use bevy::window::{CursorLeft, WindowFocused};
+
+    use super::super::full::{FullMapFrame, FullMapOpen, OpenFullMap};
+    use super::super::layers::Sheet;
+    use super::super::{FullMap, FullMapView, MapHit, MapPlugin, MapSystems, headless};
     use super::*;
     use crate::area::MapArea;
+    use crate::view::MapView;
+
+    /// The share of the sheet the frame shows at zoom 1, on each axis: the
+    /// painted map's 1408 x 768 pixels of a 1440 pixel sheet.
+    pub const SPAN: [f32; 2] = [1408.0 / 1440.0, 768.0 / 1440.0];
 
     /// A plugin with the marks on, as they need it: the frame's rectangle for
     /// the pointer, no drag to pan.
@@ -266,6 +280,252 @@ pub(super) mod rig {
             background_pixels: 16,
             ..MapPlugin::new(MapArea::centred(256.0))
         }
+    }
+
+    /// The same on a turned 3,456 m map whose frame shows [`SPAN`] of it and
+    /// opens on a point 2.4 m off the middle: the middle of the painted map.
+    pub fn framed() -> MapPlugin {
+        MapPlugin {
+            area: MapArea {
+                turned: true,
+                ..MapArea::centred(1440.0 * 2.4)
+            },
+            full: FullMap {
+                span: SPAN,
+                home: Some([2.4, -2.4]),
+                drag_pan: None,
+                ..FullMap::default()
+            },
+            ..marked()
+        }
+    }
+
+    /// The `framed` map, open, laid out 1000 x 600 with the pointer at the
+    /// frame's middle. Nothing hides the presses from the game: the crate
+    /// leaves them as they are.
+    pub fn marks_app() -> App {
+        open_app(framed())
+    }
+
+    /// Any plugin, with its map open under the same frame.
+    pub fn open_app(plugin: MapPlugin) -> App {
+        let mut app = headless(plugin);
+        app.update();
+        let world = app.world_mut();
+        let frame = world
+            .query_filtered::<Entity, With<FullMapFrame>>()
+            .single(world)
+            .expect("the map's frame");
+        world.entity_mut(frame).insert((
+            RelativeCursorPosition {
+                cursor_over: true,
+                normalized: Some(Vec2::ZERO),
+            },
+            ComputedNode {
+                size: Vec2::new(1000.0, 600.0),
+                inverse_scale_factor: 1.0,
+                ..default()
+            },
+        ));
+        app.world_mut().write_message(OpenFullMap);
+        app.update();
+        app
+    }
+
+    /// The `marks_app` with a game that hides what the map took, as the crate
+    /// asks: after `MapSystems::Input`, while the pointer is over the open map,
+    /// the left and right presses are reset and the wheel is zeroed.
+    pub fn game_app() -> App {
+        let mut app = marks_app();
+        app.add_systems(PreUpdate, hide_the_maps_input.after(MapSystems::Input));
+        app
+    }
+
+    fn hide_the_maps_input(
+        open: Option<Res<FullMapOpen>>,
+        frames: Query<&RelativeCursorPosition, With<FullMapFrame>>,
+        mut mouse: ResMut<ButtonInput<MouseButton>>,
+        mut scroll: ResMut<AccumulatedMouseScroll>,
+    ) {
+        if open.is_none() || !frames.iter().any(|cursor| cursor.cursor_over) {
+            return;
+        }
+        if scroll.delta.y != 0.0 {
+            scroll.delta = Vec2::ZERO;
+        }
+        for button in [MouseButton::Left, MouseButton::Right] {
+            if mouse.just_pressed(button) {
+                mouse.reset(button);
+            }
+        }
+    }
+
+    pub fn pen(app: &App) -> &Pen {
+        &app.world().resource::<MapPen>().0
+    }
+
+    pub fn strokes(app: &App) -> &Strokes {
+        &app.world().resource::<MapStrokes>().0
+    }
+
+    pub fn pins(app: &App) -> &Pins {
+        &app.world().resource::<MapPins>().0
+    }
+
+    pub fn typing(app: &App) -> bool {
+        app.world().resource::<MapDraft>().typing()
+    }
+
+    pub fn view(app: &App) -> MapView {
+        app.world().resource::<FullMapView>().0
+    }
+
+    /// The points of the stroke in flight, if one is.
+    pub fn in_flight(app: &App) -> Option<usize> {
+        pen(app).stroke().map(|stroke| stroke.points.len())
+    }
+
+    /// The world point under a point of the frame (0 is the middle, as the
+    /// pointer reports it) at the view the app shows.
+    pub fn world_under(app: &App, normalized: Vec2) -> [f32; 2] {
+        world_under_view(app, view(app), normalized)
+    }
+
+    pub fn world_under_view(app: &App, view: MapView, normalized: Vec2) -> [f32; 2] {
+        let area = app.world().resource::<super::super::Config>().0.area;
+        let at = normalized + Vec2::splat(0.5);
+        area.to_world(view.to_map(at.to_array()))
+    }
+
+    /// Moves the pointer on the frame, keeping it over it.
+    pub fn point_at(app: &mut App, normalized: Vec2) {
+        let mut cursors = app.world_mut().query::<&mut RelativeCursorPosition>();
+        for mut cursor in cursors.iter_mut(app.world_mut()) {
+            cursor.normalized = Some(normalized);
+        }
+    }
+
+    /// Puts the pointer over the frame or off it.
+    pub fn hover(app: &mut App, over: bool, normalized: Vec2) {
+        let mut cursors = app.world_mut().query::<&mut RelativeCursorPosition>();
+        for mut cursor in cursors.iter_mut(app.world_mut()) {
+            cursor.cursor_over = over;
+            cursor.normalized = Some(normalized);
+        }
+    }
+
+    pub fn press_left(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+    }
+
+    /// The left button's release as `bevy_input` forwards it: a message.
+    pub fn release_left(app: &mut App) {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Released,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    /// The left button's press as `bevy_input` forwards it: a message, so the
+    /// frame's backlog holds what a real one would.
+    pub fn press_message(app: &mut App) {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    pub fn right_click(app: &mut App) {
+        let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+        mouse.release(MouseButton::Right);
+        mouse.clear();
+        mouse.press(MouseButton::Right);
+        app.update();
+    }
+
+    /// A press and its release delivered together, as a click shorter than a
+    /// frame (or a hitch's backlog) arrives: `ButtonInput` keeps `just_pressed`
+    /// after the release has cleared `pressed`, and the release message is in
+    /// the same frame. Runs that frame.
+    pub fn click_in_one_frame(app: &mut App) {
+        {
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.clear();
+            mouse.press(MouseButton::Left);
+            mouse.release(MouseButton::Left);
+        }
+        release_left(app);
+        app.update();
+    }
+
+    /// The window gained or lost focus (`bevy_window`'s own message).
+    pub fn window_focus(app: &mut App, focused: bool) {
+        app.world_mut().write_message(WindowFocused {
+            window: Entity::PLACEHOLDER,
+            focused,
+        });
+    }
+
+    /// The pointer left the window (`bevy_window`'s own message).
+    pub fn cursor_leaves(app: &mut App) {
+        app.world_mut().write_message(CursorLeft {
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    /// A left press and the window taking the pointer away in the same frame:
+    /// `ButtonInput` reads down and the window's message is written before the
+    /// frame runs, as after a hitch or an Alt-Tab mid-click.
+    pub fn press_and_lose_in_one_frame(app: &mut App, lose: impl FnOnce(&mut App)) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        lose(app);
+        app.update();
+    }
+
+    /// Five wheel notches in, over the frame.
+    pub fn zoom_in(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseScroll>()
+            .delta = Vec2::new(0.0, 5.0);
+        app.update();
+    }
+
+    /// Presses at `from` and moves to `to` (normalized frame positions, 0 the
+    /// middle), leaving the button down: a stroke in flight.
+    pub fn start_stroke(app: &mut App, from: Vec2, to: Vec2) {
+        point_at(app, from);
+        press_left(app);
+        point_at(app, to);
+        app.update();
+    }
+
+    /// A whole stroke: press, move, release, a frame at each.
+    pub fn draw_stroke(app: &mut App, from: Vec2, to: Vec2) {
+        start_stroke(app, from, to);
+        release_left(app);
+        app.update();
+    }
+
+    /// Where and how large the sheet is drawn in the frame.
+    pub fn sheet_node(app: &mut App) -> (Val, Val, Val, Val) {
+        let world = app.world_mut();
+        let sheet = world
+            .query_filtered::<Entity, With<Sheet>>()
+            .single(world)
+            .expect("the sheet");
+        let node = world.get::<Node>(sheet).expect("the sheet's node");
+        (node.left, node.top, node.width, node.height)
+    }
+
+    pub fn set_view(app: &mut App, view: MapView) {
+        app.insert_resource(FullMapView(view));
     }
 }
 

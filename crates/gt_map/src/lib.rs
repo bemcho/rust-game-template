@@ -28,7 +28,7 @@ pub use plugin::{
     MapDraft, MapFogLayer, MapHit, MapInkLayer, MapInkSegment, MapPen, MapPin, MapPinLayer,
     MapPinNote, MapPins, MapPlugin, MapPointer, MapStats, MapStrokes, MapStyle, MapSurvey,
     MapSwatch, MapSystems, MarkSettings, Minimap, OpenFullMap, SetMapBackground, SheetLayer,
-    map_closed, pointer_off_map, spawn_keyline_label,
+    end_pen_stroke, map_closed, pointer_off_map, spawn_keyline_label,
 };
 pub use pointer::MapPanel;
 pub use strokes::{

@@ -8,6 +8,7 @@
 mod background;
 mod fog;
 mod full;
+mod gestures;
 mod input;
 mod layers;
 mod marks;
@@ -38,6 +39,7 @@ use crate::view::MapView;
 pub use background::{MapBackground, SetMapBackground};
 pub use fog::MapFogLayer;
 pub use full::{CloseFullMap, FullMapChrome, FullMapFrame, FullMapOpen, OpenFullMap, map_closed};
+pub use gestures::end_pen_stroke;
 pub use input::{MapClicked, MapPointer, pointer_off_map};
 pub use layers::Minimap;
 pub use marks::{
@@ -565,11 +567,29 @@ impl MapPlugin {
             .init_resource::<MapStrokes>()
             .init_resource::<MapPen>()
             .init_resource::<MapDraft>()
+            .init_resource::<gestures::MarkHand>()
             .add_systems(
                 Startup,
                 marks::create_pin_image
                     .after(layers::create_images)
                     .before(full::spawn_full_map),
+            )
+            // Round the crate's wheel and clicks: a drag or a stroke follows
+            // the view as the pointer last saw it, a press lands on the zoomed
+            // one.
+            .add_systems(
+                PreUpdate,
+                (
+                    gestures::follow_marks.before(input::drive_full_map),
+                    gestures::press_marks.after(input::click_minimap),
+                )
+                    .in_set(MapSystems::Input),
+            )
+            .add_systems(
+                self.open_schedule,
+                (gestures::end_pen_on_close, gestures::undo_stroke)
+                    .chain()
+                    .in_set(MapSystems::Marks),
             );
     }
 }

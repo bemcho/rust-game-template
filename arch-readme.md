@@ -1669,6 +1669,20 @@ other:
   typed through `MapDraft::edit(keys, pins)` with the game's keys mapped to
   `NoteKey`; `MapPen::choose(colour)` is for keys of your own. The ink and the
   pins are drawn in `MapSystems::Marks` (hold it outside the running game).
+  The gestures: a left press on a pin drags it, on a swatch picks the colour
+  and on the paper starts a stroke; a right click rubs out the pin under it,
+  else the stroke, else opens a note (not on the black bars beside a zoomed-out
+  sheet, nor with 64 pins). A stroke ends on the release, the map closing, a
+  note opening, the pointer leaving the sheet or the window, the window losing
+  focus and the point caps; a held button never resumes it. The undo key takes
+  back the last stroke while no note is open, and the frame the map closes
+  takes nothing back.
+  **The game's part:** the map reads the presses and clears none. Hide them
+  from your own systems after `MapSystems::Input` while the pointer is over the
+  open map (reset Left and Right just pressed, zero the wheel); while
+  `MapDraft::typing()`, take the keyboard and call `MapDraft::edit` on frames
+  with a key press; run `end_pen_stroke` where your game takes the screen (a
+  pause, a death, a cut scene).
 - **A partial layer** takes no focus and gives its buttons no `TabIndex`, or a
   clicked button would take the keys. A text input is the exception: it holds
   them while focused.
@@ -1681,6 +1695,7 @@ other:
 | Game HUD | Its nodes block; buttons are `bevy_ui_widgets` | Pass down | The RTS starter has one |
 | `gt_map` minimap | Its panel blocks | Pass down | Wired in RTS |
 | `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
+| `gt_map` pins and pen | Reads the press over the open full map | Passes the keys; a note's text comes from the game | A game's own (none in the starters) |
 | `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS also keeps `settings_closed()` on world and map input |
 
 ## How to add a stock crate
