@@ -1384,11 +1384,18 @@ whose types do not mix.
 | | |
 |---|---|
 | Bends (no plugin) | `squash`, `twist`, `sag`, `scorch`, `Footprint`, `Bounds`, `Deformation::{apply, wring}` |
+| Mesh (no plugin) | `VertexData::{from_mesh, write_to, deformed}`, `deformed_mesh` |
 | Also | `mix`, `unit` |
 
 - **Bends.** Each moves or tints one point in the owner's local space; `Deformation` runs one
   at a progress from 0 (intact) to 1, so an animation is the same call with a growing progress;
   points a bend leaves alone come back bit for bit.
+- **Bending a mesh.** Normals and tangents follow the surface through a finite-difference
+  Jacobian in cofactor form (a box pressed flat keeps finite normals; handedness is kept).
+  Vertices a bend leaves alone keep every bit. Pass the mesh's placement under its owner as
+  `to_bounds`. `deformed_mesh` clones, so it never writes a shared asset. A bend costs about
+  seven evaluations per vertex: bend a big mesh a slice a frame (`VertexData` slices) and keep
+  the bent copy.
 
 ## `starters/rts`: the starter game
 

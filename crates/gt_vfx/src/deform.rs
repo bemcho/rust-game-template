@@ -11,6 +11,9 @@ pub(crate) const BLOTCH: f32 = 0.6;
 /// The darkest a scorched surface gets: soot, never a hole.
 pub(crate) const SOOT: f32 = 0.9;
 
+/// Step of the finite differences that carry normals and tangents along, in meters.
+pub(crate) const PROBE: f32 = 0.01;
+
 /// 0 up to `x` = 0, 1 from `x` = 1, smooth between.
 pub(crate) fn ease(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);

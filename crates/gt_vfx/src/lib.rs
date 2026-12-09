@@ -7,4 +7,6 @@ mod hash;
 mod plugin;
 
 pub use hash::{mix, unit};
-pub use plugin::{Bounds, Deformation, Footprint, sag, scorch, squash, twist};
+pub use plugin::{
+    Bounds, Deformation, Footprint, VertexData, deformed_mesh, sag, scorch, squash, twist,
+};

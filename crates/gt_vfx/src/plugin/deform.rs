@@ -4,6 +4,8 @@
 //! up): no ECS, no assets mutated. The primitives (`squash`, `twist`, `sag`, `scorch`) move or
 //! tint one point; a [`Deformation`] holds one with its final shape and runs it at a progress
 //! from 0 (intact) to 1 (wrecked), so an animation is the same call with a growing progress.
+//! `VertexData::deformed` applies one to a whole mesh and rewrites normals and tangents to
+//! follow, and `deformed_mesh` does so on a clone, never on a shared asset.
 //!
 //! A bend is deterministic: the same numbers (seed included) bend the same way every time, so a
 //! save needs only them, not vertices.
