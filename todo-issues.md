@@ -118,3 +118,19 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Found:** 2026-12-08, writing the crate's docs.
 - **Suggested fix:** a second ignored timing test that steers a crowd of 1,000 NPCs among 5,000 bodies in a headless
   app and prints the mean and max of `NpcStats::ms`.
+
+## gt_stream: out-of-memory recovery leaves a dropped model's parts in the upload queue
+
+- **What:** `recover_from_out_of_memory` unloads every resident model and clears each from `ModelResidency`
+  (`residency.forget(path)`), but not from `UploadQueue`. An ordinary eviction in `admit_models` does both
+  (`residency.forget` and `uploads.forget`).
+- **Shows:** after a recovery with a model mid-upload, the next frames still hand its meshes and images to the render
+  world (not shown, since `scene` is `None`, but they cost upload time and VRAM until the main world's copies drop); if
+  the model is admitted again meanwhile its parts are queued twice. Never seen in play: recoveries are rare. Roadside's
+  own handler (before it moved here) had the same gap.
+- **Where:** `crates/gt_stream/src/plugin/recovery.rs` (the loop at the end of `recover_from_out_of_memory`) and
+  `plugin/upload.rs`.
+- **Found:** 2026-12-09, the independent review of `gt_stream`.
+- **Suggested fix:** fetch `UploadQueue` beside `ModelResidency` in the handler and call `uploads.forget(path)` for each
+  dropped path (both are `pub(crate)` in the crate), with a test beside `recovers_from_running_out_of_memory_a_few_times_only`
+  that queues a model's parts, recovers and finds the queue empty. Then bump Roadside's pin.
