@@ -497,7 +497,7 @@ let ceiling = rules.ceiling(
 );
 ```
 
-### `gt_path`: the walk grid and group orders
+### `gt_path`: the walk grid and group orders, and one mover's trip
 
 | | |
 |---|---|
@@ -507,6 +507,8 @@ let ceiling = rules.ceiling(
 | Send | `MoveOrder { units: Vec<Entity>, to: Vec2 }` |
 | Receive | `Arrived { unit, held_back }`, `PathFailed { unit }` |
 | Set | `PathSystems` in `Update` |
+| Trip (no plugin) | `TripRules { cell, margin, wide_margin, max_cells }` with `find(from, to, reach, fill)`; `Reach` (`Goal`, `Nearest`); `TripGrid` (`low`, `high`, `cell_size`, `size`, `center`, `mark_each`, `block_near`, `block_disc`); world (x, z) as `[f32; 2]` |
+| Waypoint order (no plugin) | component `WaypointOrder` (the game adds and drives it): `new`, `rules`, `give`, `append`, `hold`, `release`, `is_held`, `wants_replan`, `replace_leg`, `steer`, `track_progress`, `cancel`, `target`, `remaining`, `has_waypoints`, `waypoints`, `waypoint_slice`, `stops`, `runs`, `backing_off`; `WaypointRules`, `Turning` (`InPlace`, `Reversing`) |
 | Flags | none |
 
 - **Fill the grid** with one cost closure combining slope and solids, even on
@@ -578,6 +580,73 @@ let ceiling = rules.ceiling(
   component labels, and other extensions. The corridor approach trades
   exhaustive coverage for planning time and memory; measure before adding
   complexity.
+
+#### One mover's trip
+
+For one mover sent across a world whose solids the game cannot keep for the
+whole map. It shares nothing with the grid and the orders above, and needs no
+`PathPlugin`.
+
+- **Model:** `TripRules::find` makes a grid over the box of the trip's two ends
+  grown by `margin`, its cells `cell` wide or coarser so that the box holds at
+  most `max_cells` (plus the row and column rounding up can add), and calls `fill` to block cells: `mark_each` for ground read
+  per cell (it sets every cell, so call it first), `block_disc` for solids grown
+  by the mover's radius, `block_near` for anything else. Start and goal move to a
+  free cell up to 47 cells away. The search is 8-connected A* with costs 1 and √2
+  that cuts no blocked corner. With no way, it searches once more in
+  `wide_margin`; `Reach::Nearest` then returns the path to the reached cell
+  nearest the goal, `Reach::Goal` returns `None`. Waypoints (the start left out)
+  are thinned by line of sight, sampled every half cell.
+- **No system and no resource:** it runs on the caller's thread when asked (a
+  click), so the solids it sees are those the game has then. The cost is the
+  box: with 0.5 m cells and a 28 m margin, a goal 100 m away is up to about
+  64,000 cells, and finding no way there adds about 230,000 at an 84 m margin.
+  A game that keeps its solids for the whole map and moves many units wants the
+  group orders above instead.
+
+```rust
+const TRIPS: TripRules = TripRules { cell: 0.5, margin: 28.0, wide_margin: 84.0, max_cells: 260_000 };
+
+// Collect the solids first, then ask.
+let path = TRIPS.find(from.to_array(), to.to_array(), Reach::Nearest, |grid| {
+    grid.mark_each(|[x, z]| too_steep_or_deep(x, z));
+    for solid in &solids {
+        grid.block_disc(solid.center, solid.radius + mover_radius);
+    }
+});
+```
+
+#### Waypoint orders
+
+`WaypointOrder` follows one mover's path, from a trip above or from anywhere
+else. Nothing runs by itself: no system reads or writes it, so the game's motor
+owns the timing (a motor that is paused stalls nothing). It shares nothing with
+`NavOrder`.
+
+- **Orders:** `give(path, from, run, arrival)` replaces the order,
+  `append(leg, from)` adds to it; each makes its last point a stop. `hold`
+  keeps the mover in place until `release` (queued clicks).
+- **Each frame:** `steer(at)` gives the direction to the next waypoint. The
+  target counts as reached within `arrival`, a waypoint before it within
+  `waypoint_slack` times that. It returns `None` when idle or held, and on
+  arrival, which also clears the order. `runs()` is true for a trip asked to
+  run or longer than `run_distance`. Then report the frame with
+  `track_progress(at, moved, intended, dt, turning)`.
+- **Replanning:** after a stop is reached, and after a stall, `wants_replan()`
+  names the next stop. Plan the leg from where the mover stands and hand it to
+  `replace_leg`.
+- **Reading the path:** `waypoints()` and `stops()` yield `Vec2`s;
+  `waypoint_slice()` borrows the path as `[f32; 2]`s, so drawing it or looking
+  ahead each frame allocates nothing.
+- **Stalls:** moving less than `stall_ratio` of the intended distance for
+  `stall_seconds` starts a back-off, which ends `backoff_distance` from where it
+  stalled, on stalling again, or after `backoff_seconds`. A motor that reverses
+  does so while `backing_off()`. Each back-off is charged in full with
+  `Turning::InPlace`, or the room it found with `Reversing` (at least
+  `min_backoff_charge`); a stall with `backoff_budget` spent drops the order.
+- **Rules:** `WaypointRules::default()` is 9 m to run, 1.7 radii of slack,
+  a stall below 15 % for 0.8 s, back-offs of 6 m or 4 s, an 18 m budget and a
+  0.3 m least charge.
 
 ### `gt_npc`: routes, trails and reactions
 

@@ -6,7 +6,12 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 
+#[cfg(test)]
+mod glam_order;
 mod replan;
+mod waypoints;
+
+pub use waypoints::WaypointOrder;
 
 use crate::grid::CellRect;
 use crate::plan::{Held, millis_since, now, replan_order};
