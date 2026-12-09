@@ -3,12 +3,14 @@
 //! breeze with gusts; the water rain leaves on the ground; and the light those give the
 //! sky's lights and the camera.
 
+mod climate;
 mod clock;
 mod light;
 mod noise;
 mod sun;
 mod wetness;
 
+pub use climate::{Climate, Conditions, GroundWater, Sky, WEEK};
 pub use clock::Clock;
 pub use light::{SkyLight, SkyLook};
 pub use sun::SunPath;
