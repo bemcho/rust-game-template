@@ -4,6 +4,7 @@
 //! follows the driver's VRAM reading (`vram`).
 
 mod models;
+mod ram;
 mod recovery;
 mod residency;
 mod upload;
@@ -21,6 +22,9 @@ use crate::budget::{fallback_budget, gb};
 use crate::ledger::{Note, RelocationEnd, StreamRules};
 
 pub use models::StreamedModels;
+pub use ram::{RAM_SOURCE, RamFiles, from_ram};
+#[cfg(not(target_arch = "wasm32"))]
+pub use ram::{RamDir, RamFillPlugin};
 pub use recovery::recover_from_out_of_memory;
 use residency::{ModelParts, ModelResidency, model_bytes, publish_residency};
 use upload::{UploadQueue, release_parts};

@@ -6,7 +6,9 @@ contract are in [CLAUDE.md](CLAUDE.md).
 ## Crate map
 
 Add the crates' plugins **after `DefaultPlugins`**: several log while they are
-added, and a log line written before logging exists is lost. `from_args` takes
+added, and a log line written before logging exists is lost. The one exception
+is `gt_stream::RamFillPlugin`, which registers an asset source and so must come
+before. `from_args` takes
 the whole command line, reads only its own flags and ignores the rest; `new`
 reads none.
 
@@ -1277,10 +1279,10 @@ whose types do not mix.
 
 | | |
 |---|---|
-| Plugins | `StreamPlugin<S> { run_in, rules, assumed_card_gb, fallback_rest_gb, vram_cap_gb, entering, asset_path, log_noun, log_nouns }` (`new(run_in)`) |
+| Plugins | `StreamPlugin<S> { run_in, rules, assumed_card_gb, fallback_rest_gb, vram_cap_gb, entering, asset_path, log_noun, log_nouns }` (`new(run_in)`); `RamFillPlugin<S> { loading, root }` (native; `new(loading)`; **before** `DefaultPlugins`) |
 | Resource | `StreamedModels`. Ask: `want`, `pin`, `prefill`, `near`, `estimate`, `next_prefill`; show: `scene`, `settled`; loading screen and relocation: `entered`, `relocating`, `still_relocating`, `relocated`, `is_relocating`, `relocation_room`; set up and feed (the plugin does): `new`, `entering`, `with_rules`, `set_budget`, `apply_reading`, `note_usage`; other allocations: `allocation_room`, `extra_room`, `reserve_extra`, `extra_reserved`, `release_extra`; read: `budget`, `used`, `resident_bytes`, `driver_usage`, `first_reading`, `rules`; tests: `plan`, `measured`, `insert_resident`, `last_shown` |
 | Hooks | `StreamRules` (`rules`), `run_in`, `asset_path`, `log_noun`, `log_nouns`; the `StreamSystems` set; the `StreamTraffic` message (`Loading`, `Left`, `Landed`) |
-| Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission` |
+| Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission`, `RAM_SOURCE`, `from_ram`, `RamFiles`, `RamDir` (native) |
 | Flags | None |
 
 - **Asking.** Each frame, for each model a caller would show, `want(path,
