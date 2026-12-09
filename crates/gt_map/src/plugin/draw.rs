@@ -13,7 +13,7 @@ use super::marks::{
     MapPins, MapStrokes, MapSwatch, MarkImages, ink, spawn_keyline_label,
 };
 use super::sheet::MapAnchor;
-use super::{Config, FullMapView, MarkSettings};
+use super::{FullMapView, MapConfig, MarkSettings};
 use crate::look::{note_origin, note_width, segment};
 use crate::pen::{NOTE_SIZE, PIN, STROKE_KEYLINE, on_sheet, stroke_px};
 use crate::strokes::Stroke;
@@ -38,7 +38,12 @@ pub(super) fn draw_strokes(
     frames: Query<&ComputedNode, With<FullMapFrame>>,
     ink_layers: Query<Entity, With<MapInkLayer>>,
     drawn: Query<Entity, With<MapInkSegment>>,
-    (strokes, pen, view, config): (Res<MapStrokes>, Res<MapPen>, Res<FullMapView>, Res<Config>),
+    (strokes, pen, view, config): (
+        Res<MapStrokes>,
+        Res<MapPen>,
+        Res<FullMapView>,
+        Res<MapConfig>,
+    ),
     mut built: Local<Option<(f32, Vec2)>>,
 ) {
     let (Some(open), Some(settings)) = (open, &config.0.marks) else {
@@ -83,7 +88,7 @@ fn spawn_stroke(
     commands: &mut Commands,
     layer: Entity,
     stroke: &Stroke,
-    (view, config, settings): (&MapView, &Config, &MarkSettings),
+    (view, config, settings): (&MapView, &MapConfig, &MarkSettings),
     frame: Vec2,
     thickness: f32,
 ) {
@@ -148,7 +153,7 @@ fn spawn_note(
     commands: &mut Commands,
     frame: Entity,
     (share, text): (Vec2, &str),
-    (config, settings): (&Config, &MarkSettings),
+    (config, settings): (&MapConfig, &MarkSettings),
 ) {
     let layout = Node {
         position_type: PositionType::Absolute,
@@ -184,7 +189,7 @@ pub(super) fn draw_pins(
     ),
     images: Option<Res<MarkImages>>,
     drawn: Query<Entity, Marks>,
-    (pins, draft, config): (Res<MapPins>, Res<MapDraft>, Res<Config>),
+    (pins, draft, config): (Res<MapPins>, Res<MapDraft>, Res<MapConfig>),
 ) {
     let (Some(open), Some(images), Some(settings)) = (open, images, &config.0.marks) else {
         return;
@@ -214,7 +219,7 @@ pub(super) fn draw_pins(
 /// Rings the chosen swatch and unrings the rest, only when the choice changes.
 pub(super) fn draw_swatches(
     pen: Res<MapPen>,
-    config: Res<Config>,
+    config: Res<MapConfig>,
     mut swatches: Query<(&MapSwatch, &mut Node, &mut BorderColor, &mut Outline)>,
 ) {
     let Some(settings) = &config.0.marks else {
@@ -572,7 +577,7 @@ mod tests {
         let mut app = game_app();
         right_click(&mut app);
         assert!(typing(&app), "the note is open");
-        let z = app.world().resource::<super::super::Config>().0.full.z;
+        let z = app.world().resource::<super::super::MapConfig>().0.full.z;
         let world = app.world_mut();
         let lifted: Vec<i32> = world
             .query_filtered::<&GlobalZIndex, With<MapPinNote>>()
@@ -718,7 +723,7 @@ mod tests {
         let mut zoomed = view(&app);
         zoomed.zoom = 2.0;
         set_view(&mut app, zoomed);
-        let area = app.world().resource::<super::super::Config>().0.area;
+        let area = app.world().resource::<super::super::MapConfig>().0.area;
         let on_screen = area.to_world(zoomed.to_map([0.95, 0.5]));
         let off_screen = area.to_world(zoomed.to_map([1.2, 0.5]));
         app.world_mut()

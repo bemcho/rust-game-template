@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use super::Config;
+use super::MapConfig;
 
 /// A node over the whole of the full map's sheet, which grows and moves with the
 /// view; the crate spawns one of each at `Startup`. Put your nodes under one:
@@ -26,7 +26,7 @@ pub struct MapAnchor(pub Vec2);
 
 /// Moves the nodes whose anchor has changed.
 pub(super) fn place_anchors(
-    config: Res<Config>,
+    config: Res<MapConfig>,
     mut anchored: Query<(&MapAnchor, &mut Node), Changed<MapAnchor>>,
 ) {
     for (anchor, mut node) in &mut anchored {

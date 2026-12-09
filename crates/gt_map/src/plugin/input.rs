@@ -11,7 +11,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use super::full::{FullMapOpen, map_closed};
 use super::layers::Panel;
-use super::{Config, FullMapView, MapHit};
+use super::{FullMapView, MapConfig, MapHit};
 use crate::area::MapArea;
 use crate::pointer::{Gesture, Hold, MapPanel, owner};
 use crate::view::MapView;
@@ -47,7 +47,7 @@ pub fn pointer_off_map() -> impl SystemCondition<()> {
 /// The panels under the mouse.
 #[derive(SystemParam)]
 pub(super) struct UnderMouse<'w, 's> {
-    config: Res<'w, Config>,
+    config: Res<'w, MapConfig>,
     hover: Res<'w, HoverMap>,
     panels: Query<'w, 's, (Entity, &'static Panel, &'static ChildOf)>,
     holders: Query<
@@ -120,7 +120,7 @@ pub(super) fn drive_full_map(
     buttons: Res<ButtonInput<MouseButton>>,
     (scroll, pixels_per_line): (Res<AccumulatedMouseScroll>, Res<MouseScrollPixelsPerLine>),
     mut view: ResMut<FullMapView>,
-    (config, mut clicks): (Res<Config>, MessageWriter<MapClicked>),
+    (config, mut clicks): (Res<MapConfig>, MessageWriter<MapClicked>),
 ) {
     if open.is_none() {
         *followed = None;
@@ -175,7 +175,7 @@ pub(super) fn track_pointer(
     under: UnderMouse,
     buttons: Res<ButtonInput<MouseButton>>,
     full_view: Res<FullMapView>,
-    config: Res<Config>,
+    config: Res<MapConfig>,
     mut pointer: ResMut<MapPointer>,
 ) {
     let (shown, view) = match open {

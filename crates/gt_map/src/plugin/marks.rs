@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 
 use super::layers::layer_image;
-use super::{Config, MarkSettings};
+use super::{MapConfig, MarkSettings};
 use crate::look::{PIN_IMAGE, pin_image};
 use crate::pen::{Pen, SWATCH, SWATCH_GAP, SWATCH_MARGIN};
 use crate::pins::{Draft, NoteKey, Pins};
@@ -114,7 +114,7 @@ pub(crate) struct MarkImages {
 /// Makes the pin's image from the settings' two colours.
 pub(super) fn create_pin_image(
     mut commands: Commands,
-    config: Res<Config>,
+    config: Res<MapConfig>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let Some(marks) = &config.0.marks else {
@@ -398,7 +398,7 @@ pub(super) mod rig {
     }
 
     pub fn world_under_view(app: &App, view: MapView, normalized: Vec2) -> [f32; 2] {
-        let area = app.world().resource::<super::super::Config>().0.area;
+        let area = app.world().resource::<super::super::MapConfig>().0.area;
         let at = normalized + Vec2::splat(0.5);
         area.to_world(view.to_map(at.to_array()))
     }

@@ -6,7 +6,7 @@ use bevy::ui::widget::NodeImageMode;
 
 use super::full::FullMapOpen;
 use super::layers::layer_image;
-use super::{Config, MapSurvey};
+use super::{MapConfig, MapSurvey};
 use crate::fog::{fog_side, paint_fog};
 
 /// The fog's node on the full map's sheet, between the two `SheetLayer`s.
@@ -19,7 +19,7 @@ pub struct MapFogLayer;
 /// whose cells need another size.
 pub(super) fn paint_fog_layer(
     mut commands: Commands,
-    config: Res<Config>,
+    config: Res<MapConfig>,
     open: Option<Res<FullMapOpen>>,
     survey: Option<Res<MapSurvey>>,
     layers: Query<(Entity, Option<&ImageNode>), With<MapFogLayer>>,
