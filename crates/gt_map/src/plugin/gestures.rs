@@ -22,7 +22,7 @@ use bevy::window::{CursorLeft, WindowFocused};
 
 use super::full::{FullMapFrame, FullMapOpen};
 use super::marks::{MapDraft, MapPen, MapPins, MapStrokes};
-use super::{Config, FullMapView};
+use super::{FullMapView, MapConfig};
 use crate::pen::Pen;
 use crate::pen::{
     PenStep, STROKE_REACH, on_paper, on_sheet, pen_spacing, pin_reach, release_tolerance,
@@ -46,9 +46,10 @@ type MarkState<'w> = (
 );
 
 /// What [`follow_marks`] leaves for [`press_marks`], which runs after the
-/// wheel.
+/// wheel, and the pin drag [`end_pen_stroke`] ends. [`MapPlugin`](super::MapPlugin)
+/// adds it; a game need not touch it.
 #[derive(Resource, Default)]
-pub(super) struct MarkHand {
+pub struct MarkHand {
     /// The pin a left drag is moving.
     drag: Option<usize>,
     /// Whether the window took the pointer away this frame.
@@ -111,12 +112,12 @@ fn frame_size(frames: &FramePointer) -> Option<Vec2> {
 }
 
 /// The world's metres the frame spans across at zoom 1.
-fn across(config: &Config, view: &MapView) -> f32 {
+fn across(config: &MapConfig, view: &MapView) -> f32 {
     view.span()[0] * config.0.area.size
 }
 
 /// The world point (x, z) under a share of the sheet.
-fn world_at(config: &Config, share: Vec2) -> Vec2 {
+fn world_at(config: &MapConfig, share: Vec2) -> Vec2 {
     Vec2::from_array(config.0.area.to_world(share.to_array()))
 }
 
@@ -158,7 +159,7 @@ pub(super) fn follow_marks(
     mut messages: PointerMessages,
     open: Option<Res<FullMapOpen>>,
     frames: FramePointer,
-    (view, config): (Res<FullMapView>, Res<Config>),
+    (view, config): (Res<FullMapView>, Res<MapConfig>),
     (mut pins, mut draft, mut pen, mut strokes): MarkState,
     mut hand: ResMut<MarkHand>,
 ) {
@@ -258,7 +259,7 @@ pub(super) fn press_marks(
     mouse: Res<ButtonInput<MouseButton>>,
     open: Option<Res<FullMapOpen>>,
     frames: FramePointer,
-    (view, config): (Res<FullMapView>, Res<Config>),
+    (view, config): (Res<FullMapView>, Res<MapConfig>),
     (mut pins, mut draft, mut pen, mut strokes): MarkState,
     mut hand: ResMut<MarkHand>,
 ) {
@@ -362,7 +363,7 @@ pub(super) fn press_marks(
 pub(super) fn end_pen_on_close(
     open: Option<Res<FullMapOpen>>,
     frames: Query<&ComputedNode, With<FullMapFrame>>,
-    (view, config): (Res<FullMapView>, Res<Config>),
+    (view, config): (Res<FullMapView>, Res<MapConfig>),
     (mut pen, mut strokes): (ResMut<MapPen>, ResMut<MapStrokes>),
 ) {
     if open.is_some() || !pen.drawing() {
@@ -373,18 +374,19 @@ pub(super) fn end_pen_on_close(
     end_stroke(&mut pen, &mut strokes, &view.0, across, frame);
 }
 
-/// Ends the stroke in flight where it stands: add it to your own schedules where
+/// Ends the stroke in flight where it stands, and a pin drag in flight where
+/// the pin has been moved to, as the button's release would: add it to your own
+/// schedules by name, `add_systems(OnEnter(..), gt_map::end_pen_stroke)`, where
 /// the screen is taken from the map (a pause, a death, a cut scene), which may
-/// still show underneath, so this does not ask whether it shows.
-#[allow(
-    private_interfaces,
-    reason = "a system: the game adds it by name and never names its crate-private parameters"
-)]
+/// still show underneath, so this does not ask whether it shows. It needs the
+/// resources [`MapPlugin`](super::MapPlugin) adds.
 pub fn end_pen_stroke(
     frames: Query<&ComputedNode, With<FullMapFrame>>,
-    (view, config): (Res<FullMapView>, Res<Config>),
+    (view, config): (Res<FullMapView>, Res<MapConfig>),
     (mut pen, mut strokes): (ResMut<MapPen>, ResMut<MapStrokes>),
+    mut hand: ResMut<MarkHand>,
 ) {
+    hand.drag = None;
     if !pen.drawing() {
         return;
     }
@@ -402,7 +404,7 @@ pub(super) fn undo_stroke(
     keys: Res<ButtonInput<KeyCode>>,
     open: Option<Res<FullMapOpen>>,
     draft: Res<MapDraft>,
-    config: Res<Config>,
+    config: Res<MapConfig>,
     mut strokes: ResMut<MapStrokes>,
 ) {
     let Some(undo) = config.0.marks.as_ref().and_then(|marks| marks.undo) else {
@@ -1019,7 +1021,7 @@ mod tests {
         press_left(&mut app);
         hover(&mut app, true, Vec2::new(-0.45, 0.0));
         app.update();
-        let area = app.world().resource::<super::super::Config>().0.area;
+        let area = app.world().resource::<super::super::MapConfig>().0.area;
         let share = area.to_share(pin_at(&app, 0));
         assert!(on_sheet(share), "the pin stays on the sheet: {share:?}");
         release_left(&mut app);
@@ -1029,7 +1031,7 @@ mod tests {
     /// The view zoomed out to the whole map, where black bars show beside the
     /// sheet.
     fn zoomed_out(app: &mut App) -> MapView {
-        let plugin = app.world().resource::<super::super::Config>().0.clone();
+        let plugin = app.world().resource::<super::super::MapConfig>().0.clone();
         let out = plugin.home_view().zoomed(-50.0, [0.5; 2], plugin.zoom_max);
         set_view(app, out);
         out
@@ -1065,7 +1067,7 @@ mod tests {
             at[0].abs().max(at[1].abs()) <= half + 1e-2,
             "{at:?} is off the sheet"
         );
-        let area = app.world().resource::<super::super::Config>().0.area;
+        let area = app.world().resource::<super::super::MapConfig>().0.area;
         assert!(on_sheet(area.to_share(at)));
     }
 
@@ -1372,6 +1374,33 @@ mod tests {
             1,
             "the closing frame undoes nothing"
         );
+    }
+
+    #[test]
+    fn end_pen_stroke_ends_a_pin_drag_where_the_pin_was_moved_to() {
+        #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+        struct ScreenTaken;
+        let mut app = game_app();
+        app.add_systems(ScreenTaken, end_pen_stroke);
+        let start = world_under(&app, Vec2::ZERO);
+        place_pin(&mut app, start);
+        point_at(&mut app, Vec2::ZERO);
+        press_left(&mut app);
+        point_at(&mut app, Vec2::new(0.1, 0.0));
+        app.update();
+        let moved = pin_at(&app, 0);
+        assert_ne!(moved, start, "the drag moves the pin");
+        app.world_mut().run_schedule(ScreenTaken);
+        assert_eq!(
+            pin_at(&app, 0),
+            moved,
+            "the pin stays where the drag had it"
+        );
+        // The button is still down and the map still open, as under a pause:
+        // the pointer moves, and the pin no longer follows it.
+        point_at(&mut app, Vec2::new(0.3, 0.2));
+        app.update();
+        assert_eq!(pin_at(&app, 0), moved, "the drag is gone");
     }
 
     #[test]

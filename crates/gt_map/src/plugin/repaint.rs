@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::full::FullMapOpen;
 use super::layers::{MapImages, Panel};
-use super::{Config, FullMapView, MapStats};
+use super::{FullMapView, MapConfig, MapStats};
 use crate::outline::{Ray, ground_quad};
 use crate::paint::{clear, layer_point, paint_dots, paint_quad};
 use crate::pointer::MapPanel;
@@ -45,7 +45,7 @@ impl OutlineMemo {
 /// What both repaints work on.
 #[derive(SystemParam)]
 pub(super) struct Canvas<'w, 's> {
-    config: Res<'w, Config>,
+    config: Res<'w, MapConfig>,
     full_view: Res<'w, FullMapView>,
     open: Option<Res<'w, FullMapOpen>>,
     layers: Res<'w, MapImages>,

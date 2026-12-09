@@ -1,6 +1,10 @@
-//! Agent playtest aids: a quit key, a "game ready" log line and a frame trace.
+//! Agent playtest aids: a quit key, a "game ready" log line, a frame trace and
+//! golden traces.
 
 mod args;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dump;
+pub mod golden;
 mod plugin;
 mod trace;
 

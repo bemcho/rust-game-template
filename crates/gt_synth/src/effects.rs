@@ -1,7 +1,7 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use crate::clip::render;
+use crate::clip::{once, render};
 use crate::noise::XorShift64;
 
 /// Two soft rising pings, 0.55 s: something is ready.
@@ -31,6 +31,32 @@ pub fn step(seed: u64, duration: f32, pitch: f32, gain: f32) -> Arc<[u8]> {
         let grit = (white * 0.30 + low * 1.55) * (1.0 - t / duration).powi(2);
         let envelope = (t / 0.006).min(1.0) * (1.0 - t / duration);
         (impact * 0.58 + grit) * gain * envelope
+    })
+}
+
+/// A menu cursor moving: a soft click of 35 ms, filtered noise with no tone to
+/// tire the ear when it repeats.
+pub fn menu_tick() -> Arc<[u8]> {
+    let mut low = 0.0;
+    once(0.035, 0x71C4, |t, white| {
+        low += (white - low) * 0.35;
+        let envelope = (t / 0.001).min(1.0) * (-t / 0.007).exp() * ((0.035 - t) * 100.0).min(1.0);
+        low * envelope * 0.15
+    })
+}
+
+/// A menu choice taken: two soft rising pings, 0.22 s, the family of
+/// [`ready_signal`] but shorter and quieter.
+pub fn menu_confirm() -> Arc<[u8]> {
+    render(0.22, |t| {
+        let ping = |start: f32, freq: f32| {
+            let age = (t - start).max(0.0);
+            let phase = TAU * freq * age;
+            (phase.sin() + 0.25 * (phase * 2.0).sin())
+                * (age / 0.008).min(1.0)
+                * (-age * 22.0).exp()
+        };
+        (ping(0.0, 523.0) * 0.07 + ping(0.07, 785.0) * 0.06) * ((0.22 - t) * 40.0).min(1.0)
     })
 }
 
@@ -143,6 +169,8 @@ mod tests {
         assert_eq!(seconds(&door(false)), whole(0.65));
         assert_eq!(seconds(&engine()), whole(1.0));
         assert_eq!(seconds(&step(0xA13, 0.12, 120.0, 0.145)), whole(0.12));
+        assert_eq!(seconds(&menu_tick()), whole(0.035));
+        assert_eq!(seconds(&menu_confirm()), whole(0.22));
     }
 
     #[test]
@@ -153,10 +181,32 @@ mod tests {
             door(false),
             engine(),
             step(0xA13, 0.12, 120.0, 0.145),
+            menu_tick(),
+            menu_confirm(),
         ];
         for (i, clip) in clips.iter().enumerate() {
             assert!(peak(clip) > 0.02, "effect {i} peaks at {}", peak(clip));
         }
+    }
+
+    #[test]
+    fn the_menu_cues_are_soft_and_short() {
+        let (tick, confirm) = (menu_tick(), menu_confirm());
+        assert!(seconds(&tick) < seconds(&confirm));
+        assert!(seconds(&confirm) < seconds(&ready_signal()));
+        assert!(peak(&confirm) < peak(&ready_signal()));
+        assert!(peak(&tick) < 0.2, "the tick peaks at {}", peak(&tick));
+        // Both end in silence, so neither clicks at its end.
+        for clip in [&tick, &confirm] {
+            let last = *samples(clip).last().expect("a sample");
+            assert!(last.abs() < 0.005, "ends at {last}");
+        }
+    }
+
+    #[test]
+    fn the_menu_cues_repeat_their_bytes() {
+        assert_eq!(menu_tick(), menu_tick());
+        assert_eq!(menu_confirm(), menu_confirm());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! The screen draws `rows()`, feeds `input` and carries out the effects.
 
 use crate::bindings::BindingTable;
+use crate::dialog::step;
 use crate::values::{DisplayMode, DisplaySettings, PixelSize, Values};
 
 const VOLUME_STEP: f32 = 0.05;
@@ -406,7 +407,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
     fn move_selection(&mut self, forward: bool) {
         let items = self.items();
         loop {
-            self.row = wrap(self.row, items.len(), forward);
+            self.row = step(self.row, items.len(), forward);
             if !matches!(items[self.row], Item::Header(_)) {
                 break;
             }
@@ -417,7 +418,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
     fn step_tab(&mut self, forward: bool) {
         let tabs = self.tabs();
         // Only the last tab can be left out, so a tab's place is its place in the enum.
-        self.show(tabs[wrap(self.tab as usize, tabs.len(), forward)]);
+        self.show(tabs[step(self.tab as usize, tabs.len(), forward)]);
     }
 
     /// A tab that is not offered is not shown.
@@ -496,7 +497,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         match self.selected_item() {
             Item::Mode => {
                 let mode = &mut self.staged.display.mode;
-                *mode = MODES[wrap(*mode as usize, MODES.len(), forward)];
+                *mode = MODES[step(*mode as usize, MODES.len(), forward)];
                 self.offer_size();
             }
             Item::Resolution => self.change_resolution(forward),
@@ -504,7 +505,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             Item::Volume(channel) => return self.change_volume(channel, forward),
             Item::Preset => {
                 let preset = &mut self.staged.preset;
-                *preset = wrap(*preset, self.presets.len(), forward);
+                *preset = step(*preset, self.presets.len(), forward);
             }
             _ => {}
         }
@@ -542,7 +543,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         let sizes = self.sizes();
         let current = self.staged.display.size;
         let next = match sizes.iter().position(|&size| size == current) {
-            Some(at) => wrap(at, sizes.len(), forward),
+            Some(at) => step(at, sizes.len(), forward),
             None if forward => 0,
             None => sizes.len().saturating_sub(1),
         };
@@ -619,12 +620,6 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         effects.push(Effect::Close);
         effects
     }
-}
-
-/// The index one `forward` or back from `at` among `count`, wrapping.
-fn wrap(at: usize, count: usize, forward: bool) -> usize {
-    let step = if forward { 1 } else { count - 1 };
-    (at + step) % count
 }
 
 #[cfg(test)]

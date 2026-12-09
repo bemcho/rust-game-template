@@ -34,7 +34,7 @@ use display::{
 pub use display::{
     KeepDisplay, PendingDisplay, RevertDisplay, SetDisplay, display_choices, startup_window,
 };
-pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name};
+pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name, menu_keys};
 use keys::{binding_name, parse_binding};
 #[cfg(feature = "screen")]
 pub use screen::{ScreenStyle, ScreenTexts};

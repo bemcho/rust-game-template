@@ -17,8 +17,9 @@ use super::display::window_monitor;
 use super::{
     Binding, Bindings, Capture, CaptureStart, KeepDisplay, OpenSettings, PendingDisplay, Rebind,
     RevertDisplay, SetDisplay, SetPreset, SetVolume, Settings, SettingsClosed, SettingsOpen,
-    display_choices, display_name,
+    display_choices, display_name, menu_keys,
 };
+use crate::dialog::MenuKey;
 use crate::menu::{DisplayChoices, Effect, Menu, MenuInput, MenuTexts, Row, RowKind, Tab};
 use crate::values::PixelSize;
 
@@ -439,27 +440,20 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
 
 /// The screen's own keys. They are never actions.
 fn key_inputs(keys: &ButtonInput<KeyCode>) -> Vec<MenuInput> {
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let tab = if shift {
-        MenuInput::PrevTab
-    } else {
-        MenuInput::NextTab
-    };
-    [
-        (KeyCode::ArrowUp, MenuInput::Up),
-        (KeyCode::ArrowDown, MenuInput::Down),
-        (KeyCode::ArrowLeft, MenuInput::Left),
-        (KeyCode::ArrowRight, MenuInput::Right),
-        (KeyCode::Tab, tab),
-        (KeyCode::Enter, MenuInput::Enter),
-        (KeyCode::NumpadEnter, MenuInput::Enter),
-        (KeyCode::Delete, MenuInput::Delete),
-        (KeyCode::Escape, MenuInput::Back),
-    ]
-    .into_iter()
-    .filter(|&(key, _)| keys.just_pressed(key))
-    .map(|(_, input)| input)
-    .collect()
+    menu_keys(keys)
+        .into_iter()
+        .map(|key| match key {
+            MenuKey::Up => MenuInput::Up,
+            MenuKey::Down => MenuInput::Down,
+            MenuKey::Left => MenuInput::Left,
+            MenuKey::Right => MenuInput::Right,
+            MenuKey::Next => MenuInput::NextTab,
+            MenuKey::Previous => MenuInput::PrevTab,
+            MenuKey::Confirm => MenuInput::Enter,
+            MenuKey::Back => MenuInput::Back,
+            MenuKey::Delete => MenuInput::Delete,
+        })
+        .collect()
 }
 
 impl Target {
@@ -671,22 +665,12 @@ fn spawn_panel(
     let blocks = (Pickable::default(), FocusPolicy::Block);
     // A press inside asks for the focus: the `TabIndex` takes it, or Bevy would
     // clear it. Negative, so Tab navigation passes the screen by.
-    let root = commands
-        .spawn((screen, root, blocks, TabIndex(-1), GlobalZIndex(SCREEN_Z)))
-        // Its keys stop here: they do not bubble on to the window, where a
-        // game's and Bevy's Tab observers wait.
-        .observe(|mut key: On<FocusedInput<KeyboardInput>>| key.propagate(false))
-        // Its pointer events stop here too, after whatever is under the pointer
-        // has had them: a game watching the window for clicks, drags or scrolls
-        // must not act on one made inside the screen. Hovering stays: a game may
-        // still read where the pointer is.
-        .observe(|mut press: On<PointerPress>| press.propagate(false))
-        .observe(|mut release: On<PointerRelease>| release.propagate(false))
-        .observe(|mut click: On<PointerClick>| click.propagate(false))
-        .observe(|mut start: On<PointerDragStart>| start.propagate(false))
-        .observe(|mut drag: On<PointerDrag>| drag.propagate(false))
-        .observe(|mut end: On<PointerDragEnd>| end.propagate(false))
-        .observe(|mut scroll: On<PointerScroll>| scroll.propagate(false))
+    let mut root = commands.spawn((screen, root, blocks, TabIndex(-1), GlobalZIndex(SCREEN_Z)));
+    // Its keys stop here: they do not bubble on to the window, where a game's
+    // and Bevy's Tab observers wait.
+    root.observe(|mut key: On<FocusedInput<KeyboardInput>>| key.propagate(false));
+    stop_pointer_events(&mut root);
+    let root = root
         .with_children(|root| {
             root.spawn((panel, blocks, BackgroundColor(style.panel)))
                 .with_children(|panel| {
@@ -696,6 +680,20 @@ fn spawn_panel(
         })
         .id();
     (root, body, note)
+}
+
+/// Stops the pointer events of everything inside `root`, after whatever is
+/// under the pointer has had them: a game watching the window for clicks, drags
+/// or scrolls must not act on one made inside a covering layer. Hovering stays:
+/// a game may still read where the pointer is.
+pub(super) fn stop_pointer_events(root: &mut EntityCommands) {
+    root.observe(|mut press: On<PointerPress>| press.propagate(false))
+        .observe(|mut release: On<PointerRelease>| release.propagate(false))
+        .observe(|mut click: On<PointerClick>| click.propagate(false))
+        .observe(|mut start: On<PointerDragStart>| start.propagate(false))
+        .observe(|mut drag: On<PointerDrag>| drag.propagate(false))
+        .observe(|mut end: On<PointerDragEnd>| end.propagate(false))
+        .observe(|mut scroll: On<PointerScroll>| scroll.propagate(false));
 }
 
 fn spawn_tabs(body: &mut ChildSpawnerCommands, tabs: &[Tab], shown: Tab, style: &ScreenStyle) {
@@ -1112,6 +1110,50 @@ mod tests {
             Binding::Key(KeyCode::KeyJ)
         );
         assert!(is_open(&mut app));
+    }
+
+    #[derive(Resource, Default)]
+    struct Rebinds(usize);
+
+    fn count_rebinds(
+        mut rebinds: ResMut<Rebinds>,
+        mut messages: MessageReader<Rebind<TestAction>>,
+    ) {
+        rebinds.0 += messages.read().count();
+    }
+
+    #[test]
+    fn delete_and_escape_in_one_frame_close_the_screen_and_rebind_nothing() {
+        let scratch = Scratch::new("delete_and_escape_in_one_frame");
+        let mut app = screen_app(&scratch);
+        app.init_resource::<Rebinds>()
+            .add_systems(Update, count_rebinds);
+        open(&mut app);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Tab);
+        }
+        // The first action is rebound in the staged table.
+        tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::KeyJ);
+        assert!(shows(&mut app, "J"));
+
+        // Escape is read first: it closes, and drops what Delete would only have staged.
+        key(&mut app, KeyCode::Delete, ButtonState::Pressed);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        assert!(!is_open(&mut app));
+        key(&mut app, KeyCode::Delete, ButtonState::Released);
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        // The close is reported by a message the counters read one frame later.
+        app.update();
+        assert_eq!(closed(&app), 1);
+        assert_eq!(app.world().resource::<Rebinds>().0, 0);
+        assert_eq!(
+            app.world()
+                .resource::<Bindings<TestAction>>()
+                .binding(TestAction::Jump),
+            Binding::Key(KeyCode::Space)
+        );
     }
 
     #[test]

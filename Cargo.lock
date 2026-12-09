@@ -3227,6 +3227,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_anim"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
+name = "gt_atmos"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "gt_camera"
 version = "0.1.0"
 dependencies = [
@@ -3334,6 +3348,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_surface"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "naga",
+ "wesl",
+]
+
+[[package]]
 name = "gt_synth"
 version = "0.1.0"
 
@@ -3344,6 +3367,13 @@ dependencies = [
  "bevy",
  "naga",
  "wesl",
+]
+
+[[package]]
+name = "gt_vfx"
+version = "0.1.0"
+dependencies = [
+ "bevy",
 ]
 
 [[package]]
@@ -5407,6 +5437,7 @@ dependencies = [
  "gt_sound",
  "gt_synth",
  "gt_terrain",
+ "gt_vfx",
 ]
 
 [[package]]

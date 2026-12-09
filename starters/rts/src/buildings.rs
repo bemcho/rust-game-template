@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use gt_collision::{Shape, Solid, SolidIndex};
 use gt_npc::Body;
 use gt_terrain::{Heightfield, TerrainHeights};
+use gt_vfx::Blast;
 
 use crate::AppState;
 use crate::npc::News;
@@ -16,6 +17,9 @@ pub(crate) const BUILDING_HEIGHT: f32 = 10.0;
 const NEWS_S: f32 = 20.0;
 /// How far a building reaches into the ground, so that a slope shows no gap.
 const SUNK: f32 = 1.0;
+
+/// How big a razed building's blast is: a body half its height.
+pub(crate) const BLAST_SIZE: f32 = 0.5 * BUILDING_HEIGHT;
 
 /// A solid that the player can find under the pointer and raze.
 #[derive(Component)]
@@ -71,11 +75,25 @@ pub(crate) fn spawn_building(
     building.id()
 }
 
+/// The blast of a building razed where `pose` has it: at its centre lowered to the ground, plus a
+/// little under the body's middle.
+pub(crate) fn blast_from(pose: &Transform) -> Blast {
+    let ground = pose.translation.y - (BUILDING_HEIGHT / 2.0 - SUNK);
+    Blast {
+        at: Vec3::new(
+            pose.translation.x,
+            ground + 0.45 * BLAST_SIZE,
+            pose.translation.z,
+        ),
+        size: BLAST_SIZE,
+    }
+}
+
 /// The building whose footprint holds `point`, on (x, z).
 pub(crate) fn building_at(
     point: Vec2,
     solids: &SolidIndex,
-    buildings: &Query<(), With<Building>>,
+    buildings: &Query<&Transform, With<Building>>,
 ) -> Option<Entity> {
     solids
         .in_rect(point, point)
@@ -189,7 +207,7 @@ mod tests {
             .run_system_cached_with(
                 |In(point): In<Vec2>,
                  solids: Res<SolidIndex>,
-                 buildings: Query<(), With<Building>>| {
+                 buildings: Query<&Transform, With<Building>>| {
                     building_at(point, &solids, &buildings)
                 },
                 point,

@@ -7,9 +7,11 @@ use wgpu_types::DeviceType;
 use crate::args::has_flag;
 use crate::{Adapter, CheckMessages, Kind, PciGpu, Verdict, machine_gpus, verdict};
 
+mod backlog;
 mod gpu_time;
 mod quality;
 
+pub use backlog::{PipelineBacklog, PipelineBacklogPlugin};
 pub use gpu_time::GpuFrameTime;
 pub use quality::{
     GovernorSystems, GpuGovernorPlugin, GpuQuality, QualityCeiling, QualityStart, QualityStepped,

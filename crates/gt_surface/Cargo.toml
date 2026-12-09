@@ -1,0 +1,14 @@
+[package]
+name = "gt_surface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The bake, the library's sources and the wetness input are std; only the plugin and the key use Bevy.
+[dependencies]
+bevy = { workspace = true, features = ["bevy_render"] }
+
+[dev-dependencies]
+# The versions Bevy uses, for the offline shader check.
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+wesl = "0.6.0"

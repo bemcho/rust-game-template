@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 
-use super::Config;
+use super::MapConfig;
 use super::layers::{Layer, MapImages, layer_image};
 use crate::paint::paint_background;
 
@@ -33,7 +33,7 @@ type Painted = (Vec<u8>, Duration);
 
 pub(super) fn receive_background(
     mut messages: MessageReader<SetMapBackground>,
-    config: Res<Config>,
+    config: Res<MapConfig>,
     mut map: ResMut<MapImages>,
     mut images: ResMut<Assets<Image>>,
     mut painting: Local<Option<Task<Painted>>>,

@@ -23,6 +23,7 @@ gt_settings = { path = "../../crates/gt_settings" }
 gt_sound = { path = "../../crates/gt_sound" }
 gt_synth = { path = "../../crates/gt_synth" }
 gt_terrain = { path = "../../crates/gt_terrain" }
+gt_vfx = { path = "../../crates/gt_vfx" }
 
 [features]
 # `cargo run -p rts --features dev`: Bevy linked dynamically and assets

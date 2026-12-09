@@ -1,0 +1,31 @@
+//! The sky over a game's world: a clock with a hold, a release and a skip; the sun and a
+//! full moon by latitude; a seeded climate of clear, humid, overcast and rainy days; a
+//! breeze with gusts; the water rain leaves on the ground; and the light those give the
+//! sky's lights and the camera.
+//!
+//! The logic modules are plain `f32` and array code with their tests. [`AtmosPlugin`]
+//! keeps the clock, the weather and the wind as resources, and lights the marked sun,
+//! moon and camera each frame; the game starts it with [`start_clock`], spawns the sky
+//! with [`sun_light`], [`moon_light`] and [`sky_atmosphere`], and gates
+//! [`AtmosSystems::Sky`] with its pause.
+
+mod climate;
+mod clock;
+mod light;
+mod noise;
+mod plugin;
+mod sun;
+mod wetness;
+mod wind;
+
+pub use climate::{Climate, Conditions, GroundWater, Sky, WEEK};
+pub use clock::Clock;
+pub use light::{SkyLight, SkyLook};
+pub use plugin::{
+    Atmos, AtmosPlugin, AtmosSystems, ClockRate, SkyCamera, SkyMoon, SkySun, Weather, Wind,
+    WorldClock, advance_clock, blow_wind, light_the_sky, moon_light, sky_atmosphere, start_clock,
+    sun_light,
+};
+pub use sun::SunPath;
+pub use wetness::{Ramp, level};
+pub use wind::{FULL_BEND, GUST_SLOT, gust, strength as wind_strength, velocity as wind_velocity};

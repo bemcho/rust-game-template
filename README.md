@@ -6,22 +6,26 @@ no `gt_*` crate depends on another.
 
 | Crate | What it gives a game |
 |---|---|
-| [`gt_playtest`](crates/gt_playtest) | The agent playtest contract: a "ready" log line, F12 to quit, a per-frame CSV trace |
-| [`gt_gpu`](crates/gt_gpu) | Refuses the wrong GPU, measures GPU frame time, steps a quality ladder to the frame budget |
+| [`gt_playtest`](crates/gt_playtest) | The agent playtest contract: a "ready" log line, F12 to quit, a per-frame CSV trace, golden-trace and dump helpers for tests |
+| [`gt_gpu`](crates/gt_gpu) | Refuses the wrong GPU, measures GPU frame time, steps a quality ladder to the frame budget; counts the pipelines still compiling, for a loading screen |
 | [`gt_save`](crates/gt_save) | An autosave and numbered save slots, written atomically, in the game's own format |
 | [`gt_camera`](crates/gt_camera) | An orbit camera rig for the game's own camera, with top-down controls: key and screen-edge panning, per-camera buttons |
 | [`gt_terrain`](crates/gt_terrain) | The ground of a big map from one height function: a height grid built in the background, coarse and fine meshes around a focus, height and slope colours, queries and a ray cast; and open ground from a live height function: rings out to the horizon, the drawn surface, vertex patches and tile geometry |
 | [`gt_settings`](crates/gt_settings) | A settings file and screen: display, volumes, graphics preset, rebindable keys |
 | [`gt_collision`](crates/gt_collision) | Solid footprints and a spatial index, soft separation between many units, "what is near" queries; upright pillars with heights (step over, pass under, climb, stand on); a walker that moves one body over them (walk, run, crouch, crawl, jump, roll, climb) |
-| [`gt_path`](crates/gt_path) | A walk grid for the whole map and group move orders planned off the main thread; and for one mover, a trip searched on a grid the size of the trip and a waypoint order that follows it |
+| [`gt_path`](crates/gt_path) | A walk grid for the whole map and group move orders planned off the main thread; and for one mover, a trip searched on a grid the size of the trip and a waypoint order that follows it, with the line it draws on the ground |
 | [`gt_npc`](crates/gt_npc) | Non-player characters: route walks that wait and pass, following a leader's trail at a gap, and noticing and reacting (flee, chase, gather), each ending with a message that says why |
 | [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, and a timed notice line |
 | [`gt_sound`](crates/gt_sound) | One distance law for positional sounds and a voice budget for one-shots: thousands of events play as a few voices |
 | [`gt_map`](crates/gt_map) | A minimap and a full map: background, unit dots, the camera's view, clicks as world positions, and the player's pins, notes and pen strokes |
 | [`gt_cutscene`](crates/gt_cutscene) | Cut scenes: eased camera shots that can follow actors, a letterbox with captions and a card, skip, and one end message |
 | [`gt_ragdoll`](crates/gt_ragdoll) | A physical body for a skinned character, on Avian: a fall from the animated pose with a bounded hit, the solved pose on the skin, measured rest, and an authored get-up fitted to the ground |
-| [`gt_stream`](crates/gt_stream) | Big glTF models on the GPU within the live VRAM budget: asked for by distance, loaded nearest first, uploaded a few parts a frame, shown once resident, dropped least recently shown first |
-| [`gt_synth`](crates/gt_synth) | Sound clips made in code, no audio files: footsteps by surface and gait, a step, a door, an engine, a blast, bursts of fire, a rotor, the wind's gusts and a call voice, plus a WAV encoder, seeded noise and render helpers; std only |
+| [`gt_stream`](crates/gt_stream) | Big glTF models on the GPU within the live VRAM budget: asked for by distance, loaded nearest first, uploaded a few parts a frame, shown once resident, dropped least recently shown first; and, behind a loading screen, the files read into RAM |
+| [`gt_synth`](crates/gt_synth) | Sound clips made in code, no audio files: footsteps by surface and gait, a step, a door, an engine, menu cues (a tick and a confirm), a blast, bursts of fire, a rotor, the wind's gusts and a call voice, plus a WAV encoder, seeded noise and render helpers; std only |
+| [`gt_anim`](crates/gt_anim) | Helpers for skinned characters: rigs out of sight stop costing bone animation, a bounded two-bone IK, foot contact and swing over a stride phase kept by distance, bone roles by name |
+| [`gt_atmos`](crates/gt_atmos) | The sky over a world: a clock a story can hold and skip, the sun and a full moon by latitude, a seeded week of clear, humid, overcast and rainy days, a breeze with gusts, the water rain leaves on the ground, and the light those give the lights and the camera |
+| [`gt_vfx`](crates/gt_vfx) | Visual damage: a seeded blast (flash, fireball, sparks, bouncing shards, smoke) and bends that wreck a mesh (press, wring, sink, scorch) with normals and tangents carried along |
+| [`gt_surface`](crates/gt_surface) | Procedural surfaces: tiling maps baked offline from periodic noise and patterns (steel plate, painted steel, concrete, soil, grass, mud, asphalt), a WESL library that filters detail at its source and wets it with the weather, and the switch between plain and procedural materials |
 | [`starters/dataviz`](starters/dataviz) | A 3D scatter plot of CSV data using five of them; copy it to start a game |
 | [`starters/rts`](starters/rts) | A 4 km map of hills, a mesa and a ridge with a walkable pass, under a top-down camera: units of two sizes, box selection and group orders, buildings placed and removed, townsfolk, a caravan, deer and wolves on `gt_npc`, and a load test for thousands of units; copy it to start a strategy game |
 

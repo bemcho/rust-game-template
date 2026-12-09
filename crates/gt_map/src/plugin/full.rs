@@ -12,7 +12,7 @@ use bevy::ui::RelativeCursorPosition;
 
 use super::layers::{MapImages, Sheet, fill_parent, spawn_panel};
 use super::marks::spawn_swatches;
-use super::{Config, FullMapKeys, FullMapView, MapHit};
+use super::{FullMapKeys, FullMapView, MapConfig, MapHit};
 use crate::pen::FRAME_BORDER;
 use crate::pointer::MapPanel;
 
@@ -65,7 +65,7 @@ pub(super) fn open_and_close(
         Query<(Entity, &mut FullMapRoot, &mut Visibility)>,
         Query<&ChildOf>,
     ),
-    config: Res<Config>,
+    config: Res<MapConfig>,
     mut view: ResMut<FullMapView>,
     mut focus: ResMut<InputFocus>,
 ) {
@@ -111,7 +111,11 @@ pub(super) fn open_and_close(
 
 /// A hidden backdrop over the window with the framed map in its middle, between
 /// the game's two slots.
-pub(super) fn spawn_full_map(mut commands: Commands, images: Res<MapImages>, config: Res<Config>) {
+pub(super) fn spawn_full_map(
+    mut commands: Commands,
+    images: Res<MapImages>,
+    config: Res<MapConfig>,
+) {
     let (full, style) = (&config.0.full, &config.0.style);
     let backdrop = Node {
         flex_direction: FlexDirection::Column,
@@ -161,7 +165,7 @@ pub(super) fn spawn_full_map(mut commands: Commands, images: Res<MapImages>, con
 
 /// The held keys of [`super::FullMap::slide`] move the open map's view.
 pub(super) fn slide_full_map(
-    config: Res<Config>,
+    config: Res<MapConfig>,
     open: Option<Res<FullMapOpen>>,
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,

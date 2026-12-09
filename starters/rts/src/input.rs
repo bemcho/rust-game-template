@@ -10,8 +10,11 @@ use gt_hud::{WorldInput, keys_on_world, pointer_on_world};
 use gt_path::{MoveOrder, PathSystems};
 use gt_settings::{Actions, settings_closed};
 use gt_terrain::TerrainHeights;
+use gt_vfx::Blast;
 
-use crate::buildings::{Building, BuildingLook, building_at, placed_building, spawn_building};
+use crate::buildings::{
+    Building, BuildingLook, blast_from, building_at, placed_building, spawn_building,
+};
 use crate::cues::CueKind;
 use crate::hud::HudNote;
 use crate::select::{PICK_SLACK, in_box, is_drag, pick};
@@ -303,12 +306,17 @@ fn build_at_pointer(
     cues.write(Cue::flat(CueKind::Build));
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the key and the pointer, what is razed, and the blast, note and cue it gives"
+)]
 fn raze_at_pointer(
     actions: Res<Actions<Action>>,
     pointer: Res<Pointer>,
     mut commands: Commands,
     solids: Res<SolidIndex>,
-    buildings: Query<(), With<Building>>,
+    buildings: Query<&Transform, With<Building>>,
+    mut blasts: MessageWriter<Blast>,
     mut notes: MessageWriter<HudNote>,
     mut cues: MessageWriter<Cue>,
 ) {
@@ -322,6 +330,9 @@ fn raze_at_pointer(
     let [x, z] = ground.to_array();
     match building_at(ground, &solids, &buildings) {
         Some(building) => {
+            if let Ok(pose) = buildings.get(building) {
+                blasts.write(blast_from(pose));
+            }
             commands.entity(building).despawn();
             info!("Removed a building at ({x:.0}, {z:.0})");
             notes.write(HudNote("Removed a building".into()));
@@ -377,6 +388,7 @@ pub(crate) mod tests {
     use gt_terrain::{Heightfield, Layout};
 
     use super::*;
+    use crate::buildings::BLAST_SIZE;
     use crate::hud::{Count, HudRoot, add_hud};
     use crate::nav::add_nav;
     use crate::scene::tests::some_scene;
@@ -405,7 +417,7 @@ pub(crate) mod tests {
         .init_resource::<Assets<Mesh>>()
         .insert_resource(TerrainHeights(Heightfield::build(map, &|_| 0.0)))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        app.add_message::<Cue>();
+        app.add_message::<Cue>().add_message::<Blast>();
         add_nav(&mut app);
         add_units(&mut app);
         add_hud(&mut app);
@@ -706,5 +718,28 @@ pub(crate) mod tests {
         frame(&mut app);
         let world = app.world_mut();
         assert_eq!(world.query::<&Building>().iter(world).count(), 0);
+    }
+
+    #[test]
+    fn the_raze_key_sets_off_a_blast_where_the_building_stood() {
+        let scratch = Scratch::new("raze-blast");
+        let mut app = app(&scratch);
+        let at = Vec2::new(20.0, -10.0);
+        point(&mut app, Some(at));
+        key(&mut app, KeyCode::KeyB, ButtonState::Pressed);
+        frame(&mut app);
+        key(&mut app, KeyCode::KeyB, ButtonState::Released);
+        frame(&mut app);
+        let blasts = |app: &mut App| -> Vec<Blast> {
+            let mut messages = app.world_mut().resource_mut::<Messages<Blast>>();
+            messages.drain().collect()
+        };
+        assert!(blasts(&mut app).is_empty(), "placing is no blast");
+        key(&mut app, KeyCode::KeyX, ButtonState::Pressed);
+        frame(&mut app);
+        let blasts = blasts(&mut app);
+        assert_eq!(blasts.len(), 1);
+        assert_eq!(blasts[0].at.xz(), at);
+        assert_eq!(blasts[0].size, BLAST_SIZE);
     }
 }

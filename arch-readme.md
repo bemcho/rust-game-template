@@ -6,7 +6,9 @@ contract are in [CLAUDE.md](CLAUDE.md).
 ## Crate map
 
 Add the crates' plugins **after `DefaultPlugins`**: several log while they are
-added, and a log line written before logging exists is lost. `from_args` takes
+added, and a log line written before logging exists is lost. The one exception
+is `gt_stream::RamFillPlugin`, which registers an asset source and so must come
+before. `from_args` takes
 the whole command line, reads only its own flags and ignores the rest; `new`
 reads none.
 
@@ -24,7 +26,7 @@ The doc comments there are the reference; this is the map.
 |---|---|
 | Plugins | `AgentPlaytestPlugin { enabled, active_in, ready_line }` (`new(active_in)`), `FrameTracePlugin { path, columns, header, active_in, warnings }` |
 | Hooks | `active_in` (your state value); `TraceColumns::set(name, value)` fills a column before the `FrameTraceSystems` set |
-| Also | `QUIT_SHORTCUT_LINE`, `DEFAULT_READY_LINE`, `csv_header`, `csv_row` |
+| Also | `QUIT_SHORTCUT_LINE`, `DEFAULT_READY_LINE`, `csv_header`, `csv_row`; `golden` (`print_recording`, `read_fixture`, `assert_lines_match`, `parse_rows`, `assert_rows_match`, `fnv1a`); `dump` (native: `source_commit`, `csv_with_source`) |
 | Flags | `--agent-playtest`, `--trace-frames <FILE>` |
 
 - `ready_line` is logged on entering `active_in`, with or without
@@ -35,15 +37,21 @@ The doc comments there are the reference; this is the map.
 - The writer runs in `Last`, in `FrameTraceSystems`. Fill your columns in an
   earlier schedule, or in `Last` with `.before(FrameTraceSystems)`; a cell
   filled after it lands in the next row.
+- **Golden traces.** Before moving code into a crate, record what it does: an
+  `#[ignore]` test prints `print_recording(tag, rows)`, the fixture is cut from
+  its log with `grep -h '^TRACE <tag> ' | cut -d' ' -f3-` and committed, and a
+  test compares every run with `read_fixture` and `assert_lines_match` (exact)
+  or `parse_rows` and `assert_rows_match` (your tolerances, your NaN rule).
+  After the move only the code that reads the old or new types changes.
 
 ### `gt_gpu`: know the GPU, stay within the frame budget
 
 | | |
 |---|---|
-| Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`) |
+| Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`), `PipelineBacklogPlugin` |
 | Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`, `log_noun_plural`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityStepped { from, to }`; the `GovernorSystems` set |
-| Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }` |
-| Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER` |
+| Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }`, `PipelineBacklog::pending()` |
+| Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER`; `WarmUp`, `WarmUpRules` |
 | Flags | `--allow-slow-gpu`, `--target-fps N`, `--gpu-quality N` (pins the level) |
 
 - The check refuses a CPU renderer, or a non-discrete GPU while the machine has
@@ -76,6 +84,12 @@ The doc comments there are the reference; this is the map.
   `RenderDiagnosticsPlugin` would otherwise collect them every frame. It is a
   `RenderPlugin` setting, so it belongs in `main`
   ([starters/dataviz/src/main.rs](starters/dataviz/src/main.rs)).
+- **Warm-up.** A loading screen over a fresh world: each frame call
+  `WarmUp::step(dt, busy, rules)` with `busy` true while
+  `PipelineBacklog::pending() > 0` or anything of yours is still arriving; lift
+  it when `step` returns true (quiet for `settle_s`, or `max_s` in all). The
+  crate draws nothing. Add `PipelineBacklogPlugin` after `DefaultPlugins`;
+  without a renderer the count stays 0.
 
 ### `gt_save`: save slots
 
@@ -86,7 +100,7 @@ The doc comments there are the reference; this is the map.
 | Send | `SaveTo(Slot)`, `LoadFrom(Slot)` |
 | Receive | `Saved`, `SaveFailed`, `Loaded<T>` (apply it yourself), `LoadFailed` |
 | Resources | `SaveSlots` (`list()`, `delete(slot)`, `newest_loadable(codec)`, for menus; `new(store)` for tests and tools), `StartChoice`, `AutosaveHold`, `SavesOff` |
-| Also | `Slot::{Autosave, Player(n)}`, `SaveStore` (`read`, `write`, `delete`, `list`), `data_folder` |
+| Also | `Slot::{Autosave, Player(n)}`, `SaveStore` (`read`, `write`, `delete`, `list`), `data_folder`, `SlotRow`, `save_rows`, `load_rows`, `civil_date` |
 | Flags | `--new`, `--continue` (loads the newest save that decodes, on entering `in_game`) |
 
 - Files are `autosave.txt` and `save-N.txt` in `<data>/<game_id>/saves/`, where
@@ -109,7 +123,11 @@ The doc comments there are the reference; this is the map.
 - `--continue` loads on `OnEnter(in_game)`, so `Loaded<T>` arrives the frame
   after entering. A game that must restore before entering uses
   `StartChoice::Ask` and continues itself with `SaveSlots::newest_loadable`.
-- No menus: save and load UI is the game's.
+- **A save or load menu:** list the slots (`SaveSlots::list`), decode them,
+  build the rows with `save_rows` or `load_rows` and show them in a list of
+  your own (`gt_settings`' `DialogState` runs the cursor and the yes/no
+  question, `menu_keys` reads the keys); send `SaveTo` or `LoadFrom` on the
+  chosen row. The crates do not know each other: your system wires them.
 
 ### `gt_camera`: orbit rig
 
@@ -292,7 +310,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed` |
-| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`; for a list's logic of your own, `DialogState` (`input`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
@@ -349,7 +367,9 @@ faster per query, and the two can differ in the last bit on the same function
   made during the countdown are written at once, with the previous display).
   Sizes are physical pixels.
 - On the screen: arrows, Tab and Shift+Tab, Enter, Delete (an action's default
-  key), Esc and the mouse, none of them rebindable. Changes take effect on
+  key), Esc and the mouse, none of them rebindable. The keys are `menu_keys`,
+  the one scheme a game's own menus read too (`MenuKey`; `step` moves a cursor
+  round a list). Changes take effect on
   Apply; volumes are heard at once, and Back puts back what was not applied.
 - The Controls tab is listed only when the game declares an action: with
   `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
@@ -662,6 +682,7 @@ field.
 | Set | `PathSystems` in `Update` |
 | Trip (no plugin) | `TripRules { cell, margin, wide_margin, max_cells }` with `find(from, to, reach, fill)`; `Reach` (`Goal`, `Nearest`); `TripGrid` (`low`, `high`, `cell_size`, `size`, `center`, `mark_each`, `block_near`, `block_disc`); world (x, z) as `[f32; 2]` |
 | Waypoint order (no plugin) | component `WaypointOrder` (the game adds and drives it): `new`, `rules`, `give`, `append`, `hold`, `release`, `is_held`, `wants_replan`, `replace_leg`, `steer`, `track_progress`, `cancel`, `target`, `remaining`, `has_waypoints`, `waypoints`, `waypoint_slice`, `stops`, `runs`, `backing_off`; `WaypointRules`, `Turning` (`InPlace`, `Reversing`) |
+| Route line (no plugin) | `RouteLine` (`refresh`, `line`, `from`), `RouteRules { step, max_steps, lift }` (2 m, 64, 0.08 m), `leg_points`, `drape`; world (x, z) as `[f32; 2]`, points as `[x, y, z]` |
 | Flags | none |
 
 - **Fill the grid** with one cost closure combining slope and solids, even on
@@ -800,6 +821,12 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 - **Rules:** `WaypointRules::default()` is 9 m to run, 1.7 radii of slack,
   a stall below 15 % for 0.8 s, back-offs of 6 m or 4 s, an 18 m budget and a
   0.3 m least charge.
+- **Drawing it:** `RouteLine::refresh(order.waypoint_slice(), rules, surface)`
+  each frame rebuilds only when the waypoints change; draw `from(mover, rules,
+  surface)` (the mover's leg, then the line) as a gizmo line strip or a mesh of
+  your own. `surface(at)` is the height the line lies on (the ground, or the
+  water over it), at an (x, z) point; the line floats `lift` above it. Call
+  `refresh` first, in the same system, with the same waypoints.
 
 ### `gt_npc`: routes, trails and reactions
 
@@ -1055,8 +1082,8 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }`, `MapAnchor(world)`; with `marks`: `MapInkLayer`, `MapPinLayer`, `MapSwatch(colour)`, `MapInkSegment`, `MapPin`, `MapPinNote`, `LabelOffset(offset)` |
 | Send | `OpenFullMap`, `CloseFullMap`, `SetMapBackground` |
 | Receive | `MapClicked { at, button, panel, drag }` |
-| Resources | `FullMapOpen`, `FullMapView`, `MapSurvey` (yours to insert), `MapPointer`, `MapStats { dots, paint_ms }`; with `marks`: `MapPins`, `MapStrokes`, `MapPen` (each derefs to the crate's type of the same name without `Map`: `Pins`, `Strokes`, `Pen`) and `MapDraft` |
-| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; `end_pen_stroke` for where your game takes the screen; the `MapSystems::{Input, Open, Slide, Marks, Paint}` sets, `spawn_keyline_label` (a note's nine-copy label); `FullMapFrame`, `FullMapChrome::{Top, Bottom}` and `SheetLayer::{UnderFog, OverFog}` for your nodes |
+| Resources | `FullMapOpen`, `FullMapView`, `MapConfig` (the plugin's own copy, read by `end_pen_stroke`), `MarkHand` (the pin drag `end_pen_stroke` ends), `MapSurvey` (yours to insert), `MapPointer`, `MapStats { dots, paint_ms }`; with `marks`: `MapPins`, `MapStrokes`, `MapPen` (each derefs to the crate's type of the same name without `Map`: `Pins`, `Strokes`, `Pen`) and `MapDraft` |
+| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; `end_pen_stroke`, a system you add by name (`add_systems(OnEnter(Paused), gt_map::end_pen_stroke)`) where your game takes the screen; the `MapSystems::{Input, Open, Slide, Marks, Paint}` sets, `spawn_keyline_label` (a note's nine-copy label); `FullMapFrame`, `FullMapChrome::{Top, Bottom}` and `SheetLayer::{UnderFog, OverFog}` for your nodes |
 | Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `MapHit`, `Survey`, `FogStyle`, `Layers`, `MapStyle`, `MapBackground`, `Pins`, `Pin`, `Draft`, `NoteKey`, `Strokes`, `Stroke`, `BadStrokeLine`, `Pen`, `PenStep` |
 | Flags | none |
 
@@ -1277,10 +1304,10 @@ whose types do not mix.
 
 | | |
 |---|---|
-| Plugins | `StreamPlugin<S> { run_in, rules, assumed_card_gb, fallback_rest_gb, vram_cap_gb, entering, asset_path, log_noun, log_nouns }` (`new(run_in)`) |
-| Resource | `StreamedModels`. Ask: `want`, `pin`, `prefill`, `near`, `estimate`, `next_prefill`; show: `scene`, `settled`; loading screen and relocation: `entered`, `relocating`, `still_relocating`, `relocated`, `is_relocating`, `relocation_room`; set up and feed (the plugin does): `new`, `entering`, `with_rules`, `set_budget`, `apply_reading`, `note_usage`; other allocations: `allocation_room`, `extra_room`, `reserve_extra`, `extra_reserved`, `release_extra`; read: `budget`, `used`, `resident_bytes`, `driver_usage`, `first_reading`, `rules`; tests: `plan`, `measured`, `insert_resident`, `last_shown` |
-| Hooks | `StreamRules` (`rules`), `run_in`, `asset_path`, `log_noun`, `log_nouns`; the `StreamSystems` set; the `StreamTraffic` message (`Loading`, `Left`, `Landed`) |
-| Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission` |
+| Plugins | `StreamPlugin<S> { run_in, rules, assumed_card_gb, fallback_rest_gb, vram_cap_gb, entering, asset_path, log_noun, log_nouns }` (`new(run_in)`); `RamFillPlugin<S> { loading, root, headroom_bytes, reads_in_flight, log_noun, log_nouns }` (native; `new(loading)`; **before** `DefaultPlugins`) |
+| Resource | `StreamedModels`. Ask: `want`, `pin`, `prefill`, `near`, `estimate`, `next_prefill`; show: `scene`, `settled`; loading screen and relocation: `entered`, `relocating`, `still_relocating`, `relocated`, `is_relocating`, `relocation_room`; set up and feed (the plugin does): `new`, `entering`, `with_rules`, `set_budget`, `apply_reading`, `note_usage`; other allocations: `allocation_room`, `extra_room`, `reserve_extra`, `extra_reserved`, `release_extra`; read: `budget`, `used`, `resident_bytes`, `driver_usage`, `first_reading`, `rules`; tests: `plan`, `measured`, `insert_resident`, `last_shown`; `RamFill { is_full, failed, file_lens, skipped }` (native; tests of a loading screen: `test_pending`, `test_done`) |
+| Hooks | `StreamRules` (`rules`), `run_in`, `asset_path`, `log_noun`, `log_nouns`, `RamFiles` (the files to fill), `loading`, `headroom_bytes`, `reads_in_flight`; the `StreamSystems` set; the `StreamTraffic` message (`Loading`, `Left`, `Landed`) |
+| Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission`, `RAM_SOURCE`, `from_ram`, `RamDir` (native) |
 | Flags | None |
 
 - **Asking.** Each frame, for each model a caller would show, `want(path,
@@ -1337,6 +1364,17 @@ whose types do not mix.
   `oom_squeeze_gb` for the run and renders on; a fourth within 60 s quits, as
   Bevy does with any render error. An app has one handler, so the plugin does not
   install it.
+- **The `ram://` fill (native).** `RamFillPlugin` before `DefaultPlugins` reads
+  each file of `RamFiles` into RAM, `reads_in_flight` at a time in list order,
+  while `headroom_bytes` of the machine's free RAM would stay free (Linux
+  `MemAvailable`; other systems page memory out, so every file is read); the
+  first file that does not fit leaves the rest on disk. Load your big files
+  through `from_ram(path)` (also `StreamPlugin::asset_path`): from RAM when
+  filled, from disk otherwise, so no file is opened during play. Hold your
+  loading screen until `RamFill::is_full()`; `failed()` names a file that could
+  not be read; `file_lens()` sizes each file for `StreamedModels::estimate`.
+  Collection runs only in `loading`. Insert `RamFiles` before `Startup`
+  (the plugin starts with an empty list); `reads_in_flight` is at least 1.
 - **What the game supplies:** model files split so that no primitive is over 8 MB
   (each part is sent whole); `MeshAllocatorSettings` that give large meshes
   their own buffers (Roadside: 128 MiB slabs, a 4 MiB own-buffer threshold) and
@@ -1351,7 +1389,7 @@ whose types do not mix.
 | | |
 |---|---|
 | Build | `encode_wav(rate, count, samples)`, `XorShift64`, `render`, `once`, `seamless`, `RATE` (22,050) |
-| Voices | `footstep(Surface, Tread)`, `step`, `door`, `engine`, `ready_signal`, `voice(seed, &[Note], rough, tremolo)`, `boom`, `burst(Burst)`, `rotor_loop` |
+| Voices | `footstep(Surface, Tread)`, `step`, `door`, `engine`, `ready_signal`, `menu_tick`, `menu_confirm`, `voice(seed, &[Note], rough, tremolo)`, `boom`, `burst(Burst)`, `rotor_loop` |
 | Data | `Surface` (`ALL`, eight grounds), `Heel`, `Texture`, `Tread` (`WALK`, `RUN`, `CRAWL`), `Burst` (`LIGHT`, `HEAVY`); the wind's `Puff`, `Flap`, `Whistle`, `Tone`, `Rustle`, `Creak`, `Odds` and their banks |
 | Wind | `GustScheduler` (`advance(gust, dt, exposed)`), `GustBank` (`STOCK`, `rate`, `variants`, `voices`), `Gusted`, `Family`, `Cadence` |
 | Plugin, flags | none: std only |
@@ -1366,6 +1404,9 @@ whose types do not mix.
   own grain. Map your ground kinds to the stock `Surface::ALL` or to your own.
   Pitch each step a few percent apart (a playback speed of 0.93-1.11) so a walk
   does not repeat.
+- **UI cues.** `menu_tick` (35 ms) is a soft noise click with no tone, for a
+  cursor that moves and repeats; `menu_confirm` (0.22 s) is two rising pings in
+  `ready_signal`'s family, shorter and quieter, for a choice taken.
 - **Loops.** `engine` (1 s) is an idle: raise its speed and volume with the
   load. `rotor_loop` (2 s) is at full speed: slow it as the rotor spins down.
   Both are whole cycles, so they loop. `seamless` makes such a loop from any
@@ -1379,11 +1420,206 @@ whose types do not mix.
 - **What the game supplies:** when each clip plays, where, and how loud
   (`gt_sound`'s law and budget, or its own sinks).
 
+### `gt_anim`: helpers for skinned characters
+
+| | |
+|---|---|
+| Roles | `BoneRole` (14 roles; `ALL`, `COUNT`, `mirror`), `RoleNames` (`new`, `name`, `role`) |
+| Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
+| Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
+| Unseen rigs | `UnseenRigPlugin`, `UnseenRigSystems::{Note, Freeze}`, `SeenRigs` (`is_seen`, `mark_seen`, `is_known`), `UnseenRig` (`graph`), the systems `note_seen_rigs` and `freeze_unseen_rigs` |
+| Plugin | `UnseenRigPlugin` |
+| Flags | none |
+
+- **Roles.** `BoneRole` is the 14 bones every human rig has, in an order a table
+  indexed by `role as usize` can rely on. `RoleNames` is one rig's name for each; the
+  crate has no preset. A game that also uses `gt_ragdoll` passes the same names to both.
+- **Stride.** A stride phase (0 to 1) advances with the distance walked
+  (`advance_phase`, given the ground one whole clip covers), so the feet follow the
+  ground, not the clock, and run back when the body steps against its facing. Per
+  frame, `contact_weight` says how much a foot is down and `swing_lift` how far the
+  foot lifts on sticky ground, from the clip's `FootCycle`. The right foot is half a
+  phase behind the left.
+- **Two-bone IK over clips.** `solve_two_link` returns the world turns that
+  bring a chain's end to a point, keeping both bone lengths (`solve_leg` is the same
+  with the end moved at most `reach`); `turn_joints` and `aim_end` turn them into the
+  joints' local rotations. Write after the clips (`AnimationSystems`) and before
+  `TransformSystems::Propagate`; read the bones' world poses with
+  `TransformHelper`. The turns are world turns, so call `turn_joints` with the
+  local rotations before you write any of them. IK written over a clip that a
+  paused or frozen frame does not rewrite accumulates, so keep the shown pose and
+  restore it on such frames (a frozen rig's `AnimationTransitions` also keep
+  advancing in Bevy: hold them aside while it is frozen). `bind_legs` finds the
+  hips and both legs by `RoleNames` at scene readiness, before any clip has posed
+  the rig, and measures each ankle's height over the sole (it refuses a leg whose
+  sole is not within `max_sole`).
+- **Unseen rigs.** Bevy evaluates every bone of every rig each frame, seen or
+  not. In `PostUpdate`, after the camera and light visibility checks (a rig whose
+  shadow is seen counts as seen), `Note` records which players have a skinned mesh
+  in a view and `Freeze` takes the `AnimationGraphHandle` off the players with
+  none, keeping it in `UnseenRig`, and puts it back on the next frame a mesh is
+  seen (or once no mesh is known for the player). It acts at the next frame's
+  animation, so a rig coming into view shows its last pose for one frame. A
+  player no skinned mesh is known to belong to always runs. A game whose rig
+  copies another's `AnimationPlayer` (a far copy of a near rig) marks the source
+  seen while the copy is, in a system `.after(Note).before(Freeze)`. Clips hold
+  still while a rig is frozen, so no gameplay may wait on a frozen clip's
+  progress.
+- **What the game supplies:** each rig's `RoleNames`; its gaits mapped to
+  `FootCycle`s, with the stances and cycle lengths of its own clips.
+
+### `gt_atmos`: the clock, the sky, the weather and the wind
+
+| | |
+|---|---|
+| Logic | `Clock`, `SunPath`, `Climate`, `Sky`, `Conditions`, `GroundWater`, `Ramp`, `level`, `SkyLight`, `SkyLook`, `gust`, `wind_velocity`, `wind_strength`, `GUST_SLOT`, `FULL_BEND`, `WEEK` |
+| Plugin | `AtmosPlugin::new(Atmos)`; no flags |
+| Resources | `Atmos` (the numbers), `WorldClock`, `Weather`, `Wind`, `ClockRate` |
+| Components | `SkySun`, `SkyMoon`, `SkyCamera` |
+| Hooks | `AtmosSystems::Sky` (`advance_clock`, `blow_wind`, `light_the_sky`, chained), `start_clock`, the bundles `sun_light`, `moon_light`, `sky_atmosphere` |
+
+- **Starting.** Add `start_clock` to `OnEnter` of your playing state and spawn the
+  sky there (`sky_atmosphere`, `sun_light`, `moon_light`, your components beside
+  them). Gate `AtmosSystems::Sky` with your pause. Nothing but `Atmos` and
+  `ClockRate` exists before `start_clock`: on a splash read
+  `Option<Res<WorldClock>>`.
+- **Time.** Save `WorldClock::hours()` and restore it with `WorldClock::at`. A story
+  holds the clock (`hold`), releases it with the hours it skipped (`release`), or
+  skips to the next hour of the day (`skip_to`, never back, so the days keep their
+  order). A time-lapse key sets `ClockRate` before the set.
+- **Weather is a pure function of the clock**, so it needs no save and freezes with
+  the pause: `atmos.weather(&clock)`, `daylight`, `ground_wetness` and
+  `ground_water` read the clock at the moment of asking, right after a load too.
+  `Atmos::climate` holds the seed, the share of rainy days in a spell and the
+  first day's sky (`None` rolls it like any other).
+- **Wetness for surfaces.** `ground_water(..).lanes()` is `[wet, puddles, raining,
+  0]` for a surface's uniform: your system writes it where your materials want it,
+  only when a lane moves by a step (a material write re-prepares it). `Ramp` and
+  `level` model any quantity that rises in the rain and drains after.
+- **Wind.** `Wind::strength` is the speed over `FULL_BEND`, at most 1.5; scale your
+  bending by your own numbers. `Wind::seconds` is real time, so it starts again with
+  each run.
+- **The sky's light.** `light_the_sky` places the two lights, hands shadows to
+  whichever is up and sets the exposure and the distance fog's colours of every
+  camera marked `SkyCamera`. Take the marker off a camera to fix its exposure and
+  fog (an interior); give it back when it leaves.
+- **Exact numbers.** The blends and the veer follow glam's order of operations, the
+  gust's length and peak the monotonic one; a test compares the glam-order helpers
+  and the sky's light law with glam's own, bit for bit.
+- **What the game supplies:** the numbers (`Atmos`), the spawn, the pause, the
+  time-lapse key, the interiors and every consumer (HUD, lamps, surfaces, sounds).
+
+### `gt_vfx`: a seeded blast and mesh wrecking
+
+| | |
+|---|---|
+| Bends (no plugin) | `squash`, `twist`, `sag`, `scorch`, `Footprint`, `Bounds`, `Deformation::{apply, wring}` |
+| Mesh (no plugin) | `VertexData::{from_mesh, write_to, deformed}`, `deformed_mesh` |
+| Look | `BlastLook` (`Glow`, `Haze`, `Shard`, `FlashLook`, `STAGES`), `at_exposure`, `REFERENCE_EV100`, `validate` |
+| Plugin | `VfxPlugin { look, ground }`, `VfxPlugin::new(ground)` |
+| Messages | `Blast { at, size }` |
+| Components | `Smoulder`, `BlastRoot`, `Particle` (`Mote`) |
+| Hooks | `ground` (a closure); `VfxSystems`; `clear_blasts` |
+| Flags | none |
+| Also | `mix`, `unit` |
+
+- **Bends.** Each moves or tints one point in the owner's local space; `Deformation` runs one
+  at a progress from 0 (intact) to 1, so an animation is the same call with a growing progress;
+  points a bend leaves alone come back bit for bit.
+- **Bending a mesh.** Normals and tangents follow the surface through a finite-difference
+  Jacobian in cofactor form (a box pressed flat keeps finite normals; handedness is kept).
+  Vertices a bend leaves alone keep every bit. Pass the mesh's placement under its owner as
+  `to_bounds`. `deformed_mesh` clones, so it never writes a shared asset. A bend costs about
+  seven evaluations per vertex: bend a big mesh a slice a frame (`VertexData` slices) and keep
+  the bent copy.
+- **The look.** Glows are in physical units, tuned for EV100 13 (a bright day): a game at another
+  exposure passes `BlastLook::default().at_exposure(its_ev100)`. Fire and sparks are lit, black,
+  matte and additive, so only the glow adds to what is behind; smoke is alpha-blended.
+  `validate` names the field it refuses.
+- **The blast.** A flash that fades as a square over `fade`; 16 fireball puffs that swell and cool
+  through five materials; 28 sparks that streak along their arcs and end on the ground; 9 shards
+  that tumble, bounce back up at 0.3 of their fall, losing half their slide and spin, and settle; 14 smoke puffs that rise,
+  spread and thin for up to 9.5 s. One kit of two meshes and a dozen materials is shared by every
+  blast. Each blast is numbered from 1 per run, and the number seeds every part. A `Smoulder` on
+  a wreck (with a `GlobalTransform` and a `Visibility`; it smoulders only while its inherited visibility is on) gives off a
+  wisp, three sparks and a puff, every 7 to 19 s. Without `Assets<Mesh>` and `Assets<StandardMaterial>` (a headless test) there
+  is no kit, and blasts are drained.
+- **What the game supplies.** The ground (`ground` is called once per part per frame, so it must
+  be pure); who writes `Blast` and when; the set's gate and order (`VfxSystems` runs in
+  `PostUpdate` before transform propagation: put it after the systems that write `Blast`, and
+  gate it on the running state); `clear_blasts` where its world goes; the sound, for example
+  `gt_synth::boom` on its own `Blast` reader.
+
+### `gt_surface`: procedural surfaces
+
+| | |
+|---|---|
+| Bake | `bake::torus` (periodic `value`, `gradient`, `fbm`, `worley`, `Field`), `bake::patterns` (`Sample`, stones, soil, grass, tread plates, trowel arcs, cracks), `Recipe` (every field public), `Texel`, `Maps`, `RECIPES` and the seven stock sets, `write_set`, `npy::{encode, write}` |
+| Library | `gt_surface::plugin::noise` (`patch_hash`, `pcg2d`, `hash2`, `gnoise`, `fbm`, `worley`), `filter` (`band`, `stripes`, `grating`, `shows`, `inside`, `line_cover`, `groove`, `dome`, `roughen`, `specular_aa`), `layers` (`stochastic`, `stochastic_turned`, `map_mean`), `wet` (`wet_surface`, `hollow_at`, `puddle_edge`, `puddle_cover`, `puddle_rim`, `ripples`); `SHADER_LIBRARY`, `ShaderModule`, `PROCEDURAL`, `UNFILTERED` |
+| Plugin | `SurfacePlugin`: registers the library under `gt_surface::plugin::<module>`; no config, no flags. Add it after `DefaultPlugins` |
+| Resources | `SurfaceDetail` (`Classic`, `Procedural`, `Unfiltered`; `parse`, `name`), inserted by the game |
+| Key | `SurfaceKey` (from a `SurfaceDetail`; `define` sets the shader defs on both stages) |
+| Wetness | `SurfaceWater` (`wet`, `puddles`, `raining`; `lanes()`), `water_stale`, `WATER_STEP` |
+
+- **Baked, not photographed.** Periodic noise runs on a lattice whose period
+  divides the tile, so every map tiles; patterns are functions of a point of the
+  tile in metres.
+- **The files and the encoder.** A set is written as `<set>_albedo.npy` (size,
+  size, 3: linear colour), `<set>_{height,roughness,occlusion,extra}.npy` (size,
+  size: 0 to 1) and `<set>.json` (`{"tile_m": .., "height_m": ..}`), and is
+  deterministic from one seed (the same on one thread or many). The game encodes
+  the `.npy` into its own textures: albedo sRGB, a normal from the height at
+  `height_m` over `tile_m / size`, and a surface map R occlusion, G roughness, B
+  height, A the set's own channel, with a full mip chain, which `map_mean` reads.
+  A game's own set is a `Recipe` with its own numbers and a stock `texel`:
+  `Recipe { name: "pale_concrete", albedo: [0.3; 3], ..CONCRETE }`.
+
+  ```rust
+  for recipe in gt_surface::bake::RECIPES {
+      let maps = recipe.bake(recipe.size, seed);
+      gt_surface::bake::write_set(dir, &recipe, &maps)?;
+  }
+  ```
+
+  | Set | Tile | Texel | What A holds |
+  |---|---|---|---|
+  | `steel_plate` | 3 m | 1.46 mm | the raised tread |
+  | `painted_steel` | 2 m | 0.98 mm | the chip field |
+  | `concrete` | 4 m | 1.95 mm | the crack depth |
+  | `soil` | 3 m | 1.46 mm | the stone share |
+  | `grass` | 3 m | 1.46 mm | the moss |
+  | `mud` | 3 m at 1024 px | 2.9 mm | the troughs' water |
+  | `asphalt` | 2 m | 0.98 mm | the polished tops |
+
+- **The library.** Import it as `import gt_surface::plugin::filter::{band};`
+  (always the full path, never `package::` or `super::`). `w` is the pixel's
+  footprint in metres. `band`, `stripes` and `grating` take derivatives, so call
+  them in uniform control flow. Put procedural code in whole functions chosen by
+  `@if(SURFACE_PROCEDURAL) fn ... @else fn ...`, never a statement-level `@if`
+  block (its `let`s collide); `from` is reserved; a branch weighted off must not
+  compute NaN. `SHADER_LIBRARY` serves the package to a game's own offline shader
+  test, as the crate's `tests/library_shader.rs` does for `tests/library.wesl`,
+  which calls every function in each of the three variants.
+- **A material on the library.** The game's material extension holds a
+  `SurfaceDetail` field, carries `#[bind_group_data(SurfaceKey)]`, implements
+  `From<&YourExtension> for SurfaceKey`, and calls
+  `key.bind_group_data.define(descriptor)` in `specialize`, so a change of
+  detail specializes the material again. The game's own `set_detail` swaps the
+  maps. `Classic` must not need the library's maps: bind a 1 x 1 fallback.
+- **Wet from the weather.** The game converts its weather's numbers into
+  `SurfaceWater` and writes `lanes()` into its material's uniform only when
+  `water_stale(current, target)` says so, reading through `Assets::get` before
+  `get_mut`: `get_mut` alone marks the material changed and prepares it again.
+  The crate knows no ramp, clock or rain.
+- **What the game supplies.** The materials and their shaders, the maps as its
+  own assets (a sampler that repeats, with anisotropy), the choice of detail
+  (by GPU, preset or flag) and the weather.
+
 ## `starters/rts`: the starter game
 
 Selection, orders, buildings, walkers of its own and the load test, built on
 `gt_terrain`, `gt_collision`, `gt_path`, `gt_npc`, `gt_camera`, `gt_map`,
-`gt_hud`, `gt_sound`, `gt_cutscene` and `gt_synth`. The map is a 4 km square of rolling hills, a mesa with a 60 m
+`gt_hud`, `gt_sound`, `gt_cutscene`, `gt_synth` and `gt_vfx`. The map is a 4 km square of rolling hills, a mesa with a 60 m
 cliff, a 230 m ridge with a walkable pass through it at z = -400 (so the land
 west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
@@ -1516,6 +1752,14 @@ left press or drag; the full map jumps and closes on left click, pans on drag
 and zooms on wheel. Right click on either orders the selection. Over the minimap, as over a HUD
 panel, selection, orders, building and camera mouse input are held. The full map
 and settings hold the entire orbit rig; settings also hold map input.
+
+**Blast** ([buildings.rs](starters/rts/src/buildings.rs)): razing a building (X, or
+the script's `raze`) writes `blast_from(pose)`, a `gt_vfx::Blast` at the building's
+centre lowered to its ground and raised 0.45 of `BLAST_SIZE` (half the building's
+height), before it despawns; the `VfxPlugin` on `land::height` sets it off in
+`PostUpdate`, gated on `AppState::Playing`. The camera takes Bevy's default exposure,
+so the look is `BlastLook::default().at_exposure(Exposure::default().ev100)`. The blast
+makes no sound: the raze's cue is the starter's own.
 
 **Sound** ([sound.rs](starters/rts/src/sound.rs),
 [cues.rs](starters/rts/src/cues.rs)): the ears (`ears(4.0)`) are at the orbit's
@@ -1681,8 +1925,9 @@ other:
   from your own systems after `MapSystems::Input` while the pointer is over the
   open map (reset Left and Right just pressed, zero the wheel); while
   `MapDraft::typing()`, take the keyboard and call `MapDraft::edit` on frames
-  with a key press; run `end_pen_stroke` where your game takes the screen (a
-  pause, a death, a cut scene).
+  with a key press; add the system `gt_map::end_pen_stroke` by name where your game
+  takes the screen (a pause, a death, a cut scene); its parameters are all public
+  (`MapConfig` is the plugin's own copy, `MarkHand` its drag state); it also ends a pin drag in flight, leaving the pin where it was moved to.
   The drawing: the strokes are rebuilt only when a stroke, the pen or the
   zoom (or the frame's size) changes, or the map opens, never on a slide or an
   idle frame; a pin keeps its 22 px at any zoom; a note wraps inside the frame,

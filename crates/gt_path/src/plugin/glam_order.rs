@@ -6,10 +6,10 @@ use std::f32::consts::SQRT_2;
 
 use bevy::prelude::*;
 
-use crate::TripRules;
 use crate::flat::{distance, larger, length, lerp, normalize_or_zero, smaller};
 use crate::trip::heuristic;
 use crate::waypoints::path_length;
+use crate::{RouteRules, TripRules, leg_points};
 
 struct Lcg(u32);
 
@@ -140,5 +140,28 @@ fn path_lengths_match_glam_bit_for_bit() {
             })
             .1;
         assert_eq!(path_length(from, &path).to_bits(), f32::to_bits(along));
+    }
+}
+
+/// The leg's points as the game wrote them with `Vec2`: the sampler `leg_points` was moved from.
+fn glam_leg_points(from: Vec2, to: Vec2) -> impl Iterator<Item = Vec2> {
+    const STEP: f32 = 2.0;
+    const MAX_STEPS: usize = 64;
+    let steps = ((from.distance(to) / STEP).ceil() as usize).clamp(1, MAX_STEPS);
+    (0..=steps).map(move |i| {
+        if i == steps {
+            to
+        } else {
+            from.lerp(to, i as f32 / steps as f32)
+        }
+    })
+}
+
+#[test]
+fn route_legs_match_glam_bit_for_bit() {
+    for (a, b) in random_pairs().into_iter().chain(edge_pairs()) {
+        let ours = leg_points(a, b, RouteRules::default()).map(bits);
+        let glam = glam_leg_points(Vec2::from(a), Vec2::from(b)).map(|at| bits(at.to_array()));
+        assert!(ours.eq(glam), "{a:?} to {b:?}");
     }
 }
