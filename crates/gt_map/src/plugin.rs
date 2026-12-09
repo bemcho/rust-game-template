@@ -41,7 +41,7 @@ use crate::view::MapView;
 pub use background::{MapBackground, SetMapBackground};
 pub use fog::MapFogLayer;
 pub use full::{CloseFullMap, FullMapChrome, FullMapFrame, FullMapOpen, OpenFullMap, map_closed};
-pub use gestures::end_pen_stroke;
+pub use gestures::{MarkHand, end_pen_stroke};
 pub use input::{MapClicked, MapPointer, pointer_off_map};
 pub use layers::Minimap;
 pub use marks::{
@@ -465,8 +465,8 @@ fn headless(plugin: MapPlugin) -> App {
 }
 
 /// The validated plugin, as the systems read it: the resource that
-/// [`MapPlugin`] inserts, and the one parameter of [`end_pen_stroke`] a game
-/// does not already own. A game need not touch it.
+/// [`MapPlugin`] inserts, and one of the two parameters of [`end_pen_stroke`] a
+/// game does not already own (the other is [`MarkHand`]). A game need not touch it.
 #[derive(Resource, Clone)]
 pub struct MapConfig(pub MapPlugin);
 

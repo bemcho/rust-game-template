@@ -46,9 +46,10 @@ type MarkState<'w> = (
 );
 
 /// What [`follow_marks`] leaves for [`press_marks`], which runs after the
-/// wheel.
+/// wheel, and the pin drag [`end_pen_stroke`] ends. [`MapPlugin`](super::MapPlugin)
+/// adds it; a game need not touch it.
 #[derive(Resource, Default)]
-pub(super) struct MarkHand {
+pub struct MarkHand {
     /// The pin a left drag is moving.
     drag: Option<usize>,
     /// Whether the window took the pointer away this frame.
@@ -373,16 +374,19 @@ pub(super) fn end_pen_on_close(
     end_stroke(&mut pen, &mut strokes, &view.0, across, frame);
 }
 
-/// Ends the stroke in flight where it stands: add it to your own schedules by
-/// name, `add_systems(OnEnter(..), gt_map::end_pen_stroke)`, where the screen
-/// is taken from the map (a pause, a death, a cut scene), which may still show
-/// underneath, so this does not ask whether it shows. It needs the resources
-/// [`MapPlugin`](super::MapPlugin) adds.
+/// Ends the stroke in flight where it stands, and a pin drag in flight where
+/// the pin has been moved to, as the button's release would: add it to your own
+/// schedules by name, `add_systems(OnEnter(..), gt_map::end_pen_stroke)`, where
+/// the screen is taken from the map (a pause, a death, a cut scene), which may
+/// still show underneath, so this does not ask whether it shows. It needs the
+/// resources [`MapPlugin`](super::MapPlugin) adds.
 pub fn end_pen_stroke(
     frames: Query<&ComputedNode, With<FullMapFrame>>,
     (view, config): (Res<FullMapView>, Res<MapConfig>),
     (mut pen, mut strokes): (ResMut<MapPen>, ResMut<MapStrokes>),
+    mut hand: ResMut<MarkHand>,
 ) {
+    hand.drag = None;
     if !pen.drawing() {
         return;
     }
@@ -1370,6 +1374,33 @@ mod tests {
             1,
             "the closing frame undoes nothing"
         );
+    }
+
+    #[test]
+    fn end_pen_stroke_ends_a_pin_drag_where_the_pin_was_moved_to() {
+        #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+        struct ScreenTaken;
+        let mut app = game_app();
+        app.add_systems(ScreenTaken, end_pen_stroke);
+        let start = world_under(&app, Vec2::ZERO);
+        place_pin(&mut app, start);
+        point_at(&mut app, Vec2::ZERO);
+        press_left(&mut app);
+        point_at(&mut app, Vec2::new(0.1, 0.0));
+        app.update();
+        let moved = pin_at(&app, 0);
+        assert_ne!(moved, start, "the drag moves the pin");
+        app.world_mut().run_schedule(ScreenTaken);
+        assert_eq!(
+            pin_at(&app, 0),
+            moved,
+            "the pin stays where the drag had it"
+        );
+        // The button is still down and the map still open, as under a pause:
+        // the pointer moves, and the pin no longer follows it.
+        point_at(&mut app, Vec2::new(0.3, 0.2));
+        app.update();
+        assert_eq!(pin_at(&app, 0), moved, "the drag is gone");
     }
 
     #[test]

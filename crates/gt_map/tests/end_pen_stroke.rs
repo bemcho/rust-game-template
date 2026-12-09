@@ -2,7 +2,9 @@
 //! parameters must all be public types.
 
 use bevy::prelude::*;
-use gt_map::{FullMapView, MapArea, MapConfig, MapPen, MapPlugin, MapStrokes, end_pen_stroke};
+use gt_map::{
+    FullMapView, MapArea, MapConfig, MapPen, MapPlugin, MapStrokes, MarkHand, end_pen_stroke,
+};
 
 #[test]
 fn a_game_adds_end_pen_stroke_by_name_and_ends_a_stroke_in_flight() {
@@ -13,7 +15,8 @@ fn a_game_adds_end_pen_stroke_by_name_and_ends_a_stroke_in_flight() {
     app.insert_resource(FullMapView(plugin.home_view()))
         .insert_resource(MapConfig(plugin))
         .init_resource::<MapStrokes>()
-        .init_resource::<MapPen>();
+        .init_resource::<MapPen>()
+        .init_resource::<MarkHand>();
     app.add_systems(Update, end_pen_stroke);
 
     let strokes = MapStrokes::default();

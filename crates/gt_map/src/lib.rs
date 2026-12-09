@@ -25,8 +25,8 @@ pub use plugin::{
     KeySlide, LabelOffset, Layers, MapAnchor, MapBackground, MapCamera, MapClicked, MapConfig,
     MapDot, MapDraft, MapFogLayer, MapHit, MapInkLayer, MapInkSegment, MapPen, MapPin, MapPinLayer,
     MapPinNote, MapPins, MapPlugin, MapPointer, MapStats, MapStrokes, MapStyle, MapSurvey,
-    MapSwatch, MapSystems, MarkSettings, Minimap, OpenFullMap, SetMapBackground, SheetLayer,
-    end_pen_stroke, map_closed, pointer_off_map, spawn_keyline_label,
+    MapSwatch, MapSystems, MarkHand, MarkSettings, Minimap, OpenFullMap, SetMapBackground,
+    SheetLayer, end_pen_stroke, map_closed, pointer_off_map, spawn_keyline_label,
 };
 pub use pointer::MapPanel;
 pub use strokes::{
