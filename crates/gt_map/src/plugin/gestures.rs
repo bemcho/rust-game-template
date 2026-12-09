@@ -120,14 +120,9 @@ fn world_at(config: &Config, share: Vec2) -> Vec2 {
     Vec2::from_array(config.0.area.to_world(share.to_array()))
 }
 
-/// A share of the sheet held inside it, per component in glam's order (`max`,
-/// then `min`).
-#[allow(
-    clippy::manual_clamp,
-    reason = "glam's order, `max` then `min`: a share that is not a number gives 0, where `clamp` keeps it"
-)]
+/// A share of the sheet held inside it, per component.
 fn within_sheet(share: [f32; 2]) -> Vec2 {
-    Vec2::new(share[0].max(0.0).min(1.0), share[1].max(0.0).min(1.0))
+    Vec2::from_array(share).clamp(Vec2::ZERO, Vec2::ONE)
 }
 
 /// A point of the frame in pixels from its outer top-left, as the hit tests
