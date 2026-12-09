@@ -3,6 +3,7 @@
 mod args;
 mod bindings;
 mod countdown;
+mod dialog;
 mod file;
 mod folder;
 #[cfg(any(test, feature = "screen"))]
@@ -12,13 +13,14 @@ mod resolution;
 mod values;
 
 pub use countdown::CONFIRM_SECONDS;
+pub use dialog::{MenuKey, step};
 pub use folder::data_folder;
 pub use plugin::{
     Actions, BaseVolume, Binding, Bindings, BoundAction, Capture, CaptureStart, KeepDisplay,
     ManualVolume, OpenSettings, PendingDisplay, PresetChanged, Rebind, Rebound, ResetBindings,
     RevertDisplay, SetDisplay, SetGameValue, SetPreset, SetVolume, Settings, SettingsChanged,
     SettingsClosed, SettingsOpen, SettingsPlugin, SettingsSystems, VolumeChannel, capture_binding,
-    display_choices, display_name, settings_closed, startup_window,
+    display_choices, display_name, menu_keys, settings_closed, startup_window,
 };
 #[cfg(feature = "screen")]
 pub use plugin::{ScreenStyle, ScreenTexts};

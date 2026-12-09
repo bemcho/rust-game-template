@@ -1,10 +1,13 @@
 //! A binding and its name in the settings file: Bevy's `KeyCode` variant name
 //! (`KeyW`, `Space`, `F5`), or `Mouse:` and the `MouseButton` variant name.
-//! Also the capture with which a settings screen takes a new binding.
+//! Also the capture with which a settings screen takes a new binding, and the
+//! keys every menu reads.
 
 use bevy::input::ButtonInput;
 use bevy::input::keyboard::KeyCode;
 use bevy::input::mouse::MouseButton;
+
+use crate::dialog::MenuKey;
 
 /// What an action is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -124,6 +127,34 @@ impl CaptureStart {
     }
 }
 
+/// The keys every menu reads: the settings screen's and the dialogs'. A game's
+/// own list may read them too.
+///
+/// This frame's new presses, in this order: the arrows, Tab (`Previous` while
+/// either Shift is held, else `Next`), Enter or `NumpadEnter`, Escape, Delete.
+pub fn menu_keys(keys: &ButtonInput<KeyCode>) -> Vec<MenuKey> {
+    let tab = if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        MenuKey::Previous
+    } else {
+        MenuKey::Next
+    };
+    [
+        (KeyCode::ArrowUp, MenuKey::Up),
+        (KeyCode::ArrowDown, MenuKey::Down),
+        (KeyCode::ArrowLeft, MenuKey::Left),
+        (KeyCode::ArrowRight, MenuKey::Right),
+        (KeyCode::Tab, tab),
+        (KeyCode::Enter, MenuKey::Confirm),
+        (KeyCode::NumpadEnter, MenuKey::Confirm),
+        (KeyCode::Escape, MenuKey::Back),
+        (KeyCode::Delete, MenuKey::Delete),
+    ]
+    .into_iter()
+    .filter(|&(key, _)| keys.just_pressed(key))
+    .map(|(_, meaning)| meaning)
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +270,50 @@ mod tests {
         assert_eq!(shown(Binding::Key(KeyCode::Space)), "Space");
         assert_eq!(shown(Binding::Key(KeyCode::F5)), "F5");
         assert_eq!(shown(Binding::Mouse(MouseButton::Left)), "Mouse Left");
+    }
+
+    /// This frame's keys, just pressed.
+    fn key_input(codes: &[KeyCode]) -> ButtonInput<KeyCode> {
+        pressed(codes, &[]).0
+    }
+
+    #[test]
+    fn each_menu_key_maps_as_the_screen_reads_it() {
+        for (code, meaning) in [
+            (KeyCode::ArrowUp, MenuKey::Up),
+            (KeyCode::ArrowDown, MenuKey::Down),
+            (KeyCode::ArrowLeft, MenuKey::Left),
+            (KeyCode::ArrowRight, MenuKey::Right),
+            (KeyCode::Tab, MenuKey::Next),
+            (KeyCode::Enter, MenuKey::Confirm),
+            (KeyCode::NumpadEnter, MenuKey::Confirm),
+            (KeyCode::Escape, MenuKey::Back),
+            (KeyCode::Delete, MenuKey::Delete),
+        ] {
+            assert_eq!(menu_keys(&key_input(&[code])), [meaning], "{code:?}");
+        }
+        assert!(menu_keys(&key_input(&[KeyCode::Space])).is_empty());
+    }
+
+    #[test]
+    fn shift_tab_is_previous() {
+        for shift in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+            let keys = key_input(&[shift, KeyCode::Tab]);
+            assert_eq!(menu_keys(&keys), [MenuKey::Previous], "{shift:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_key_is_not_pressed_again() {
+        let mut keys = key_input(&[KeyCode::ArrowDown]);
+        keys.clear();
+        assert!(keys.pressed(KeyCode::ArrowDown));
+        assert!(menu_keys(&keys).is_empty());
+    }
+
+    #[test]
+    fn escape_is_read_before_delete() {
+        let keys = key_input(&[KeyCode::Delete, KeyCode::Escape]);
+        assert_eq!(menu_keys(&keys), [MenuKey::Back, MenuKey::Delete]);
     }
 }
