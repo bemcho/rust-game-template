@@ -304,9 +304,9 @@ faster per query, and the two can differ in the last bit on the same function
 
 | | |
 |---|---|
-| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs) |
+| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained) |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved` |
@@ -381,6 +381,18 @@ faster per query, and the two can differ in the last bit on the same function
   the tab really changed (a wrapping list moves, the end of a row of buttons
   does not), and never in the frame a menu opens or for a dialog under the top
   one. Nothing here plays.
+- **A sound for every move: `MenuSoundPlugin`** (opt-in, added by the game; it
+  needs `SettingsPlugin`). The crate cannot depend on the crate that makes the
+  sounds, so the game inserts `MenuSounds { tick, confirm }` (handles to its own
+  clips, made once its `Assets<AudioSource>` exist, in `Startup` say; `confirm`
+  may be `None`, then Enter makes the tick too) and the plugin plays the tick for
+  `Step`, `Hover`, `Tab` and `Back`, the confirm for `Confirm`. It plays on the
+  volume channel `MenuSoundPlugin::on_channel(name)` names (default `effects`;
+  one the game never declared follows master only), so the settings volumes
+  apply. **There is no mute in the crate**: a master or channel volume of 0 plays
+  nothing; a mute of the game's own gates `MenuSoundSystems` (`Update`). One cue
+  at a time (a new one cuts the old), the last move of a frame wins, and nothing
+  plays from before the plugin's first frame or without `MenuSounds`.
 - The Controls tab is listed only when the game declares an action: with
   `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
 - A click is the primary button (or a touch) pressed and released on the same

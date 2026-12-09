@@ -7,6 +7,7 @@ mod audio;
 mod dialog;
 mod display;
 mod keys;
+mod menu_sound;
 #[cfg(feature = "screen")]
 mod screen;
 
@@ -44,6 +45,7 @@ pub use display::{
 };
 pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name, menu_keys};
 use keys::{binding_name, parse_binding};
+pub use menu_sound::{MenuSoundPlugin, MenuSoundSystems, MenuSounds};
 #[cfg(feature = "screen")]
 pub use screen::{ScreenStyle, ScreenTexts};
 

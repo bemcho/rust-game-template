@@ -20,10 +20,11 @@ pub use dialog::{
 pub use folder::data_folder;
 pub use plugin::{
     Actions, BaseVolume, Binding, Bindings, BoundAction, Capture, CaptureStart, KeepDisplay,
-    ManualVolume, MenuMoved, OpenSettings, PendingDisplay, PresetChanged, Rebind, Rebound,
-    ResetBindings, RevertDisplay, SetDisplay, SetGameValue, SetPreset, SetVolume, Settings,
-    SettingsChanged, SettingsClosed, SettingsOpen, SettingsPlugin, SettingsSystems, VolumeChannel,
-    capture_binding, display_choices, display_name, menu_keys, settings_closed, startup_window,
+    ManualVolume, MenuMoved, MenuSoundPlugin, MenuSoundSystems, MenuSounds, OpenSettings,
+    PendingDisplay, PresetChanged, Rebind, Rebound, ResetBindings, RevertDisplay, SetDisplay,
+    SetGameValue, SetPreset, SetVolume, Settings, SettingsChanged, SettingsClosed, SettingsOpen,
+    SettingsPlugin, SettingsSystems, VolumeChannel, capture_binding, display_choices, display_name,
+    menu_keys, settings_closed, startup_window,
 };
 #[cfg(feature = "screen")]
 pub use plugin::{
