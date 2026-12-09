@@ -13,6 +13,10 @@ ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 # Names `DeviceType`, which Bevy does not re-export; keep on Bevy's wgpu version.
 wgpu-types = { version = "30", default-features = false }
+# gt_stream reads the driver's live VRAM budget through wgpu's Vulkan backend:
+# the versions Bevy builds, with no new features. Keep on Bevy's wgpu version.
+ash = "0.38"
+wgpu = { version = "30", default-features = false, features = ["vulkan"] }
 # Physics for gt_ragdoll alone. Each Avian release follows one Bevy minor: see "How to
 # upgrade Bevy" in arch-readme.md. No default features: `parallel` changes a game's solver
 # order, and the debug renderer, picking and scenes are a game's choice.
