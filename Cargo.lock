@@ -3336,6 +3336,10 @@ dependencies = [
 [[package]]
 name = "gt_surface"
 version = "0.1.0"
+dependencies = [
+ "naga",
+ "wesl",
+]
 
 [[package]]
 name = "gt_synth"

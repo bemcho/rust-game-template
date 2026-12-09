@@ -1384,6 +1384,7 @@ whose types do not mix.
 | | |
 |---|---|
 | Bake | `bake::torus` (periodic `value`, `gradient`, `fbm`, `worley`, `Field`), `bake::patterns` (`Sample`, stones, soil, grass, tread plates, trowel arcs, cracks), `Recipe` (every field public), `Texel`, `Maps`, `RECIPES` and the seven stock sets, `write_set`, `npy::{encode, write}` |
+| Library | `gt_surface::plugin::noise` (`patch_hash`, `pcg2d`, `hash2`, `gnoise`, `fbm`, `worley`), `filter` (`band`, `stripes`, `grating`, `shows`, `inside`, `line_cover`, `groove`, `dome`, `roughen`, `specular_aa`), `layers` (`stochastic`, `stochastic_turned`, `map_mean`), `wet` (`wet_surface`, `hollow_at`, `puddle_edge`, `puddle_cover`, `puddle_rim`, `ripples`); `SHADER_LIBRARY`, `ShaderModule`, `PROCEDURAL`, `UNFILTERED` |
 
 - **Baked, not photographed.** Periodic noise runs on a lattice whose period
   divides the tile, so every map tiles; patterns are functions of a point of the
@@ -1414,6 +1415,16 @@ whose types do not mix.
   | `grass` | 3 m | 1.46 mm | the moss |
   | `mud` | 3 m at 1024 px | 2.9 mm | the troughs' water |
   | `asphalt` | 2 m | 0.98 mm | the polished tops |
+
+- **The library.** Import it as `import gt_surface::plugin::filter::{band};`
+  (always the full path, never `package::` or `super::`). `w` is the pixel's
+  footprint in metres. `band`, `stripes` and `grating` take derivatives, so call
+  them in uniform control flow. Put procedural code in whole functions chosen by
+  `@if(SURFACE_PROCEDURAL) fn ... @else fn ...`, never a statement-level `@if`
+  block (its `let`s collide); `from` is reserved; a branch weighted off must not
+  compute NaN. `SHADER_LIBRARY` serves the package to a game's own offline shader
+  test, as the crate's `tests/library_shader.rs` does for `tests/library.wesl`,
+  which calls every function in each of the three variants.
 
 ## `starters/rts`: the starter game
 

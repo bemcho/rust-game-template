@@ -4,3 +4,7 @@
 //! loads a file.
 
 pub mod bake;
+
+mod shaders;
+
+pub use shaders::{PROCEDURAL, SHADER_LIBRARY, ShaderModule, UNFILTERED};
