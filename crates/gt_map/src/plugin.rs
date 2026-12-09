@@ -417,7 +417,9 @@ pub enum MapSystems {
     /// In `PreUpdate`, after picking and the UI have found what is under the
     /// pointer:
     /// [`MapPointer`], clicks, the wheel and drags. While a game holds it,
-    /// [`MapPointer`] keeps its value and nothing is sent.
+    /// [`MapPointer`] keeps its value and nothing is sent. The player's marks
+    /// read the left and right presses here and clear none: a game that wants
+    /// the open map to keep them from its own world hides them after this set.
     Input,
     /// In [`MapPlugin::open_schedule`]: [`OpenFullMap`] and [`CloseFullMap`]
     /// take effect. The map never holds it, so a close always goes through.

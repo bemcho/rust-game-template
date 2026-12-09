@@ -1,5 +1,7 @@
 //! A minimap and a full map: the background, dots for the units, the camera's
-//! view, clicks as world positions, and a fog of war over the full map.
+//! view, clicks as world positions, and a fog of war over the full map. The
+//! full map can also carry the player's own marks: pins with notes, free pen
+//! strokes in a few colours, and the undo of a stroke.
 
 mod area;
 mod fog;
