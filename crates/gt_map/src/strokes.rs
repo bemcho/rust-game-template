@@ -1,5 +1,5 @@
 //! The player's own hand on the map: free strokes in five bright colours, for
-//! ringing an anomaly or marking a route. They are the player's, not the map's
+//! ringing a place or marking a route. They are the player's, not the map's
 //! knowledge: a stroke may run over unsurveyed ground and reveals nothing. Each
 //! is a polyline in the world's metres (x, z), so zooming and sliding the sheet
 //! keep it aligned. A game saves them as lines under a key of its own
