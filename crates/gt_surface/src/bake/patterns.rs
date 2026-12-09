@@ -230,7 +230,8 @@ pub fn grass_micro(sample: &Sample) -> Grass {
     }
 }
 
-/// A floor plate across and along. A shader that hashes plates over the same tile reads this layout: keep the two together.
+/// A floor plate across and along. A shader that hashes plates over the same tile reads this layout:
+/// keep the two together.
 pub const PLATE_M: [f32; 2] = [1.0, 1.5];
 /// How far each of a tile's three columns of plates is shifted along y.
 pub const PLATE_STAGGER_M: [f32; 3] = [0.0, 0.75, 0.0];

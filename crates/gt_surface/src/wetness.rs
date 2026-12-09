@@ -23,8 +23,8 @@ impl SurfaceWater {
 /// A change of a lane under this shows nowhere, so a material is not rewritten (and prepared again) for it.
 pub const WATER_STEP: f32 = 1.0 / 512.0;
 
-/// Whether a lane of the uniform must be written: it has moved by a step, or it should be exactly dry (0) or
-/// full (1) and is not, so the last small step is never left in the uniform.
+/// Whether a lane of the uniform must be written: it has moved by more than a step, or it should be
+/// exactly dry (0) or full (1) and is not, so the last small step is never left in the uniform.
 fn lane_stale(current: f32, target: f32) -> bool {
     let moved = (current - target).abs();
     moved > WATER_STEP || (moved > 0.0 && (target == 0.0 || target == 1.0))
