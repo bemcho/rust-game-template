@@ -437,13 +437,17 @@ mod tests {
     use crate::strokes::{STROKE_POINTS, STROKE_TOTAL_POINTS};
     use crate::survey::Survey;
 
-    /// A key pressed afresh, as a frame's `just_pressed` sees it.
+    /// A key pressed afresh, as a frame's `just_pressed` sees it, and let go
+    /// after that frame: the headless app has no `InputPlugin` to clear it.
     fn press_key(app: &mut App, key: KeyCode) {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keys.release(key);
         keys.clear();
         keys.press(key);
         app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(key);
+        keys.clear();
     }
 
     fn show_map(app: &mut App, shown: bool) {
