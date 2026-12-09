@@ -6,6 +6,9 @@ mod plugin;
 mod roles;
 mod stride;
 
-pub use plugin::{LegBones, aim_end, bind_legs, solve_leg, solve_two_link, turn_joints};
+pub use plugin::{
+    LegBones, SeenRigs, UnseenRig, UnseenRigPlugin, UnseenRigSystems, aim_end, bind_legs,
+    freeze_unseen_rigs, note_seen_rigs, solve_leg, solve_two_link, turn_joints,
+};
 pub use roles::{BoneRole, RoleNames};
 pub use stride::{FootCycle, Stance, StrideRules, advance_phase, contact_weight, swing_lift};

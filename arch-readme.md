@@ -1386,8 +1386,8 @@ whose types do not mix.
 | Roles | `BoneRole` (14 roles; `ALL`, `COUNT`, `mirror`), `RoleNames` (`new`, `name`, `role`) |
 | Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
 | Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
-| Unseen rigs | none yet |
-| Plugin | none yet |
+| Unseen rigs | `UnseenRigPlugin`, `UnseenRigSystems::{Note, Freeze}`, `SeenRigs` (`is_seen`, `mark_seen`, `is_known`), `UnseenRig` (`graph`), the systems `note_seen_rigs` and `freeze_unseen_rigs` |
+| Plugin | `UnseenRigPlugin` |
 | Flags | none |
 
 - **Roles.** `BoneRole` is the 14 bones every human rig has, in an order a table
@@ -1412,6 +1412,18 @@ whose types do not mix.
   hips and both legs by `RoleNames` at scene readiness, before any clip has posed
   the rig, and measures each ankle's height over the sole (it refuses a leg whose
   sole is not within `max_sole`).
+- **Unseen rigs.** Bevy evaluates every bone of every rig each frame, seen or
+  not. In `PostUpdate`, after the camera and light visibility checks (a rig whose
+  shadow is seen counts as seen), `Note` records which players have a skinned mesh
+  in a view and `Freeze` takes the `AnimationGraphHandle` off the players with
+  none, keeping it in `UnseenRig`, and puts it back on the next frame a mesh is
+  seen (or once no mesh is known for the player). It acts at the next frame's
+  animation, so a rig coming into view shows its last pose for one frame. A
+  player no skinned mesh is known to belong to always runs. A game whose rig
+  copies another's `AnimationPlayer` (a far copy of a near rig) marks the source
+  seen while the copy is, in a system `.after(Note).before(Freeze)`. Clips hold
+  still while a rig is frozen, so no gameplay may wait on a frozen clip's
+  progress.
 - **What the game supplies:** each rig's `RoleNames`; its gaits mapped to
   `FootCycle`s, with the stances and cycle lengths of its own clips.
 
