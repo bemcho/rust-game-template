@@ -1310,7 +1310,7 @@ mod tests {
             undo: None,
             ..MarkSettings::default()
         };
-        let mut none = open_app(MapPlugin {
+        let mut none = game_app_with(MapPlugin {
             marks: Some(settings),
             ..framed()
         });
@@ -1327,7 +1327,7 @@ mod tests {
             open_schedule: Update.intern(),
             ..framed()
         };
-        let mut app = open_app(plugin);
+        let mut app = game_app_with(plugin);
         draw_stroke(&mut app, Vec2::ZERO, Vec2::new(0.1, 0.0));
         assert_eq!(strokes(&app).strokes().len(), 1);
         app.world_mut().write_message(CloseFullMap);

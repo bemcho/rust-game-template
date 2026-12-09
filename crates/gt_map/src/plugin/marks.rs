@@ -330,11 +330,19 @@ pub(super) mod rig {
         app
     }
 
-    /// The `marks_app` with a game that hides what the map took, as the crate
-    /// asks: after `MapSystems::Input`, while the pointer is over the open map,
-    /// the left and right presses are reset and the wheel is zeroed.
+    /// The `framed` map under a game that hides what the map took: see
+    /// [`game_app_with`].
     pub fn game_app() -> App {
-        let mut app = marks_app();
+        game_app_with(framed())
+    }
+
+    /// Any plugin, open under the same frame, with a game that hides what the
+    /// map took, as the crate asks: after `MapSystems::Input`, while the
+    /// pointer is over the open map, the left and right presses are reset and
+    /// the wheel is zeroed. The headless app has no `InputPlugin`, so without
+    /// this a press stays `just_pressed` in every later frame.
+    pub fn game_app_with(plugin: MapPlugin) -> App {
+        let mut app = open_app(plugin);
         app.add_systems(PreUpdate, hide_the_maps_input.after(MapSystems::Input));
         app
     }
