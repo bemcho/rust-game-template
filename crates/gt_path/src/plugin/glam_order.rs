@@ -1,13 +1,15 @@
-//! The std maths of the trip search against the glam expressions it was written from,
-//! bit for bit: a sample off by one ulp can flip a cell, and so a path.
+//! The std maths of the trip search and the waypoint order against the glam expressions
+//! it was written from, bit for bit: a sample off by one ulp can flip a cell, and so a
+//! path.
 
 use std::f32::consts::SQRT_2;
 
 use bevy::prelude::*;
 
 use crate::TripRules;
-use crate::flat::{distance, larger, length, lerp, smaller};
+use crate::flat::{distance, larger, length, lerp, normalize_or_zero, smaller};
 use crate::trip::heuristic;
+use crate::waypoints::path_length;
 
 struct Lcg(u32);
 
@@ -59,6 +61,8 @@ fn assert_flat_matches(a: [f32; 2], b: [f32; 2]) {
     let (va, vb) = (Vec2::from(a), Vec2::from(b));
     assert_eq!(distance(a, b).to_bits(), va.distance(vb).to_bits());
     assert_eq!(length(a).to_bits(), va.length().to_bits());
+    let unit = va.normalize_or_zero();
+    assert_eq!(bits(normalize_or_zero(a)), bits(unit.to_array()));
     for steps in 1..=7 {
         for i in 0..=steps {
             let s = i as f32 / steps as f32;
@@ -119,5 +123,22 @@ fn flat_maths_and_the_trip_box_match_glam_bit_for_bit() {
         let d = (IVec2::from(goal) - IVec2::from(cell)).abs().as_vec2();
         let octile = d.max_element() + (SQRT_2 - 1.0) * d.min_element();
         assert_eq!(heuristic(goal, cell).to_bits(), octile.to_bits());
+    }
+}
+
+#[test]
+fn path_lengths_match_glam_bit_for_bit() {
+    let mut lcg = Lcg(3);
+    for i in 0..1_000 {
+        let from = lcg.point(1e2);
+        let path: Vec<[f32; 2]> = (0..=i % 8).map(|_| lcg.point(1e2)).collect();
+        let along = path
+            .iter()
+            .fold((Vec2::from(from), 0.0), |(at, sum), &next| {
+                let next = Vec2::from(next);
+                (next, sum + at.distance(next))
+            })
+            .1;
+        assert_eq!(path_length(from, &path).to_bits(), f32::to_bits(along));
     }
 }

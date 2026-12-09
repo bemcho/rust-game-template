@@ -23,6 +23,17 @@ pub(crate) fn lerp(a: [f32; 2], b: [f32; 2], s: f32) -> [f32; 2] {
     [a[0] * (1.0 - s) + b[0] * s, a[1] * (1.0 - s) + b[1] * s]
 }
 
+/// `Vec2::normalize_or_zero`: scaled by the reciprocal length when that is finite and
+/// positive.
+pub(crate) fn normalize_or_zero(v: [f32; 2]) -> [f32; 2] {
+    let rcp = 1.0 / length(v);
+    if rcp.is_finite() && rcp > 0.0 {
+        [v[0] * rcp, v[1] * rcp]
+    } else {
+        [0.0, 0.0]
+    }
+}
+
 /// glam's per-component `min` (not `f32::min`).
 pub(crate) fn smaller(a: f32, b: f32) -> f32 {
     if a < b { a } else { b }
