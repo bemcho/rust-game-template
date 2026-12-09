@@ -2,9 +2,14 @@
 //! They read the menu keys and the pointer and say what was chosen; the game
 //! acts on it.
 
+mod draw;
+
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::schedule::common_conditions::any_with_component;
 use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
+
+use draw::{draw_dialogs, hide_dialogs, light_dialogs};
 
 use super::keys::menu_keys;
 use super::screen::stop_pointer_events;
@@ -34,8 +39,16 @@ impl Plugin for DialogPlugin {
                     // Every frame, also with no dialog: an input queued for one
                     // that is gone must never act on a dialog opened later.
                     run_dialogs.in_set(DialogSystems::Input),
-                    open_dialogs.in_set(DialogSystems::Draw),
+                    (open_dialogs, draw_dialogs, light_dialogs)
+                        .chain()
+                        .in_set(DialogSystems::Draw),
                 ),
+            )
+            // Before visibility propagates, so a panel is hidden in the frame the
+            // settings screen opens, and one built under it never shows.
+            .add_systems(
+                PostUpdate,
+                hide_dialogs.before(VisibilitySystems::VisibilityPropagate),
             )
             .add_observer(hover_row)
             .add_observer(click_row)
@@ -390,7 +403,7 @@ mod tests {
 
     /// What the dialogs said was chosen, collected every frame.
     #[derive(Resource, Default)]
-    struct Chosen(Vec<DialogChoice>);
+    pub(super) struct Chosen(Vec<DialogChoice>);
 
     fn collect(mut chosen: ResMut<Chosen>, mut messages: MessageReader<DialogChosen>) {
         chosen
@@ -408,7 +421,7 @@ mod tests {
 
     /// The app after its first frame: the plugin, a keyboard nobody clears, and
     /// a collector of what is chosen.
-    fn dialog_app() -> App {
+    pub(super) fn dialog_app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, DialogPlugin))
             .init_resource::<ButtonInput<KeyCode>>()
@@ -419,7 +432,7 @@ mod tests {
         app
     }
 
-    fn question() -> Question {
+    pub(super) fn question() -> Question {
         Question {
             text: "sure?".into(),
             hint: "yes or no".into(),
@@ -428,13 +441,13 @@ mod tests {
         }
     }
 
-    fn rows(count: usize) -> Vec<DialogRow> {
+    pub(super) fn rows(count: usize) -> Vec<DialogRow> {
         (0..count)
             .map(|row| DialogRow::new(format!("row {row}")))
             .collect()
     }
 
-    fn spawn_dialog(app: &mut App, z: i32, rows: Vec<DialogRow>) -> Entity {
+    pub(super) fn spawn_dialog(app: &mut App, z: i32, rows: Vec<DialogRow>) -> Entity {
         let dialog = Dialog { rows, ..default() };
         let style = DialogStyle { z, ..default() };
         app.world_mut().spawn((dialog, style)).id()
@@ -446,7 +459,7 @@ mod tests {
         app.world_mut().spawn(DialogRowNode { dialog, row }).id()
     }
 
-    fn cursor(app: &App, dialog: Entity) -> usize {
+    pub(super) fn cursor(app: &App, dialog: Entity) -> usize {
         app.world()
             .get::<DialogCursor>(dialog)
             .expect("a dialog")
@@ -458,7 +471,7 @@ mod tests {
     }
 
     /// Presses `key` for a frame, then lets it go and ages it.
-    fn tap(app: &mut App, key: KeyCode) {
+    pub(super) fn tap(app: &mut App, key: KeyCode) {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(key);

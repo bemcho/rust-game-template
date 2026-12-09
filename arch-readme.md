@@ -414,6 +414,25 @@ faster per query, and the two can differ in the last bit on the same function
   choice }`, in input order (a pointer input of a frame before its keys): act on
   it `.after(DialogSystems::Input).before(DialogSystems::Draw)`, so the rows you
   change are drawn and the cursor fitted in the same frame.
+  **The drawing**, all from the `DialogStyle` on the dialog's entity: the root
+  covers the window at `z` in the `backdrop`; in it the `DialogPanel` (`panel`,
+  `panel_border`, `panel_background`) holds the `DialogTitle` (`title`; the
+  question's text while one is asked), the hint as a `DialogHint` (`hint`; the
+  question's while asking; under the title if `hint_under_title`, else under the
+  list; none when empty), the list (`list`, running the way `direction` says) of
+  one `DialogRowNode` per row (`row`, `row_border`, `row_background`; the name in
+  `row_text`, with `name` the name in that node and the detail after it, not
+  wrapped; `dim` for a disabled row), and the buttons (`buttons`, `button`,
+  `button_border`, `button_background`, `button_text`): the question's two
+  `DialogAnswer`s while one is asked, else a `DialogDelete` with the dialog's
+  `delete_button` word while a row has a `delete` question; no button row for a
+  dialog with neither. `font` is on every label, and the labels let the pointer
+  through. The tree is rebuilt only when the `Dialog`, its style or the question
+  asked changes; moving the cursor only changes the lit row's and the lit
+  answer's background to `lit_background`, so an idle frame changes nothing.
+  While `SettingsOpen` exists the panel is `Hidden` (in `PostUpdate`, so in the
+  frame the screen opens and also for a dialog built under it) and the backdrop
+  stays. The markers are for your trace and tests.
 - **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
   `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
   by writing `BaseVolume`, not the sink.
@@ -1967,6 +1986,11 @@ other:
 | `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
 | `gt_map` pins and pen | Reads the press over the open full map | Passes the keys; a note's text comes from the game | A game's own (none in the starters) |
 | `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS also keeps `settings_closed()` on world and map input |
+| `gt_settings` dialogs | Cover the window; only the top dialog (highest `z`) takes the pointer, and events stop at its root | Pass the keys: the game gates `DialogSystems::Keys` (`keys_on_world()`) and owns Esc | A game's own (none in the starters) |
+
+A dialog is a covering layer that passes the keys, as `gt_map`'s
+`FullMapKeys::Pass`: do not open one over the settings screen (a press on it
+would clear the focus the screen then takes back).
 
 ## How to add a stock crate
 
