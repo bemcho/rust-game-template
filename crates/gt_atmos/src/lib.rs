@@ -9,9 +9,11 @@ mod light;
 mod noise;
 mod sun;
 mod wetness;
+mod wind;
 
 pub use climate::{Climate, Conditions, GroundWater, Sky, WEEK};
 pub use clock::Clock;
 pub use light::{SkyLight, SkyLook};
 pub use sun::SunPath;
 pub use wetness::{Ramp, level};
+pub use wind::{FULL_BEND, GUST_SLOT, gust, strength as wind_strength, velocity as wind_velocity};

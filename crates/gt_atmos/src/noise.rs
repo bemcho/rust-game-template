@@ -22,6 +22,11 @@ pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The monotonic form: the gust's length and peak.
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
 /// glam's `lerp` order: blends and exposure.
 pub(crate) fn mix(a: f32, b: f32, t: f32) -> f32 {
     a * (1.0 - t) + b * t
@@ -41,6 +46,12 @@ pub(crate) fn mix2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
 pub(crate) fn from_angle_times(angle: f32, k: f32) -> [f32; 2] {
     let (s, c) = angle.sin_cos();
     [c * k, s * k]
+}
+
+/// `v` turned by `angle`: glam's `from_angle(angle).rotate(v)`.
+pub(crate) fn rotate_by(angle: f32, v: [f32; 2]) -> [f32; 2] {
+    let (s, c) = angle.sin_cos();
+    [c * v[0] - s * v[1], s * v[0] + c * v[1]]
 }
 
 #[cfg(test)]
@@ -63,5 +74,17 @@ mod tests {
         assert_eq!(smoothstep(0.0, 1.0, 2.0), 1.0);
         assert_eq!(smoothstep(0.0, 1.0, 0.5), 0.5);
         assert_eq!(smoothstep(1.0, 0.0, 0.25), 0.84375); // falling edges
+    }
+
+    #[test]
+    fn lerp_and_mix_differ_in_order() {
+        assert_eq!(lerp(2.0, 6.0, 0.0), 2.0);
+        assert_eq!(lerp(2.0, 6.0, 1.0), 6.0);
+        assert_eq!(mix(2.0, 6.0, 0.0), 2.0);
+        assert_eq!(mix(2.0, 6.0, 1.0), 6.0);
+        // Variables, so nothing is folded at compile time.
+        let (a, b, t) = (0.1_f32, 0.7_f32, 0.3_f32);
+        assert_eq!(lerp(a, b, t).to_bits(), (a + (b - a) * t).to_bits());
+        assert_eq!(mix(a, b, t).to_bits(), (a * (1.0 - t) + b * t).to_bits());
     }
 }
