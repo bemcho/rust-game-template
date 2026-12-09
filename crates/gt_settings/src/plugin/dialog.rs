@@ -79,7 +79,13 @@ pub enum DialogSystems {
 
 /// A dialog: a list of rows and the questions they ask. Spawn it to open the
 /// dialog, despawn it to close it; put your own markers on the same entity.
-/// The root's `Node`, `GlobalZIndex` and `BackgroundColor` are the crate's.
+/// The root's `Node`, `GlobalZIndex` and `BackgroundColor` are the crate's, and
+/// so are its children: they are built again whenever the dialog changes, and
+/// any child of your own is despawned with them.
+///
+/// A key pressed in the frame a dialog appears is read by it, and the Enter that
+/// opened it would pick its first row: spawn it from a system that runs after
+/// [`DialogSystems::Keys`], or a frame after the press.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 #[require(Node, DialogCursor, DialogStyle)]
 pub struct Dialog {
@@ -761,6 +767,8 @@ mod tests {
 
     #[test]
     fn a_dialog_says_nothing_when_it_opens() {
+        // Opening, drawing and fitting move nothing; a key in the frame it is
+        // spawned in is the game's to keep away (see `Dialog`).
         let mut app = dialog_app();
         spawn_dialog(&mut app, 20, rows(3));
         app.update();

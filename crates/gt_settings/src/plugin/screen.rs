@@ -1143,6 +1143,8 @@ mod tests {
     fn the_screen_says_nothing_when_it_opens() {
         let scratch = Scratch::new("the_screen_says_nothing_when_it_opens");
         let mut app = screen_app(&scratch);
+        // The press that opened it is in the opening frame, and is not its own.
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
         open(&mut app);
         app.update();
         assert!(moves(&mut app).is_empty());

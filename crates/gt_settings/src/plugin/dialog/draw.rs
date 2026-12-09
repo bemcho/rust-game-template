@@ -27,12 +27,12 @@ pub(super) fn draw_dialogs(
     for (root, dialog, style, mut cursor) in &mut dialogs {
         // The game may have shortened the rows in this very frame.
         let mut state = cursor.0;
-        if state.fit(dialog.rows.len()) {
+        // A row may have lost its question after it was asked.
+        if state.fit(&dialog.rows) {
             cursor.set_if_neq(DialogCursor(state));
         }
-        // A row that lost its question after it was asked has none to show.
         let question = state.question(&dialog.rows);
-        let asking = state.asking().filter(|_| question.is_some());
+        let asking = state.asking();
         let drawn_asking = drawn.get(root).ok().map(|drawn| drawn.asking);
         if !dialog.is_changed() && !style.is_changed() && drawn_asking == Some(asking) {
             continue;
@@ -649,6 +649,39 @@ mod tests {
         let rows = rows_drawn(&mut app);
         assert_eq!(rows.len(), 1);
         assert_eq!(background(&app, rows[0]), lit);
+    }
+
+    fn drop_questions(mut dialogs: Query<&mut Dialog>) {
+        for mut dialog in &mut dialogs {
+            for row in &mut dialog.rows {
+                row.confirm = None;
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_the_game_took_back_is_dropped_with_its_answers() {
+        let mut app = dialog_app();
+        let dialog = spawn_with(&mut app, list_dialog(asking_rows()), list_style());
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(all::<DialogAnswer>(&mut app).len(), 2);
+
+        // The row stays; its question for Enter goes.
+        app.add_systems(
+            Update,
+            drop_questions
+                .after(DialogSystems::Input)
+                .before(DialogSystems::Draw),
+        );
+        app.update();
+        let state = *app.world().get::<DialogCursor>(dialog).expect("a cursor");
+        assert_eq!(state.asking(), None, "nothing is asked, so nothing answers");
+        assert!(all::<DialogAnswer>(&mut app).is_empty());
+        let title = all::<DialogTitle>(&mut app)[0];
+        assert_eq!(words(&app, title), "title");
+        // The keys move the cursor again.
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(cursor(&app, dialog), 1);
     }
 
     #[test]

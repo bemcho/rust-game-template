@@ -31,6 +31,10 @@ impl MenuSounds {
 ///
 /// The crate has no mute of its own: a master or channel volume of 0 is silent.
 /// A game's own mute gates [`MenuSoundSystems`].
+///
+/// The cue plays in the frame after the move at the latest: [`MenuSoundSystems`]
+/// is not ordered against the dialogs' or the screen's systems. The moves of the
+/// frame in which the set first runs, which a gate on it may put off, are dropped.
 pub struct MenuSoundPlugin {
     /// A channel declared with `SettingsPlugin::volume_channel`; one that was
     /// not follows master only.

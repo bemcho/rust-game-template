@@ -170,12 +170,12 @@ impl DialogState {
         }
     }
 
-    /// Keeps the cursor on a list of `rows` rows after it changed, and drops a
-    /// question whose row is gone. True if anything changed.
-    pub fn fit(&mut self, rows: usize) -> bool {
+    /// Keeps the cursor on `rows` after they changed, and drops a question that
+    /// is gone, with its row or from it. True if anything changed.
+    pub fn fit(&mut self, rows: &[DialogRow]) -> bool {
         let before = *self;
-        self.lit = self.lit.min(rows.saturating_sub(1));
-        if self.asking.is_some_and(|(row, _)| row >= rows) {
+        self.lit = self.lit.min(rows.len().saturating_sub(1));
+        if self.asking.is_some() && self.question(rows).is_none() {
             self.asking = None;
         }
         *self != before
@@ -643,14 +643,27 @@ mod tests {
     fn fit_keeps_the_cursor_on_a_shorter_list_and_drops_a_question_whose_row_went() {
         let rows = [asking("a"), asking("b"), asking("c")];
         let mut state = DialogState::at(2);
-        assert!(!state.fit(3), "nothing to fit");
+        assert!(!state.fit(&rows), "nothing to fit");
         key(&mut state, &rows, MenuKey::Delete);
-        assert!(state.fit(2));
+        assert!(state.fit(&rows[..2]));
         assert_eq!(state.lit(), 1);
         assert_eq!(state.asking(), None);
-        assert!(!state.fit(2));
-        assert!(state.fit(0));
+        assert!(!state.fit(&rows[..2]));
+        assert!(state.fit(&[]));
         assert_eq!(state.lit(), 0);
+    }
+
+    #[test]
+    fn fit_drops_a_question_the_row_no_longer_has() {
+        let mut rows = [asking("a"), asking("b")];
+        let mut state = DialogState::at(1);
+        key(&mut state, &rows, MenuKey::Confirm);
+        assert_eq!(state.asking(), Some((1, Asked::Pick)));
+        // The row is still there; the question of Enter is not (Delete's stays).
+        rows[1].confirm = None;
+        assert!(state.fit(&rows));
+        assert_eq!(state.asking(), None);
+        assert_eq!(state.lit(), 1);
     }
 
     #[test]

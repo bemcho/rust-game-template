@@ -376,8 +376,8 @@ faster per query, and the two can differ in the last bit on the same function
   `Hover` the pointer lighting another row of a dialog, `Tab` the settings
   screen showing another tab, `Confirm` Enter or a click that picked a row,
   answered yes or asked a question, `Back` Escape or a no. It is written by the
-  screen's rows and tabs (keys and clicks; a click on a tab or a row's name, not
-  a changed value) and by the dialogs, only when the lit row, the lit answer or
+  screen's rows and tabs (keys and clicks; a changed value of the selected row
+  writes nothing) and by the dialogs, only when the lit row, the lit answer or
   the tab really changed (a wrapping list moves, the end of a row of buttons
   does not), and never in the frame a menu opens or for a dialog under the top
   one. Nothing here plays.
@@ -2012,7 +2012,7 @@ other:
 | `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
 | `gt_map` pins and pen | Reads the press over the open full map | Passes the keys; a note's text comes from the game | A game's own (none in the starters) |
 | `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS also keeps `settings_closed()` on world and map input |
-| `gt_settings` dialogs | Cover the window; only the top dialog (highest `z`) takes the pointer, and events stop at its root | Pass the keys: the game gates `DialogSystems::Keys` (`keys_on_world()`) and owns Esc | A game's own (none in the starters) |
+| `gt_settings` dialogs | Cover the window; only the top dialog (highest `z`) takes the pointer, and its presses, clicks, drags and wheel turns stop at its root (the pointer's moves do not) | Pass the keys: the game gates `DialogSystems::Keys` (`keys_on_world()`) and owns Esc | A game's own (none in the starters) |
 
 A dialog is a covering layer that passes the keys, as `gt_map`'s
 `FullMapKeys::Pass`: do not open one over the settings screen (a press on it
