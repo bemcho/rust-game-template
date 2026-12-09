@@ -108,8 +108,6 @@ pub struct LabelOffset(pub Vec2);
 /// The pin's image, made at start-up.
 #[derive(Resource)]
 pub(crate) struct MarkImages {
-    // Read by the drawing of the pins, which comes with the next tasks.
-    #[allow(dead_code)]
     pub pin: Handle<Image>,
 }
 
@@ -524,6 +522,25 @@ pub(super) mod rig {
         (node.left, node.top, node.width, node.height)
     }
 
+    /// The game's key capture, as far as a test needs it: the note takes the
+    /// keys it is given.
+    pub fn edit(app: &mut App, keys: &[NoteKey]) {
+        let world = app.world_mut();
+        world.resource_scope(|world, mut draft: Mut<MapDraft>| {
+            let mut pins = world.resource_mut::<MapPins>();
+            draft.edit(keys.iter().copied(), &mut pins.0);
+        });
+    }
+
+    /// A pin with a note of one letter.
+    pub fn place_pin(app: &mut App, at: [f32; 2]) {
+        app.world_mut().resource_mut::<MapPins>().place(at, "p");
+    }
+
+    pub fn pin_at(app: &App, index: usize) -> [f32; 2] {
+        pins(app).pins()[index].at
+    }
+
     pub fn set_view(app: &mut App, view: MapView) {
         app.insert_resource(FullMapView(view));
     }
@@ -616,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_marks_are_the_pencil_palette() {
+    fn the_default_marks_are_the_documented_palette() {
         let MarkSettings {
             keyline,
             fill,

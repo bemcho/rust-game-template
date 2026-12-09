@@ -6,6 +6,7 @@
 //! `marks`.
 
 mod background;
+mod draw;
 mod fog;
 mod full;
 mod gestures;
@@ -20,6 +21,7 @@ use std::time::Duration;
 
 use bevy::asset::AssetEventSystems;
 use bevy::camera::CameraUpdateSystems;
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel};
 use bevy::input::InputSystems;
 use bevy::input::mouse::MouseButtonInput;
@@ -590,6 +592,22 @@ impl MapPlugin {
                 (gestures::end_pen_on_close, gestures::undo_stroke)
                     .chain()
                     .in_set(MapSystems::Marks),
+            )
+            .add_systems(
+                self.open_schedule,
+                (draw::draw_strokes, draw::draw_pins, draw::draw_swatches)
+                    .chain()
+                    .in_set(MapSystems::Marks)
+                    .after(gestures::undo_stroke),
+            )
+            // Before the layout and the visibility pass, which read what the
+            // notes' placement writes.
+            .add_systems(
+                PostUpdate,
+                draw::place_notes
+                    .in_set(MapSystems::Paint)
+                    .before(UiSystems::Layout)
+                    .before(VisibilitySystems::VisibilityPropagate),
             );
     }
 }

@@ -99,7 +99,7 @@ impl PointerMessages<'_, '_> {
 }
 
 /// A frame's size in logical pixels, when it has been laid out.
-fn laid_out(node: &ComputedNode) -> Option<Vec2> {
+pub(super) fn laid_out(node: &ComputedNode) -> Option<Vec2> {
     let size = node.size() * node.inverse_scale_factor;
     (size.min_element() > 0.0).then_some(size)
 }
@@ -436,24 +436,6 @@ mod tests {
     use crate::pins::NoteKey;
     use crate::strokes::{STROKE_POINTS, STROKE_TOTAL_POINTS};
     use crate::survey::Survey;
-
-    /// The game's key capture, as far as a test needs it: the note takes the
-    /// keys it is given.
-    fn edit(app: &mut App, keys: &[NoteKey]) {
-        let world = app.world_mut();
-        world.resource_scope(|world, mut draft: Mut<MapDraft>| {
-            let mut pins = world.resource_mut::<MapPins>();
-            draft.edit(keys.iter().copied(), &mut pins.0);
-        });
-    }
-
-    fn place_pin(app: &mut App, at: [f32; 2]) {
-        app.world_mut().resource_mut::<MapPins>().place(at, "p");
-    }
-
-    fn pin_at(app: &App, index: usize) -> [f32; 2] {
-        pins(app).pins()[index].at
-    }
 
     /// A key pressed afresh, as a frame's `just_pressed` sees it.
     fn press_key(app: &mut App, key: KeyCode) {

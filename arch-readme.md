@@ -1683,6 +1683,12 @@ other:
   `MapDraft::typing()`, take the keyboard and call `MapDraft::edit` on frames
   with a key press; run `end_pen_stroke` where your game takes the screen (a
   pause, a death, a cut scene).
+  The drawing: the strokes are rebuilt only when a stroke, the pen or the
+  zoom (or the frame's size) changes, or the map opens, never on a slide or an
+  idle frame; a pin keeps its 22 px at any zoom; a note wraps inside the frame,
+  one layer above the map (`full.z + 1`, so above the swatches), and hides with
+  a pin that has slid out of sight. `MapInkSegment`, `MapPin`, `MapPinNote`,
+  `MapSwatch` and `LabelOffset` are for your trace and tests.
 - **A partial layer** takes no focus and gives its buttons no `TabIndex`, or a
   clicked button would take the keys. A text input is the exception: it holds
   them while focused.
