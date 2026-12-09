@@ -11,15 +11,16 @@ use crate::flat::{distance, larger, lerp, smaller};
 /// How a trip is searched. All lengths in metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TripRules {
-    /// The finest cell; coarser on long trips, so that the box holds at most `max_cells`
-    /// of them (rounding each side up to whole cells can add a row and a column).
+    /// The finest cell; long trips take coarser ones, as `max_cells` says.
     pub cell: f32,
     /// Room round the box of the trip's two ends, for detours.
     pub margin: f32,
     /// The room searched once more when no way lies within `margin` (a road that winds
     /// out of the trip's box).
     pub wide_margin: f32,
-    /// The most cells one search covers.
+    /// Cells grow so that the box of one search holds at most this many (rounding each
+    /// side up to whole cells can add a row and a column). Keep it far below `u32::MAX`:
+    /// the grid counts its cells in `u32`.
     pub max_cells: usize,
 }
 

@@ -81,6 +81,12 @@ impl WaypointOrder {
         self.0.waypoints().iter().copied().map(Vec2::from)
     }
 
+    /// The same path borrowed as (x, z) arrays, for code that needs a slice every frame
+    /// without collecting `waypoints`.
+    pub fn waypoint_slice(&self) -> &[[f32; 2]] {
+        self.0.waypoints()
+    }
+
     /// The stops still ahead: the last point of each `give` and `append`.
     pub fn stops(&self) -> impl ExactSizeIterator<Item = Vec2> + Clone + '_ {
         self.0.stops().iter().copied().map(Vec2::from)
@@ -353,6 +359,7 @@ mod tests {
             order.waypoints().collect::<Vec<_>>(),
             [Vec2::new(20.0, 10.0), Vec2::new(40.5, 30.0)]
         );
+        assert_eq!(order.waypoint_slice(), [[20.0, 10.0], [40.5, 30.0]]);
         assert_eq!(order.stops().collect::<Vec<_>>(), [Vec2::new(40.5, 30.0)]);
         assert!(
             order.steer(Vec2::new(20.0, 10.1)).is_some(),

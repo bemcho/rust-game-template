@@ -508,7 +508,7 @@ let ceiling = rules.ceiling(
 | Receive | `Arrived { unit, held_back }`, `PathFailed { unit }` |
 | Set | `PathSystems` in `Update` |
 | Trip (no plugin) | `TripRules { cell, margin, wide_margin, max_cells }` with `find(from, to, reach, fill)`; `Reach` (`Goal`, `Nearest`); `TripGrid` (`low`, `high`, `cell_size`, `size`, `center`, `mark_each`, `block_near`, `block_disc`); world (x, z) as `[f32; 2]` |
-| Waypoint order (no plugin) | component `WaypointOrder` (the game adds and drives it): `new`, `rules`, `give`, `append`, `hold`, `release`, `is_held`, `wants_replan`, `replace_leg`, `steer`, `track_progress`, `cancel`, `target`, `remaining`, `has_waypoints`, `waypoints`, `stops`, `runs`, `backing_off`; `WaypointRules`, `Turning` (`InPlace`, `Reversing`) |
+| Waypoint order (no plugin) | component `WaypointOrder` (the game adds and drives it): `new`, `rules`, `give`, `append`, `hold`, `release`, `is_held`, `wants_replan`, `replace_leg`, `steer`, `track_progress`, `cancel`, `target`, `remaining`, `has_waypoints`, `waypoints`, `waypoint_slice`, `stops`, `runs`, `backing_off`; `WaypointRules`, `Turning` (`InPlace`, `Reversing`) |
 | Flags | none |
 
 - **Fill the grid** with one cost closure combining slope and solids, even on
@@ -589,7 +589,7 @@ whole map. It shares nothing with the grid and the orders above, and needs no
 
 - **Model:** `TripRules::find` makes a grid over the box of the trip's two ends
   grown by `margin`, its cells `cell` wide or coarser so that the box holds at
-  most `max_cells`, and calls `fill` to block cells: `mark_each` for ground read
+  most `max_cells` (plus the row and column rounding up can add), and calls `fill` to block cells: `mark_each` for ground read
   per cell (it sets every cell, so call it first), `block_disc` for solids grown
   by the mover's radius, `block_near` for anything else. Start and goal move to a
   free cell up to 47 cells away. The search is 8-connected A* with costs 1 and √2
@@ -635,6 +635,9 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 - **Replanning:** after a stop is reached, and after a stall, `wants_replan()`
   names the next stop. Plan the leg from where the mover stands and hand it to
   `replace_leg`.
+- **Reading the path:** `waypoints()` and `stops()` yield `Vec2`s;
+  `waypoint_slice()` borrows the path as `[f32; 2]`s, so drawing it or looking
+  ahead each frame allocates nothing.
 - **Stalls:** moving less than `stall_ratio` of the intended distance for
   `stall_seconds` starts a back-off, which ends `backoff_distance` from where it
   stalled, on stalling again, or after `backoff_seconds`. A motor that reverses
