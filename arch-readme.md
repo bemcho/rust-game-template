@@ -1424,7 +1424,7 @@ whose types do not mix.
 
 Selection, orders, buildings, walkers of its own and the load test, built on
 `gt_terrain`, `gt_collision`, `gt_path`, `gt_npc`, `gt_camera`, `gt_map`,
-`gt_hud`, `gt_sound`, `gt_cutscene` and `gt_synth`. The map is a 4 km square of rolling hills, a mesa with a 60 m
+`gt_hud`, `gt_sound`, `gt_cutscene`, `gt_synth` and `gt_vfx`. The map is a 4 km square of rolling hills, a mesa with a 60 m
 cliff, a 230 m ridge with a walkable pass through it at z = -400 (so the land
 west of the ridge can be crossed to), and a level pad at
 the origin for the load test and `--units`. The start view is the mesa's rim,
@@ -1557,6 +1557,14 @@ left press or drag; the full map jumps and closes on left click, pans on drag
 and zooms on wheel. Right click on either orders the selection. Over the minimap, as over a HUD
 panel, selection, orders, building and camera mouse input are held. The full map
 and settings hold the entire orbit rig; settings also hold map input.
+
+**Blast** ([buildings.rs](starters/rts/src/buildings.rs)): razing a building (X, or
+the script's `raze`) writes `blast_from(pose)`, a `gt_vfx::Blast` at the building's
+centre lowered to its ground and raised 0.45 of `BLAST_SIZE` (half the building's
+height), before it despawns; the `VfxPlugin` on `land::height` sets it off in
+`PostUpdate`, gated on `AppState::Playing`. The camera takes Bevy's default exposure,
+so the look is `BlastLook::default().at_exposure(Exposure::default().ev100)`. The blast
+makes no sound: the raze's cue is the starter's own.
 
 **Sound** ([sound.rs](starters/rts/src/sound.rs),
 [cues.rs](starters/rts/src/cues.rs)): the ears (`ears(4.0)`) are at the orbit's

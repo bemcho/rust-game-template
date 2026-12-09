@@ -26,6 +26,7 @@ mod walk;
 pub use land::height;
 pub use minimap::map_colour;
 
+use bevy::camera::Exposure;
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
@@ -46,6 +47,7 @@ use gt_settings::{
     PresetChanged, SettingsPlugin, settings_closed,
 };
 use gt_terrain::{Layout, TerrainFocus, TerrainHeights, TerrainPlugin};
+use gt_vfx::{BlastLook, VfxPlugin, VfxSystems};
 
 use crate::buildings::add_buildings;
 use crate::hud::add_hud;
@@ -168,6 +170,12 @@ impl Plugin for RtsPlugin {
                 NpcPlugin::new(),
                 settings_plugin(args.clone()),
                 TerrainPlugin::new(land::height),
+                // The camera in `spawn_scene` takes Bevy's default exposure, so the blast's
+                // glows are scaled to it.
+                VfxPlugin {
+                    look: BlastLook::default().at_exposure(Exposure::default().ev100),
+                    ..VfxPlugin::new(land::height)
+                },
             ))
             .add_systems(OnEnter(playing), spawn_scene)
             // In any state: the stored preset is announced once, at startup.
@@ -190,6 +198,7 @@ impl Plugin for RtsPlugin {
         app.configure_sets(
             PostUpdate,
             (
+                VfxSystems.run_if(in_state(playing)),
                 OrbitCameraSystems
                     .run_if(settings_closed())
                     .run_if(map_closed())

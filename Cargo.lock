@@ -5414,6 +5414,7 @@ dependencies = [
  "gt_sound",
  "gt_synth",
  "gt_terrain",
+ "gt_vfx",
 ]
 
 [[package]]
