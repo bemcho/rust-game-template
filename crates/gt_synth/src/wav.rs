@@ -27,6 +27,17 @@ pub fn encode_wav(
     out.into()
 }
 
+/// A clip's samples as a test reads them: the 16-bit values scaled into ±1.
+#[cfg(test)]
+pub(crate) fn samples(wav: &[u8]) -> Vec<f32> {
+    wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]) as f32 / i16::MAX as f32)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,9 +10,15 @@
 pub const RATE: u32 = 22_050;
 
 mod clip;
+mod effects;
+mod fire;
 mod noise;
+mod rotor;
 mod wav;
 
 pub use clip::{once, render, seamless};
+pub use effects::{Note, door, engine, ready_signal, step, voice};
+pub use fire::{Burst, boom, burst};
 pub use noise::XorShift64;
+pub use rotor::rotor_loop;
 pub use wav::encode_wav;
