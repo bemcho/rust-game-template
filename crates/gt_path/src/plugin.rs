@@ -6,6 +6,8 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 
+#[cfg(test)]
+mod glam_order;
 mod replan;
 
 use crate::grid::CellRect;

@@ -497,7 +497,7 @@ let ceiling = rules.ceiling(
 );
 ```
 
-### `gt_path`: the walk grid and group orders
+### `gt_path`: the walk grid and group orders, and one mover's trip
 
 | | |
 |---|---|
@@ -507,6 +507,7 @@ let ceiling = rules.ceiling(
 | Send | `MoveOrder { units: Vec<Entity>, to: Vec2 }` |
 | Receive | `Arrived { unit, held_back }`, `PathFailed { unit }` |
 | Set | `PathSystems` in `Update` |
+| Trip (no plugin) | `TripRules { cell, margin, wide_margin, max_cells }` with `find(from, to, reach, fill)`; `Reach` (`Goal`, `Nearest`); `TripGrid` (`low`, `high`, `cell_size`, `size`, `center`, `mark_each`, `block_near`, `block_disc`); world (x, z) as `[f32; 2]` |
 | Flags | none |
 
 - **Fill the grid** with one cost closure combining slope and solids, even on
@@ -578,6 +579,41 @@ let ceiling = rules.ceiling(
   component labels, and other extensions. The corridor approach trades
   exhaustive coverage for planning time and memory; measure before adding
   complexity.
+
+#### One mover's trip
+
+For one mover sent across a world whose solids the game cannot keep for the
+whole map. It shares nothing with the grid and the orders above, and needs no
+`PathPlugin`.
+
+- **Model:** `TripRules::find` makes a grid over the box of the trip's two ends
+  grown by `margin`, its cells `cell` wide or coarser so that the box holds at
+  most `max_cells`, and calls `fill` to block cells: `mark_each` for ground read
+  per cell (it sets every cell, so call it first), `block_disc` for solids grown
+  by the mover's radius, `block_near` for anything else. Start and goal move to a
+  free cell up to 47 cells away. The search is 8-connected A* with costs 1 and √2
+  that cuts no blocked corner. With no way, it searches once more in
+  `wide_margin`; `Reach::Nearest` then returns the path to the reached cell
+  nearest the goal, `Reach::Goal` returns `None`. Waypoints (the start left out)
+  are thinned by line of sight, sampled every half cell.
+- **No system and no resource:** it runs on the caller's thread when asked (a
+  click), so the solids it sees are those the game has then. The cost is the
+  box: with 0.5 m cells and a 28 m margin, a goal 100 m away is up to about
+  64,000 cells, and finding no way there adds about 230,000 at an 84 m margin.
+  A game that keeps its solids for the whole map and moves many units wants the
+  group orders above instead.
+
+```rust
+const TRIPS: TripRules = TripRules { cell: 0.5, margin: 28.0, wide_margin: 84.0, max_cells: 260_000 };
+
+// Collect the solids first, then ask.
+let path = TRIPS.find(from.to_array(), to.to_array(), Reach::Nearest, |grid| {
+    grid.mark_each(|[x, z]| too_steep_or_deep(x, z));
+    for solid in &solids {
+        grid.block_disc(solid.center, solid.radius + mover_radius);
+    }
+});
+```
 
 ### `gt_npc`: routes, trails and reactions
 
