@@ -5,6 +5,7 @@ mod area;
 mod fog;
 mod outline;
 mod paint;
+mod pins;
 mod plugin;
 mod pointer;
 mod survey;
@@ -12,6 +13,7 @@ mod view;
 
 pub use area::MapArea;
 pub use fog::FogStyle;
+pub use pins::{Draft, NOTE_CHARS, NoteKey, PIN_CAP, Pin, Pins, clean_note};
 pub use plugin::{
     CloseFullMap, FullMap, FullMapChrome, FullMapFrame, FullMapKeys, FullMapOpen, FullMapView,
     KeySlide, Layers, MapAnchor, MapBackground, MapCamera, MapClicked, MapDot, MapFogLayer, MapHit,
