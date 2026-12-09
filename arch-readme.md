@@ -1385,7 +1385,8 @@ whose types do not mix.
 |---|---|
 | Roles | `BoneRole` (14 roles; `ALL`, `COUNT`, `mirror`), `RoleNames` (`new`, `name`, `role`) |
 | Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
-| Legs and Unseen rigs | Tasks 2 and 3 |
+| Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
+| Unseen rigs | none yet |
 | Plugin | none yet |
 | Flags | none |
 
@@ -1398,6 +1399,19 @@ whose types do not mix.
   frame, `contact_weight` says how much a foot is down and `swing_lift` how far the
   boot lifts on sticky ground, from the clip's `FootCycle`. The right foot is half a
   phase behind the left.
+- **Two-bone IK over clips.** `solve_leg` (`solve_two_link` without the reach
+  bound) returns the world turns that bring a chain's end toward a point, keeping
+  both bone lengths; `turn_joints` and `aim_end` turn them into the joints' local
+  rotations. Write after the clips (`AnimationSystems`) and before
+  `TransformSystems::Propagate`; read the bones' world poses with
+  `TransformHelper`. The turns are world turns, so call `turn_joints` with the
+  local rotations before you write any of them. IK written over a clip that a
+  paused or frozen frame does not rewrite accumulates, so keep the shown pose and
+  restore it on such frames (a frozen rig's `AnimationTransitions` also keep
+  advancing in Bevy: hold them aside while it is frozen). `bind_legs` finds the
+  hips and both legs by `RoleNames` at scene readiness, before any clip has posed
+  the rig, and measures each ankle's height over the sole (it refuses a leg whose
+  sole is not within `max_sole`).
 - **What the game supplies:** each rig's `RoleNames`; its gaits mapped to
   `FootCycle`s, with the stances and cycle lengths of its own clips.
 
