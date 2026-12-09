@@ -464,9 +464,11 @@ fn headless(plugin: MapPlugin) -> App {
     app
 }
 
-/// The validated plugin, as the systems read it.
+/// The validated plugin, as the systems read it: the resource that
+/// [`MapPlugin`] inserts, and the one parameter of [`end_pen_stroke`] a game
+/// does not already own. A game need not touch it.
 #[derive(Resource, Clone)]
-pub(crate) struct Config(pub MapPlugin);
+pub struct MapConfig(pub MapPlugin);
 
 impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
@@ -478,7 +480,7 @@ impl Plugin for MapPlugin {
             .add_message::<CloseFullMap>()
             .add_message::<MapClicked>()
             .init_resource::<MapPointer>()
-            .insert_resource(Config(self.clone()))
+            .insert_resource(MapConfig(self.clone()))
             .init_resource::<MapStats>()
             .insert_resource(FullMapView(self.home_view()))
             .configure_sets(

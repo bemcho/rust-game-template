@@ -1055,8 +1055,8 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | Components | `Minimap` (on a UI node of yours), `MapDot { colour }`, `MapCamera { ground }`, `MapAnchor(world)`; with `marks`: `MapInkLayer`, `MapPinLayer`, `MapSwatch(colour)`, `MapInkSegment`, `MapPin`, `MapPinNote`, `LabelOffset(offset)` |
 | Send | `OpenFullMap`, `CloseFullMap`, `SetMapBackground` |
 | Receive | `MapClicked { at, button, panel, drag }` |
-| Resources | `FullMapOpen`, `FullMapView`, `MapSurvey` (yours to insert), `MapPointer`, `MapStats { dots, paint_ms }`; with `marks`: `MapPins`, `MapStrokes`, `MapPen` (each derefs to the crate's type of the same name without `Map`: `Pins`, `Strokes`, `Pen`) and `MapDraft` |
-| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; `end_pen_stroke` for where your game takes the screen; the `MapSystems::{Input, Open, Slide, Marks, Paint}` sets, `spawn_keyline_label` (a note's nine-copy label); `FullMapFrame`, `FullMapChrome::{Top, Bottom}` and `SheetLayer::{UnderFog, OverFog}` for your nodes |
+| Resources | `FullMapOpen`, `FullMapView`, `MapConfig` (the plugin's own copy, read by `end_pen_stroke`), `MapSurvey` (yours to insert), `MapPointer`, `MapStats { dots, paint_ms }`; with `marks`: `MapPins`, `MapStrokes`, `MapPen` (each derefs to the crate's type of the same name without `Map`: `Pins`, `Strokes`, `Pen`) and `MapDraft` |
+| Hooks | `map_closed()` and `pointer_off_map()` for your input systems; `end_pen_stroke`, a system you add by name (`add_systems(OnEnter(Paused), gt_map::end_pen_stroke)`) where your game takes the screen; the `MapSystems::{Input, Open, Slide, Marks, Paint}` sets, `spawn_keyline_label` (a note's nine-copy label); `FullMapFrame`, `FullMapChrome::{Top, Bottom}` and `SheetLayer::{UnderFog, OverFog}` for your nodes |
 | Also | `MapArea`, `MapPanel`, `MapView`, `FullMap`, `FullMapKeys`, `KeySlide`, `MapHit`, `Survey`, `FogStyle`, `Layers`, `MapStyle`, `MapBackground`, `Pins`, `Pin`, `Draft`, `NoteKey`, `Strokes`, `Stroke`, `BadStrokeLine`, `Pen`, `PenStep` |
 | Flags | none |
 
@@ -1681,8 +1681,9 @@ other:
   from your own systems after `MapSystems::Input` while the pointer is over the
   open map (reset Left and Right just pressed, zero the wheel); while
   `MapDraft::typing()`, take the keyboard and call `MapDraft::edit` on frames
-  with a key press; run `end_pen_stroke` where your game takes the screen (a
-  pause, a death, a cut scene).
+  with a key press; add the system `gt_map::end_pen_stroke` by name where your game
+  takes the screen (a pause, a death, a cut scene); its parameters are all public
+  (`MapConfig` is the plugin's own copy, for it).
   The drawing: the strokes are rebuilt only when a stroke, the pen or the
   zoom (or the frame's size) changes, or the map opens, never on a slide or an
   idle frame; a pin keeps its 22 px at any zoom; a note wraps inside the frame,

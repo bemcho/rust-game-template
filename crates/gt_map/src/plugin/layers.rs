@@ -11,7 +11,7 @@ use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
 use super::fog::MapFogLayer;
 use super::marks::{MapInkLayer, MapPinLayer};
 use super::sheet::SheetLayer;
-use super::{Config, MapHit, MapPlugin};
+use super::{MapConfig, MapHit, MapPlugin};
 use crate::pointer::MapPanel;
 
 /// Put on a UI node of the game's to show the minimap in it. The node is the
@@ -65,7 +65,7 @@ pub(super) fn layer_image(pixels: u32, data: Vec<u8>) -> Image {
 
 pub(super) fn create_images(
     mut commands: Commands,
-    config: Res<Config>,
+    config: Res<MapConfig>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let mut transparent = |pixels: u32| {
@@ -154,7 +154,7 @@ pub(super) fn add_minimap_panels(
     minimaps: Query<(), With<Minimap>>,
     panels: Query<(Entity, &Panel, &ChildOf)>,
     images: Res<MapImages>,
-    config: Res<Config>,
+    config: Res<MapConfig>,
 ) {
     for (entity, panel, parent) in &panels {
         if panel.0 == MapPanel::Minimap && !minimaps.contains(parent.parent()) {
