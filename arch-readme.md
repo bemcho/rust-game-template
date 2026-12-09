@@ -667,6 +667,7 @@ field.
 | Set | `PathSystems` in `Update` |
 | Trip (no plugin) | `TripRules { cell, margin, wide_margin, max_cells }` with `find(from, to, reach, fill)`; `Reach` (`Goal`, `Nearest`); `TripGrid` (`low`, `high`, `cell_size`, `size`, `center`, `mark_each`, `block_near`, `block_disc`); world (x, z) as `[f32; 2]` |
 | Waypoint order (no plugin) | component `WaypointOrder` (the game adds and drives it): `new`, `rules`, `give`, `append`, `hold`, `release`, `is_held`, `wants_replan`, `replace_leg`, `steer`, `track_progress`, `cancel`, `target`, `remaining`, `has_waypoints`, `waypoints`, `waypoint_slice`, `stops`, `runs`, `backing_off`; `WaypointRules`, `Turning` (`InPlace`, `Reversing`) |
+| Route line (no plugin) | `RouteLine` (`refresh`, `line`, `from`), `RouteRules { step, max_steps, lift }` (2 m, 64, 0.08 m), `leg_points`, `drape`; world (x, z) as `[f32; 2]`, points as `[x, y, z]` |
 | Flags | none |
 
 - **Fill the grid** with one cost closure combining slope and solids, even on
@@ -805,6 +806,12 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 - **Rules:** `WaypointRules::default()` is 9 m to run, 1.7 radii of slack,
   a stall below 15 % for 0.8 s, back-offs of 6 m or 4 s, an 18 m budget and a
   0.3 m least charge.
+- **Drawing it:** `RouteLine::refresh(order.waypoint_slice(), rules, surface)`
+  each frame rebuilds only when the waypoints change; draw `from(mover, rules,
+  surface)` (the mover's leg, then the line) as a gizmo line strip or a mesh of
+  your own. `surface(at)` is the height the line lies on (the ground, or the
+  water over it), at an (x, z) point; the line floats `lift` above it. Call
+  `refresh` first, in the same system, with the same waypoints.
 
 ### `gt_npc`: routes, trails and reactions
 
