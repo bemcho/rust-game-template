@@ -94,8 +94,9 @@ pub struct RamFillPlugin<S: States> {
     /// Files read at once: each open file holds an 8 MiB read pipe. Default 4;
     /// at least 1.
     pub reads_in_flight: usize,
-    /// What the log lines call one file and several. Default "file"/"files".
+    /// What the log lines call one file. Default "file".
     pub log_noun: &'static str,
+    /// What the log lines call several files. Default "files".
     pub log_nouns: &'static str,
 }
 
@@ -510,10 +511,13 @@ mod tests {
         (app, ram)
     }
 
-    /// The same with the plugin's defaults.
+    /// The same with the plugin's defaults, but no headroom: the tests'
+    /// files are a few bytes, and the host's free RAM must not decide whether
+    /// they are read.
     pub(super) fn asset_app(on_disk: &[(&str, &[u8])]) -> (App, RamDir) {
         asset_app_with(on_disk, |root| RamFillPlugin {
             root,
+            headroom_bytes: 0,
             ..RamFillPlugin::new(TestState::Loading)
         })
     }
@@ -582,8 +586,8 @@ mod tests {
 
     #[test]
     fn the_plugin_registers_the_source_and_an_empty_list() {
-        let (app, ram) = asset_app(&[]);
-        assert!(ram.0.get_asset(Path::new("anything")).is_none());
+        // `asset_app` already looked up the `RamDir` the source registers.
+        let (app, _) = asset_app(&[]);
         assert_eq!(*app.world().resource::<RamFiles>(), RamFiles::default());
         let server = app.world().resource::<AssetServer>();
         assert!(server.get_source(RAM_SOURCE).is_ok());
@@ -615,6 +619,7 @@ mod tests {
         let on_disk: Vec<(&str, &[u8])> = listed.iter().map(|&path| (path, &b"x"[..])).collect();
         let (mut app, _) = asset_app_with(&on_disk, |root| RamFillPlugin {
             root,
+            headroom_bytes: 0,
             reads_in_flight: 2,
             ..RamFillPlugin::new(TestState::Loading)
         });

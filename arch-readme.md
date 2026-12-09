@@ -1282,7 +1282,7 @@ whose types do not mix.
 | Plugins | `StreamPlugin<S> { run_in, rules, assumed_card_gb, fallback_rest_gb, vram_cap_gb, entering, asset_path, log_noun, log_nouns }` (`new(run_in)`); `RamFillPlugin<S> { loading, root, headroom_bytes, reads_in_flight, log_noun, log_nouns }` (native; `new(loading)`; **before** `DefaultPlugins`) |
 | Resource | `StreamedModels`. Ask: `want`, `pin`, `prefill`, `near`, `estimate`, `next_prefill`; show: `scene`, `settled`; loading screen and relocation: `entered`, `relocating`, `still_relocating`, `relocated`, `is_relocating`, `relocation_room`; set up and feed (the plugin does): `new`, `entering`, `with_rules`, `set_budget`, `apply_reading`, `note_usage`; other allocations: `allocation_room`, `extra_room`, `reserve_extra`, `extra_reserved`, `release_extra`; read: `budget`, `used`, `resident_bytes`, `driver_usage`, `first_reading`, `rules`; tests: `plan`, `measured`, `insert_resident`, `last_shown`; `RamFill { is_full, failed, file_lens, skipped }` (native; tests of a loading screen: `test_pending`, `test_done`) |
 | Hooks | `StreamRules` (`rules`), `run_in`, `asset_path`, `log_noun`, `log_nouns`, `RamFiles` (the files to fill), `loading`, `headroom_bytes`, `reads_in_flight`; the `StreamSystems` set; the `StreamTraffic` message (`Loading`, `Left`, `Landed`) |
-| Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission`, `RAM_SOURCE`, `from_ram`, `RamFiles`, `RamDir` (native) |
+| Also | `VramReading`, `read_vram`, `live_budget`, `fallback_budget`, `recover_from_out_of_memory`, `Admission`, `RAM_SOURCE`, `from_ram`, `RamDir` (native) |
 | Flags | None |
 
 - **Asking.** Each frame, for each model a caller would show, `want(path,
