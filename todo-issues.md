@@ -149,3 +149,19 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Found:** 2026-12-09, writing the marks' pointer gestures (`gt_map` step 2, Task 5).
 - **Suggested fix:** at the upgrade, read the frame's rectangle from `ComputedNode` and `UiGlobalTransform` and the
   cursor from the primary window, in one place both files share.
+
+## gt_synth: the 512-sample prime stands in for a Bevy ordering fix
+
+- **What:** `bevy_audio` 0.20.1 makes a `Player` on the mixer and only then appends the decoder, so rodio 0.22.2 sets up its
+  rate converter on the empty queue (`Empty`'s fixed 512 samples at 48,000 Hz, whatever the output's rate) and handles the
+  first 512 samples of a 22,050 Hz clip as if they were 48 kHz. `gt_synth` leads every one-shot with `PRIME_SAMPLES` silent
+  samples (10.7 ms, 1,024 bytes a clip) to hide it.
+- **Shows:** a one-shot is right, but 10.7 ms late on a 48 kHz output and about 11 ms late on a 44.1 kHz one; a loop keeps a fast first 512
+  samples (about 10 ms), as no lead can be put before a seam; without the prime a one-shot starts about 2.2 times too fast
+  on a 48 kHz output.
+- **Where:** `crates/gt_synth/src/wav.rs` (`PRIME_SAMPLES`, `primed`); the investigation is
+  `~/Projects/Hobby/rp-wt/reports/audio-rate-investigation.md`.
+- **Found:** 2026-12-10, the menu-sounds walk, then the audio-rate investigation.
+- **Suggested fix:** report it upstream (`play_queued_audio_system`: `Player::new`, the appends, then `Mixer::add`), or
+  `[patch]` `bevy_audio` with that order. The spatial branch needs the same reorder (build the `SpatialPlayer`'s `Player`
+  first; investigation §5). Then delete `primed` and the primes, and re-record Roadside's one-shot clip rows.

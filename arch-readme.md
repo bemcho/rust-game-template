@@ -1448,7 +1448,7 @@ whose types do not mix.
 
 | | |
 |---|---|
-| Build | `encode_wav(rate, count, samples)`, `XorShift64`, `render`, `once`, `seamless`, `RATE` (22,050) |
+| Build | `encode_wav(rate, count, samples)`, `primed(wav)`, `PRIME_SAMPLES` (512), `XorShift64`, `render`, `once`, `seamless`, `RATE` (22,050) |
 | Voices | `footstep(Surface, Tread)`, `step`, `door`, `engine`, `ready_signal`, `menu_tick`, `menu_confirm`, `voice(seed, &[Note], rough, tremolo)`, `boom`, `burst(Burst)`, `rotor_loop` |
 | Data | `Surface` (`ALL`, eight grounds), `Heel`, `Texture`, `Tread` (`WALK`, `RUN`, `CRAWL`), `Burst` (`LIGHT`, `HEAVY`); the wind's `Puff`, `Flap`, `Whistle`, `Tone`, `Rustle`, `Creak`, `Odds` and their banks |
 | Wind | `GustScheduler` (`advance(gust, dt, exposed)`), `GustBank` (`STOCK`, `rate`, `variants`, `voices`), `Gusted`, `Family`, `Cadence` |
@@ -1458,6 +1458,25 @@ whose types do not mix.
   them once at startup and add them as `AudioSource { bytes }`; the game needs
   Bevy's `wav` feature (the `3d` profile has none). A clip is a pure function of
   its numbers and seed, so a test can hash it.
+- **One-shots are primed.** Bevy 0.20.1 (`bevy_audio` `audio_output.rs`) makes a
+  `Player` on the mixer and only then appends the decoder; rodio 0.22.2 sets up the
+  mixer's rate converter at that moment (`Mixer::add`, `uniform.rs` `bootstrap`) on the
+  empty keep-alive queue, whose `Empty` source always says 512 samples at 48,000 Hz
+  (rodio `source/empty.rs`), whatever the output's rate. So the first 512 samples of any clip
+  that is not 48,000 Hz are converted as if it were: a 22,050 Hz clip on a 48 kHz output
+  plays them unconverted, about 2.2 times too fast, and the rest is resampled right; a one-shot under a thousand samples (the 771-sample
+  `menu_tick`) is nearly all in the fast part. A one-shot therefore starts with
+  `PRIME_SAMPLES` (512) zeros, which the unconverted span eats: 10.7 ms of latency and
+  1,024 bytes a clip, tested at 48 and 44.1 kHz by the investigator
+  (`~/Projects/Hobby/rp-wt/reports/audio-rate-investigation.md`). `once`, `footstep`,
+  `step`, `door`, `voice`, `ready_signal`, `menu_tick`, `menu_confirm`, `boom` and
+  `burst` are primed. `seamless`, `engine` and `rotor_loop` are loops and are not (a lead
+  would be a gap at the seam; only their first 512 samples are fast, for about 10 ms); `render` is not, for it makes both. A game's own one-shot
+  made with `render` or `encode_wav` (a call, a nut hit, a gust's `GustBank::voices`) is
+  `primed(&clip)`, once: a clip from `once` or a stock voice is primed already. The
+  constant goes once Bevy appends before the mixer add (upstream or a `[patch]`); a
+  walk that times a cue allows for the 10.7 ms and no longer needs a matched filter for
+  the fast start.
 - **Footsteps.** A `Surface` is a heel thud under one `Texture` (brush, soil,
   squelch, crunch, click, knock, clacks, clang) with its numbers; `drag` adds a
   crawl's scrape, `min_seconds` lets metal ring on, `salt` gives each surface its
@@ -1824,7 +1843,8 @@ makes no sound: the raze's cue is the starter's own.
 **Sound** ([sound.rs](starters/rts/src/sound.rs),
 [cues.rs](starters/rts/src/cues.rs)): the ears (`ears(4.0)`) are at the orbit's
 focus, turned as the camera is, so left and right are the screen's. Six clips are
-synthesized and WAV-encoded in memory by `gt_synth`'s encoder (no audio files); Bevy's `wav` feature is
+synthesized and WAV-encoded in memory by `gt_synth`'s encoder (no audio files), each
+`primed` as a one-shot; Bevy's `wav` feature is
 what makes them playable. The game asks with a `Cue` message: select, order,
 refused, build and raze answer the player (mouse, keys, maps and `--script`
 alike), flat and at priority 2; each unit's `Arrived` sounds where the unit
