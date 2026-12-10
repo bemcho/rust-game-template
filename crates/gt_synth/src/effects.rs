@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use crate::clip::{once, render};
 use crate::noise::XorShift64;
+use crate::wav::primed;
 
-/// Two soft rising pings, 0.55 s: something is ready.
+/// Two soft rising pings, 0.55 s: something is ready. A one-shot, primed.
 pub fn ready_signal() -> Arc<[u8]> {
-    render(0.55, |t| {
+    primed(&render(0.55, |t| {
         let ping = |start: f32, freq: f32| {
             let age = (t - start).max(0.0);
             let phase = TAU * freq * age;
@@ -15,15 +16,15 @@ pub fn ready_signal() -> Arc<[u8]> {
                 * (-age * 13.0).exp()
         };
         (ping(0.0, 393.0) * 0.17 + ping(0.11, 523.0) * 0.15) * ((0.55 - t) * 20.0).min(1.0)
-    })
+    }))
 }
 
 /// A plain step or thud: a tone at `pitch` falling a third over the clip, under
-/// gritty noise; `duration` seconds at `gain`.
+/// gritty noise; `duration` seconds at `gain`. A one-shot, primed.
 pub fn step(seed: u64, duration: f32, pitch: f32, gain: f32) -> Arc<[u8]> {
     let mut rng = XorShift64::new(seed);
     let mut low = 0.0;
-    render(duration, |t| {
+    primed(&render(duration, |t| {
         let white = rng.next_f32() * 2.0 - 1.0;
         low += (white - low) * 0.18;
         let phase = TAU * pitch * t * (1.0 - t / duration * 0.33);
@@ -31,11 +32,11 @@ pub fn step(seed: u64, duration: f32, pitch: f32, gain: f32) -> Arc<[u8]> {
         let grit = (white * 0.30 + low * 1.55) * (1.0 - t / duration).powi(2);
         let envelope = (t / 0.006).min(1.0) * (1.0 - t / duration);
         (impact * 0.58 + grit) * gain * envelope
-    })
+    }))
 }
 
 /// A menu cursor moving: a soft click of 35 ms, filtered noise with no tone to
-/// tire the ear when it repeats.
+/// tire the ear when it repeats. A one-shot, primed.
 pub fn menu_tick() -> Arc<[u8]> {
     let mut low = 0.0;
     once(0.035, 0x71C4, |t, white| {
@@ -46,9 +47,9 @@ pub fn menu_tick() -> Arc<[u8]> {
 }
 
 /// A menu choice taken: two soft rising pings, 0.22 s, the family of
-/// [`ready_signal`] but shorter and quieter.
+/// [`ready_signal`] but shorter and quieter. A one-shot, primed.
 pub fn menu_confirm() -> Arc<[u8]> {
-    render(0.22, |t| {
+    primed(&render(0.22, |t| {
         let ping = |start: f32, freq: f32| {
             let age = (t - start).max(0.0);
             let phase = TAU * freq * age;
@@ -57,14 +58,15 @@ pub fn menu_confirm() -> Arc<[u8]> {
                 * (-age * 22.0).exp()
         };
         (ping(0.0, 523.0) * 0.07 + ping(0.07, 785.0) * 0.06) * ((0.22 - t) * 40.0).min(1.0)
-    })
+    }))
 }
 
 /// A vehicle door: a latch, a swing and a slam; getting out (`enter` false) slams later.
+/// A one-shot, primed.
 pub fn door(enter: bool) -> Arc<[u8]> {
     let mut rng = XorShift64::new(0xD002);
     let mut low = 0.0;
-    render(0.65, |t| {
+    primed(&render(0.65, |t| {
         let white = rng.next_f32() * 2.0 - 1.0;
         low += (white - low) * 0.24;
         let knock = |start: f32, pitch: f32, decay: f32| {
@@ -80,11 +82,11 @@ pub fn door(enter: bool) -> Arc<[u8]> {
             + knock(0.08, 240.0, 24.0) * 0.39
             + knock(if enter { 0.37 } else { 0.46 }, 95.0, 26.0) * 0.62)
             * (1.0 - t / 0.65)
-    })
+    }))
 }
 
-/// One second of an idling engine, a seamless loop: the game raises its playback
-/// speed and volume with the load.
+/// One second of an idling engine, a seamless loop (so not primed): the game raises its
+/// playback speed and volume with the load.
 pub fn engine() -> Arc<[u8]> {
     render(1.0, |t| {
         let phase = TAU * 48.0 * t;
@@ -100,12 +102,12 @@ pub type Note = (f32, f32, f32, f32);
 
 /// A call or cry: reed-like notes gliding from their opening to their closing
 /// frequency, `rough` (0 to 1) from pure to rasping, warbling at `tremolo` Hz. It
-/// lasts until its last note ends.
+/// lasts until its last note ends. A one-shot, primed.
 pub fn voice(seed: u64, notes: &[Note], rough: f32, tremolo: f32) -> Arc<[u8]> {
     let duration = notes.iter().map(|n| n.0 + n.1).fold(0.0, f32::max);
     let mut random = XorShift64::new(seed);
     let (mut warm, mut hiss) = (0.0, 0.0);
-    render(duration, |t| {
+    primed(&render(duration, |t| {
         let white = 2.0 * random.next_f32() - 1.0;
         warm += (white - warm) * 0.11;
         hiss += (white - hiss) * 0.48;
@@ -130,14 +132,14 @@ pub fn voice(seed: u64, notes: &[Note], rough: f32, tremolo: f32) -> Arc<[u8]> {
                 Some((reed + rough * grain).tanh() * envelope * 0.78)
             })
             .sum::<f32>()
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RATE;
     use crate::wav::samples;
+    use crate::{PRIME_SAMPLES, RATE};
 
     fn seconds(clip: &[u8]) -> usize {
         samples(clip).len()
@@ -153,9 +155,9 @@ mod tests {
             .fold(0.0f32, |peak, s| peak.max(s.abs()))
     }
 
-    /// The index of the loudest sample from `from` seconds on.
+    /// The index of the loudest sample of a one-shot's own, past its lead, from `from` seconds on.
     fn loudest_from(clip: &[u8], from: f32) -> usize {
-        let values = samples(clip);
+        let values = &samples(clip)[PRIME_SAMPLES..];
         let start = whole(from);
         (start..values.len())
             .max_by(|&a, &b| values[a].abs().total_cmp(&values[b].abs()))
@@ -164,13 +166,18 @@ mod tests {
 
     #[test]
     fn the_effects_have_their_lengths() {
-        assert_eq!(seconds(&ready_signal()), whole(0.55));
-        assert_eq!(seconds(&door(true)), whole(0.65));
-        assert_eq!(seconds(&door(false)), whole(0.65));
+        // A one-shot is its seconds after its lead; the engine, a loop, has none.
+        let lead = PRIME_SAMPLES;
+        assert_eq!(seconds(&ready_signal()), lead + whole(0.55));
+        assert_eq!(seconds(&door(true)), lead + whole(0.65));
+        assert_eq!(seconds(&door(false)), lead + whole(0.65));
         assert_eq!(seconds(&engine()), whole(1.0));
-        assert_eq!(seconds(&step(0xA13, 0.12, 120.0, 0.145)), whole(0.12));
-        assert_eq!(seconds(&menu_tick()), whole(0.035));
-        assert_eq!(seconds(&menu_confirm()), whole(0.22));
+        assert_eq!(
+            seconds(&step(0xA13, 0.12, 120.0, 0.145)),
+            lead + whole(0.12)
+        );
+        assert_eq!(seconds(&menu_tick()), lead + whole(0.035));
+        assert_eq!(seconds(&menu_confirm()), lead + whole(0.22));
     }
 
     #[test]
@@ -221,7 +228,7 @@ mod tests {
     fn a_voice_lasts_until_its_last_note_ends() {
         let notes = [(0.0, 0.3, 400.0, 300.0), (0.25, 0.25, 500.0, 350.0)];
         let clip = voice(7, &notes, 0.4, 20.0);
-        assert_eq!(seconds(&clip), whole(0.5));
+        assert_eq!(seconds(&clip), PRIME_SAMPLES + whole(0.5));
         assert_eq!(clip, voice(7, &notes, 0.4, 20.0));
     }
 }

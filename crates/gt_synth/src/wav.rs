@@ -27,6 +27,47 @@ pub fn encode_wav(
     out.into()
 }
 
+/// Silent samples that lead a one-shot clip, so that Bevy plays all of it at its pitch.
+///
+/// Engine fact (Bevy 0.20.1, rodio 0.22.2, an output of another rate than the clip's, as 48 kHz
+/// against the 22,050 Hz of [`RATE`](crate::RATE)): `bevy_audio` makes a `Player` on the mixer
+/// (`Player::connect_new`) and only then appends the decoder. The mixer sets up its rate
+/// converter on that moment's span of the still empty queue, which says 512 samples at 48,000 Hz,
+/// so the clip's first 512 samples play unconverted, about 2.2 times too fast at 48 kHz. A
+/// one-shot shorter than a thousand samples is nearly all of it (the 771-sample `menu_tick`).
+/// Leading the clip with 512 zeros puts the unconverted span on silence, for 10.7 ms of latency
+/// and 1,024 bytes. A loop is not primed (a lead would be a gap at every seam; only its first
+/// pass is fast, for 10 ms). Found in `audio-rate-investigation.md` of the Roadside reports
+/// (see `arch-readme.md`, `gt_synth`).
+///
+/// It may go once `bevy_audio` appends before the mixer adds the player (`Player::new`, the
+/// appends, then `Mixer::add`), upstream or by a `[patch]`: prove it by playing a 22,050 Hz
+/// clip on a 48 kHz output and finding its first 512 samples converted.
+pub const PRIME_SAMPLES: usize = 512;
+
+/// A one-shot `wav` from [`encode_wav`] with [`PRIME_SAMPLES`] zeros before its samples, the
+/// sizes in its header grown to match. Prime a one-shot once, and never a loop; the stock
+/// one-shots (`once`, `footstep`, `step`, `door`, `voice`, `boom`, `burst`, the menu and ready
+/// cues) are primed already, and `render` is not, for it makes loops too.
+///
+/// # Panics
+///
+/// If `wav` is shorter than the 44-byte header of [`encode_wav`].
+pub fn primed(wav: &[u8]) -> Arc<[u8]> {
+    let (header, data) = wav.split_at(44);
+    let lead = 2 * PRIME_SAMPLES;
+    let mut out = Vec::with_capacity(wav.len() + lead);
+    out.extend_from_slice(header);
+    out.resize(44 + lead, 0);
+    out.extend_from_slice(data);
+    // The size of the file after its first eight bytes, and of the samples.
+    for at in [4, 40] {
+        let size = u32::from_le_bytes([out[at], out[at + 1], out[at + 2], out[at + 3]]);
+        out[at..at + 4].copy_from_slice(&(size + lead as u32).to_le_bytes());
+    }
+    out.into()
+}
+
 /// A clip's samples as a test reads them: the 16-bit values scaled into ±1.
 #[cfg(test)]
 pub(crate) fn samples(wav: &[u8]) -> Vec<f32> {
@@ -70,6 +111,27 @@ mod tests {
             (1, 1, 16)
         );
         assert_eq!((u32_at(&wav, 24), u32_at(&wav, 28)), (48_000, 96_000));
+    }
+
+    #[test]
+    fn a_primed_clip_is_the_same_clip_after_silence() {
+        let raw = encode_wav(RATE, 4, [0.5, -0.5, 1.0, -1.0]);
+        let clip = primed(&raw);
+        let lead = 2 * PRIME_SAMPLES;
+        assert_eq!(clip.len(), raw.len() + lead);
+        // The header says what the file holds now, and is otherwise the same.
+        assert_eq!(
+            (u32_at(&clip, 4), u32_at(&clip, 40)),
+            (u32_at(&raw, 4) + lead as u32, 8 + lead as u32)
+        );
+        assert_eq!(clip[8..40], raw[8..40]);
+        assert!(clip[44..44 + lead].iter().all(|&byte| byte == 0));
+        assert_eq!(clip[44 + lead..], raw[44..]);
+        assert_eq!(
+            samples(&clip)[PRIME_SAMPLES..],
+            samples(&raw)[..],
+            "the samples follow the lead whole"
+        );
     }
 
     #[test]

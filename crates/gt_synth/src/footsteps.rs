@@ -6,7 +6,7 @@ use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
 use crate::noise::XorShift64;
-use crate::{RATE, encode_wav};
+use crate::{RATE, encode_wav, primed};
 
 /// How a gait treads: its seed, the clip's length, its loudness and the body's
 /// weight in the heel's thud (crawling drags more than it strikes).
@@ -350,7 +350,7 @@ struct Filters {
     band: Band,
 }
 
-/// One footstep on `surface` at `tread`'s gait.
+/// One footstep on `surface` at `tread`'s gait, a one-shot, primed.
 pub fn footstep(surface: Surface, tread: Tread) -> Arc<[u8]> {
     let Tread {
         seed,
@@ -391,7 +391,7 @@ pub fn footstep(surface: Surface, tread: Tread) -> Arc<[u8]> {
         soft += (sample - soft) * SOFTEN;
         soft * gain * MILDNESS * (t / ATTACK).min(1.0) * fade
     });
-    encode_wav(RATE, count, samples)
+    primed(&encode_wav(RATE, count, samples))
 }
 
 impl Texture {
@@ -501,6 +501,7 @@ impl Texture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PRIME_SAMPLES;
     use crate::wav::samples;
 
     #[test]
@@ -550,9 +551,16 @@ mod tests {
     fn metal_rings_on_past_a_short_step() {
         let header = 44;
         let metal = footstep(Surface::METAL, Tread::WALK);
-        assert_eq!(metal.len(), header + 2 * (0.5 * RATE as f32) as usize);
+        let lead = 2 * PRIME_SAMPLES;
+        assert_eq!(
+            metal.len(),
+            header + lead + 2 * (0.5 * RATE as f32) as usize
+        );
         let asphalt = footstep(Surface::ASPHALT, Tread::WALK);
-        assert_eq!(asphalt.len(), header + 2 * (0.2 * RATE as f32) as usize);
+        assert_eq!(
+            asphalt.len(),
+            header + lead + 2 * (0.2 * RATE as f32) as usize
+        );
     }
 
     #[test]

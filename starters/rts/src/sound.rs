@@ -94,7 +94,8 @@ fn make_clips(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>) 
         sources.add(AudioSource {
             bytes: {
                 let samples = kind.samples();
-                gt_synth::encode_wav(RATE, samples.len(), samples)
+                // A cue is a one-shot: lead it with the silence Bevy's player eats.
+                gt_synth::primed(&gt_synth::encode_wav(RATE, samples.len(), samples))
             },
         })
     })));

@@ -111,8 +111,8 @@ impl GustBank {
         }
     }
 
-    /// Each variant's samples, in bank order (peaking at 1; encode them with
-    /// [`encode_wav`](crate::encode_wav)).
+    /// Each variant's samples, in bank order (peaking at 1). Each is a one-shot: encode it
+    /// with [`encode_wav`](crate::encode_wav) and lead it with [`primed`](crate::primed).
     pub fn voices(&self, family: Family) -> Vec<Vec<f32>> {
         match family {
             Family::Puff => self.puffs.iter().map(Puff::samples).collect(),
