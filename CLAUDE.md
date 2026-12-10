@@ -44,8 +44,8 @@ code in the same change.
   deprecated, and never silence it with `allow(deprecated)` or
   `expect(deprecated)`: take the replacement, with the feature it needs. Replacing
   what an upgrade deprecates is part of the upgrade. With no replacement, ask.
-- **Prime one-shots, not loops.** Bevy 0.20.1 and rodio 0.22.2 play the first 512 samples of every
-  22,050 Hz clip unconverted on a 48 kHz output (about 2.2 times too fast), so a one-shot of `gt_synth`
+- **Prime one-shots, not loops.** Bevy 0.20.1 and rodio 0.22.2 convert the first 512 samples of every
+  clip that is not 48,000 Hz as if it were (a 22,050 Hz clip on a 48 kHz output: about 2.2 times too fast), so a one-shot of `gt_synth`
   starts with `PRIME_SAMPLES` (512) zeros: `once` and every stock one-shot do it, and a game's own one-shot
   made with `render` or `encode_wav` goes through `primed`. A loop (`seamless`, `engine`, `rotor_loop`) is
   not primed: a lead would be a gap at its seam. The cost is 10.7 ms of latency and 1,024 bytes a clip; a

@@ -1461,16 +1461,17 @@ whose types do not mix.
 - **One-shots are primed.** Bevy 0.20.1 (`bevy_audio` `audio_output.rs`) makes a
   `Player` on the mixer and only then appends the decoder; rodio 0.22.2 sets up the
   mixer's rate converter at that moment (`Mixer::add`, `uniform.rs` `bootstrap`) on the
-  empty keep-alive queue, which says 512 samples at 48,000 Hz. So on a 48 kHz output the
-  first 512 samples of a 22,050 Hz clip play unconverted, about 2.2 times too fast, and
-  the rest is resampled right; a one-shot under a thousand samples (the 771-sample
+  empty keep-alive queue, whose `Empty` source always says 512 samples at 48,000 Hz
+  (rodio `source/empty.rs`), whatever the output's rate. So the first 512 samples of any clip
+  that is not 48,000 Hz are converted as if it were: a 22,050 Hz clip on a 48 kHz output
+  plays them unconverted, about 2.2 times too fast, and the rest is resampled right; a one-shot under a thousand samples (the 771-sample
   `menu_tick`) is nearly all in the fast part. A one-shot therefore starts with
   `PRIME_SAMPLES` (512) zeros, which the unconverted span eats: 10.7 ms of latency and
   1,024 bytes a clip, tested at 48 and 44.1 kHz by the investigator
   (`~/Projects/Hobby/rp-wt/reports/audio-rate-investigation.md`). `once`, `footstep`,
   `step`, `door`, `voice`, `ready_signal`, `menu_tick`, `menu_confirm`, `boom` and
   `burst` are primed. `seamless`, `engine` and `rotor_loop` are loops and are not (a lead
-  would be a gap at the seam); `render` is not, for it makes both. A game's own one-shot
+  would be a gap at the seam; only their first 512 samples are fast, for about 10 ms); `render` is not, for it makes both. A game's own one-shot
   made with `render` or `encode_wav` (a call, a nut hit, a gust's `GustBank::voices`) is
   `primed(&clip)`, once: a clip from `once` or a stock voice is primed already. The
   constant goes once Bevy appends before the mixer add (upstream or a `[patch]`); a
