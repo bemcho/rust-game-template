@@ -306,7 +306,7 @@ faster per query, and the two can differ in the last bit on the same function
 |---|---|
 | Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `ScreenStyle` resource and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved` |
@@ -351,6 +351,18 @@ faster per query, and the two can differ in the last bit on the same function
   from an action of your own. While it is open `Actions` read as released; put
   `.run_if(settings_closed())` on whatever else reads input (dataviz holds the
   orbit camera that way). It pauses nothing.
+- **The screen's look.** Set `ScreenStyle` with `.screen(style)` or change the
+  resource before sending `OpenSettings`. `panel`, `panel_border` and
+  `panel_border_width` set the panel's fill and border. `button_background`
+  gives Apply and Keep a fill that stays as focus moves. `on_accent` sets their
+  text color on that fill, and `selected` draws the focus outline. `heading_font`
+  is for tabs and group headings. `button_font` is for action labels. `mono_font`
+  is for numbers, bindings and the `{n}` in `texts.confirm`. The rest of the
+  countdown uses `font`. Each role falls back to `font`, which defaults to
+  Bevy's default font. The stock look has a dark 560 px panel, no border,
+  20 px gray text and 6 px between rows. The gold selection has a faint row
+  fill at 6% opacity. By default `button_background` is `None` and `on_accent`
+  is the stock selection color.
 - **What a preset means.** The crate stores the choice (by its label; `Auto` is
   always first, at index 0) and sends `PresetChanged`. In dataviz a named preset
   caps `gt_gpu`'s `QualityCeiling` and `Auto` lifts it.
@@ -470,9 +482,9 @@ faster per query, and the two can differ in the last bit on the same function
   inside the screen.
 - **Dialogs** (`DialogPlugin`, feature `screen`; none exists until a game spawns
   one). Spawn a `Dialog` (title, hint, `rows` of `DialogRow`, `direction`,
-  `delete_button`) to open it and despawn it to close it; its `DialogStyle` and
-  `DialogCursor` come with it (insert a `DialogCursor::at(row)` to start on
-  another row), and your own markers go on the same entity. A row with `confirm`
+  `delete_button`) to open it and despawn it to close it. Its `DialogCursor`
+  comes with it (insert a `DialogCursor::at(row)` to start on another row), and
+  your own markers go on the same entity. A row with `confirm`
   asks its `Question` before it is picked, one with `delete` on Delete; while a
   question is asked the list holds still and Left and Right choose the answer.
   The keys are `menu_keys`: Up and Down step round a column, Left and Right (and
@@ -487,6 +499,16 @@ faster per query, and the two can differ in the last bit on the same function
   choice }`, in input order (a pointer input of a frame before its keys): act on
   it `.after(DialogSystems::Input).before(DialogSystems::Draw)`, so the rows you
   change are drawn and the cursor fitted in the same frame.
+  **The style.** Insert `DialogDefaults(style)` before spawning dialogs.
+  A `DialogStyle` supplied on the entity takes precedence over that resource.
+  The private `ImplicitDialogStyle` marker resolves the required style when the
+  dialog has none of its own. Its add hook copies `DialogDefaults` into the
+  component before `Add` and `Insert` observers run for `Dialog` or `DialogStyle`.
+  `DialogDefaults` starts with `DialogStyle::default()`. The stock look has a
+  transparent backdrop, a dark panel at least 320 px wide with a 1 px border,
+  and transparent idle rows and buttons. The title, hint, rows and buttons use
+  Bevy's default font at 26, 16, 20 and 20 px. The lit fill is gold at 6%
+  opacity. `lit_text` is `None`, so the usual text colors stay.
   **The drawing**, all from the `DialogStyle` on the dialog's entity: the root
   covers the window at `z` in the `backdrop`; in it the `DialogPanel` (`panel`,
   `panel_border`, `panel_background`) holds the `DialogTitle` (`title`; the
@@ -499,10 +521,13 @@ faster per query, and the two can differ in the last bit on the same function
   `button_border`, `button_background`, `button_text`): the question's two
   `DialogAnswer`s while one is asked, else a `DialogDelete` with the dialog's
   `delete_button` word while a row has a `delete` question; no button row for a
-  dialog with neither. `font` is on every label, and the labels let the pointer
-  through. The tree is rebuilt only when the `Dialog`, its style or the question
-  asked changes; moving the cursor only changes the lit row's and the lit
-  answer's background to `lit_background`, so an idle frame changes nothing.
+  dialog with neither. `heading_font` sets the title and `button_font` sets the
+  answers and Delete. Both fall back to `font`. `name` defaults to `None`, so
+  only the row name shows. When a row shows detail, `mono_font` sets its ASCII
+  digits and falls back to `font`. The labels let the pointer through. The tree
+  is rebuilt only when the `Dialog`, its style or the question asked changes.
+  The lit row and buttons use `lit_background`. If set, `lit_text` colors lit
+  enabled rows and lit buttons, including the row detail.
   While `SettingsOpen` exists the panel is `Hidden` (in `PostUpdate`, so in the
   frame the screen opens and also for a dialog built under it) and the backdrop
   stays. The markers are for your trace and tests.
@@ -1143,7 +1168,7 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 |---|---|
 | Plugin | `HudPlugin` |
 | Read | `WorldInput { pointer, keys }` |
-| Hooks | `pointer_on_world()`, `keys_on_world()`, `HudSystems::{Input, Notices}` |
+| Hooks | `pointer_on_world()`, `keys_on_world()`, `HudSystems::{Input, Notices}`, the `NoticeStyle` resource |
 | Components | `Notice { hold, fade }` (3 s and 0.5 s), `KeepClear`, `Floating` |
 | Opt-in | `KeepClearPlugin { gap }` (8 logical px), `KeepClearSystems`, `clear_of`, `text_bounds` |
 | Flags | none |
@@ -1168,8 +1193,12 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   a focus set later counts from the next frame.
 - A `Notice` is a text node of the game's. It shows when its text is written
   (`text.0 = ..`; `set_if_neq` does not show the same text again), fades and
-  hides, at the alpha its `TextColor` was spawned with. It lets the pointer
-  through. Empty text hides it at once.
+  hides. It lets the pointer through. Empty text hides it at once.
+- Set `NoticeStyle` before adding notices. Its optional `font`, `font_size`
+  (in px) and `text` (color) override the new notice's text node before it
+  starts to fade. All three default to `None`, which keeps the font, size and
+  color the game spawned. Each fade and restart uses the resulting color's
+  alpha as its starting value.
 - **Keep-clear** (`KeepClearPlugin { gap }`, not part of `HudPlugin`, so an app
   that does not float a panel gains no system): put `KeepClear` on the text
   nodes a panel must stay off (the text node itself: its rendered glyph bounds,
@@ -1339,9 +1368,9 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | Component | `CutsceneCamera`, on each camera a scene moves |
 | Send | `PlayCutscene(Cutscene)`, `SkipCutscene`, `StopCutscene` |
 | Receive | `ShotStarted`, `CutsceneEnded { outcome }` |
-| Resources | `CutscenePlaying` |
+| Resources | `CutscenePlaying`, `CutsceneStyle` |
 | Hooks | `cutscene_idle()`, `cutscene_playing()`, `CutsceneSystems::{Control, Roll}`, `CutsceneOverlay` |
-| Also | `Cutscene`, `Shot`, `Mark`, `Outcome`, `CutsceneStyle`, `Words` |
+| Also | `Cutscene`, `Shot`, `Mark`, `Outcome`, `Words` |
 | Flags | none |
 
 - The [RTS starter](#startersrts-the-starter-game) plays one as its intro.
@@ -1384,6 +1413,16 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   scene's `CutsceneEnded`, any outcome, and replay the scene on load (Roadside's
   `chapter1 epilogue`).
 - Spawn a mark's entity at least a frame before its scene starts.
+- `CutscenePlugin { style }` installs the `CutsceneStyle` resource. A game can
+  replace it after adding the plugin and before sending `PlayCutscene`. Each
+  scene copies the style when it starts. `top_bar` and `bottom_bar` are shares
+  of the window height (0.11 and 0.15 by default). `bars` and `card_background`
+  are black by default. `caption`, `card_text` and `hint` each take `Words`
+  with a `font` (`TextFont`) and `colour`. The stock words use Bevy's default
+  font, pale captions and card text, and a dim gray hint. `hint_text` is empty
+  by default, so the overlay draws no hint. `caption_fade` defaults to 0.5
+  seconds and `card_rate` to 4 per second. The fades scale the configured alpha
+  of the card background and both captions.
 - The overlay is full-window at `style.z` (950 by default: over `gt_map`'s full
   map, under `gt_settings`' screen). It needs `bevy_ui_render` and a font to be
   seen.
