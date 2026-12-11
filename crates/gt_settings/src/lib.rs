@@ -28,9 +28,9 @@ pub use plugin::{
 };
 #[cfg(feature = "screen")]
 pub use plugin::{
-    Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogDelete, DialogHint, DialogPanel,
-    DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle, HoverItem, HoverPlugin,
-    HoverSystems, Hoverable, ScreenStyle, ScreenTexts, TextLook,
+    Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogDefaults, DialogDelete, DialogHint,
+    DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle, HoverItem,
+    HoverPlugin, HoverSystems, Hoverable, ScreenStyle, ScreenTexts, TextLook,
 };
 pub use resolution::{WINDOWED_SIZES, resolution_choices, windowed_size_choices};
 pub use values::{Defaults, DisplayMode, DisplaySettings, PixelSize};

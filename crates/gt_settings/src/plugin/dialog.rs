@@ -5,7 +5,9 @@
 mod draw;
 
 use bevy::camera::visibility::VisibilitySystems;
+use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::schedule::common_conditions::any_with_component;
+use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
 
@@ -26,6 +28,7 @@ impl Plugin for DialogPlugin {
         hover::ensure(app);
         app.add_message::<DialogChosen>()
             .add_message::<MenuMoved>()
+            .init_resource::<DialogDefaults>()
             .init_resource::<DialogInputs>()
             .configure_sets(
                 Update,
@@ -91,7 +94,8 @@ pub enum DialogSystems {
 /// opened it would pick its first row: spawn it from a system that runs after
 /// [`DialogSystems::Keys`], or a frame after the press.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
-#[require(Node, DialogCursor, DialogStyle)]
+#[require(Node, DialogCursor)]
+#[component(on_add = default_dialog_style)]
 pub struct Dialog {
     pub title: String,
     /// Shown under the title or under the list, as [`DialogStyle::hint_under_title`]
@@ -103,6 +107,21 @@ pub struct Dialog {
     /// deleted. `None`: no button row of its own (the Delete key still asks).
     pub delete_button: Option<String>,
 }
+
+fn default_dialog_style(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
+    if world.get::<DialogStyle>(entity).is_some() {
+        return;
+    }
+    let style = world
+        .get_resource::<DialogDefaults>()
+        .map_or_else(DialogStyle::default, |defaults| defaults.0.clone());
+    // Apply after the spawn bundle, so an explicit style always takes precedence.
+    world.commands().entity(entity).try_insert_if_new(style);
+}
+
+/// Style copied when a dialog opens without its own style component.
+#[derive(Resource, Default)]
+pub struct DialogDefaults(pub DialogStyle);
 
 /// A dialog's cursor and the question it waits on. Insert one to open a dialog
 /// on another row than the first.
@@ -138,6 +157,12 @@ pub struct DialogStyle {
     pub panel_background: Color,
     /// `None` is Bevy's default font.
     pub font: Option<Handle<Font>>,
+    /// The title font. Falls back to the body font when absent.
+    pub heading_font: Option<Handle<Font>>,
+    /// The answer and delete button font. Falls back to the body font when absent.
+    pub button_font: Option<Handle<Font>>,
+    /// The font for ASCII digits in row details. Falls back to the body font when absent.
+    pub mono_font: Option<Handle<Font>>,
     pub title: TextLook,
     pub hint: TextLook,
     /// The hint goes under the title; else under the list.
@@ -149,6 +174,8 @@ pub struct DialogStyle {
     pub row_background: Color,
     /// The lit row, and the lit answer.
     pub lit_background: Color,
+    /// Text color on lit rows and buttons. Falls back to their usual text colors.
+    pub lit_text: Option<Color>,
     pub row_text: TextLook,
     /// The text of a row that picks nothing.
     pub dim: Color,
@@ -186,6 +213,9 @@ impl Default for DialogStyle {
             panel_border: dim,
             panel_background: Color::srgba(0.08, 0.08, 0.1, 0.99),
             font: None,
+            heading_font: None,
+            button_font: None,
+            mono_font: None,
             title: look(26.0, text),
             hint: look(16.0, dim),
             hint_under_title: false,
@@ -203,6 +233,7 @@ impl Default for DialogStyle {
             row_background: Color::NONE,
             // The settings screen's selected colour, faint, as its row band.
             lit_background: Color::srgba(1.0, 0.8, 0.35, 0.06),
+            lit_text: None,
             row_text: look(20.0, text),
             dim,
             name: None,
