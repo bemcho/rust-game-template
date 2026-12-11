@@ -18,6 +18,8 @@ pub use dialog::{
     Question, step,
 };
 pub use folder::data_folder;
+#[cfg(feature = "screen")]
+pub use menu::{GameChoice, GameRow};
 pub use plugin::{
     Actions, BaseVolume, Binding, Bindings, BoundAction, Capture, CaptureStart, KeepDisplay,
     ManualVolume, MenuMoved, MenuSoundPlugin, MenuSoundSystems, MenuSounds, OpenSettings,
@@ -29,8 +31,8 @@ pub use plugin::{
 #[cfg(feature = "screen")]
 pub use plugin::{
     Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogDefaults, DialogDelete, DialogHint,
-    DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle, HoverItem,
-    HoverPlugin, HoverSystems, Hoverable, ScreenStyle, ScreenTexts, TextLook,
+    DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle, GameRows,
+    HoverItem, HoverPlugin, HoverSystems, Hoverable, ScreenStyle, ScreenTexts, TextLook,
 };
 pub use resolution::{WINDOWED_SIZES, resolution_choices, windowed_size_choices};
 pub use values::{Defaults, DisplayMode, DisplaySettings, PixelSize};

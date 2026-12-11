@@ -43,6 +43,14 @@ fn values() -> Values {
 }
 
 fn open_with(values: &Values, table: &BindingTable<u8, char>) -> Menu<u8, char> {
+    open_with_game_rows(values, table, &[])
+}
+
+fn open_with_game_rows(
+    values: &Values,
+    table: &BindingTable<u8, char>,
+    rows: &[GameRow],
+) -> Menu<u8, char> {
     let channels = [
         ("master".to_owned(), "Master".to_owned()),
         ("music".to_owned(), "Music".to_owned()),
@@ -54,13 +62,83 @@ fn open_with(values: &Values, table: &BindingTable<u8, char>) -> Menu<u8, char> 
     };
     Menu::open(
         values,
-        &channels,
-        &presets,
         table,
-        choices,
+        MenuChoices {
+            channels: &channels,
+            presets: &presets,
+            display: choices,
+            game_rows: rows,
+        },
         |key| format!("<{key}>"),
         MenuTexts::default(),
     )
+}
+
+fn two_game_rows() -> [GameRow; 2] {
+    let row = |key: &str, label: &str, choices: [(&str, &str); 2]| GameRow {
+        key: key.into(),
+        label: label.into(),
+        choices: choices
+            .into_iter()
+            .map(|(value, label)| GameChoice {
+                value: value.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: choices[0].0.into(),
+    };
+    [
+        row(
+            "mode",
+            "News sources",
+            [("world", "World"), ("europe", "Europe")],
+        ),
+        row("reports", "Reports", [("on", "On"), ("off", "Off")]),
+    ]
+}
+
+// Expected RED: Menu has no Game tab, game draft, or SetGameValue effect.
+#[test]
+fn game_rows_draft_keeps_only_applied_choices() {
+    let rows = two_game_rows();
+    let mut saved = values();
+    saved.game.push(("mode".into(), "unrecognized".into()));
+    let mut menu = open_with_game_rows(&saved, &table(), &rows);
+    go(&mut menu, Tab::Game, "News sources");
+    assert_eq!(
+        menu.rows()
+            .into_iter()
+            .map(|row| row.label)
+            .collect::<Vec<_>>(),
+        ["News sources", "Reports", "Apply", "Back"]
+    );
+    assert_eq!(value_of(&menu, "News sources"), "World");
+    assert!(apply(&mut menu).is_empty());
+    select(&mut menu, "News sources");
+    assert!(menu.input(MenuInput::Right).is_empty());
+    select(&mut menu, "Back");
+    assert_eq!(menu.input(MenuInput::Enter), [Effect::Close]);
+
+    let mut menu = open_with_game_rows(&saved, &table(), &rows);
+    go(&mut menu, Tab::Game, "News sources");
+    assert_eq!(value_of(&menu, "News sources"), "World");
+    assert!(menu.input(MenuInput::Right).is_empty());
+    select(&mut menu, "Reports");
+    assert!(menu.input(MenuInput::Right).is_empty());
+    assert_eq!(
+        apply(&mut menu),
+        [
+            Effect::SetGameValue {
+                key: "mode".into(),
+                value: "europe".into(),
+            },
+            Effect::SetGameValue {
+                key: "reports".into(),
+                value: "off".into(),
+            },
+        ]
+    );
+    assert!(apply(&mut menu).is_empty());
 }
 
 fn open() -> Menu<u8, char> {
@@ -797,10 +875,13 @@ fn the_texts_can_be_replaced() {
     };
     let mut menu: Menu<u8, char> = Menu::open(
         &values(),
-        &channels,
-        &["Auto".to_owned()],
         &table(),
-        choices,
+        MenuChoices {
+            channels: &channels,
+            presets: &["Auto".to_owned()],
+            display: choices,
+            game_rows: &[],
+        },
         char::to_string,
         texts,
     );

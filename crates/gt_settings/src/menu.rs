@@ -13,17 +13,46 @@ const MODES: [DisplayMode; 3] = [
     DisplayMode::Fullscreen,
 ];
 
+/// One option for a game's Settings row.
+#[derive(Clone, Debug)]
+pub struct GameChoice {
+    /// The stable value written to the settings file.
+    pub value: String,
+    /// The text shown to the player.
+    pub label: String,
+}
+
+/// A choice row supplied by the game for the Game tab.
+#[derive(Clone, Debug)]
+pub struct GameRow {
+    /// The settings key, without the `game.` prefix.
+    pub key: String,
+    /// The text shown beside the choice.
+    pub label: String,
+    /// The options, in the order the arrows cycle through them.
+    pub choices: Vec<GameChoice>,
+    /// The stored value to show when the saved choice is missing or unknown.
+    pub default: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tab {
     Display,
     Audio,
     Graphics,
     Controls,
+    Game,
 }
 
 impl Tab {
-    /// In the order of the enum, which indexes it.
-    pub(crate) const ALL: [Tab; 4] = [Tab::Display, Tab::Audio, Tab::Graphics, Tab::Controls];
+    /// All tabs in display order.
+    pub(crate) const ALL: [Tab; 5] = [
+        Tab::Display,
+        Tab::Audio,
+        Tab::Graphics,
+        Tab::Controls,
+        Tab::Game,
+    ];
 }
 
 /// What the player looks at: the shown tab and the selected row.
@@ -69,6 +98,10 @@ pub(crate) enum Effect<A, K> {
     },
     SetDisplay(DisplaySettings),
     SetPreset(usize),
+    SetGameValue {
+        key: String,
+        value: String,
+    },
     Rebind(A, K),
     SetBindings(Vec<(A, K)>),
     /// Read the next press and hand it to `captured`.
@@ -83,6 +116,7 @@ pub(crate) enum RowKind {
     Header,
     Value,
     Number,
+    GameChoice,
     Action,
     Button,
     PrimaryButton,
@@ -99,6 +133,14 @@ pub(crate) struct Row {
 pub(crate) struct DisplayChoices {
     pub fullscreen: Vec<PixelSize>,
     pub windowed: Vec<PixelSize>,
+}
+
+/// The choice lists available when opening the screen.
+pub(crate) struct MenuChoices<'a> {
+    pub channels: &'a [(String, String)],
+    pub presets: &'a [String],
+    pub display: DisplayChoices,
+    pub game_rows: &'a [GameRow],
 }
 
 /// The texts of the rows and the note.
@@ -157,6 +199,7 @@ enum Item {
     /// An index into the channels.
     Volume(usize),
     Preset,
+    GameChoice(usize),
     Header(String),
     /// An index into the binding table's actions.
     Action(usize),
@@ -174,6 +217,8 @@ struct Draft<A, K> {
     /// In the order of the channels.
     volumes: Vec<f32>,
     preset: usize,
+    /// One choice index per registered game row.
+    game_choices: Vec<usize>,
     table: BindingTable<A, K>,
 }
 
@@ -182,6 +227,7 @@ pub(crate) struct Menu<A, K> {
     channels: Vec<(String, String)>,
     presets: Vec<String>,
     choices: DisplayChoices,
+    game_rows: Vec<GameRow>,
     key_text: fn(&K) -> String,
     texts: MenuTexts,
     /// What the screen shows.
@@ -202,14 +248,12 @@ pub(crate) struct Menu<A, K> {
 impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
     pub(crate) fn open(
         values: &Values,
-        channel_labels: &[(String, String)],
-        presets: &[String],
         table: &BindingTable<A, K>,
-        choices: DisplayChoices,
+        choices: MenuChoices<'_>,
         key_text: fn(&K) -> String,
         texts: MenuTexts,
     ) -> Self {
-        let mut channels = channel_labels.to_vec();
+        let mut channels = choices.channels.to_vec();
         if let Some((_, label)) = channels.first_mut() {
             label.clone_from(&texts.master);
         }
@@ -220,12 +264,29 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
                 .map(|(name, _)| values.volume(name).unwrap_or(1.0))
                 .collect(),
             preset: values.preset,
+            game_choices: choices
+                .game_rows
+                .iter()
+                .map(|row| {
+                    let saved = values.game_value(&row.key);
+                    row.choices
+                        .iter()
+                        .position(|choice| Some(choice.value.as_str()) == saved)
+                        .unwrap_or_else(|| {
+                            row.choices
+                                .iter()
+                                .position(|choice| choice.value == row.default)
+                                .expect("a registered row has a default choice")
+                        })
+                })
+                .collect(),
             table: table.clone(),
         };
         Self {
             channels,
-            presets: presets.to_vec(),
-            choices,
+            presets: choices.presets.to_vec(),
+            choices: choices.display,
+            game_rows: choices.game_rows.to_vec(),
             key_text,
             texts,
             staged: draft.clone(),
@@ -247,11 +308,16 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         (self.tab, self.selected())
     }
 
-    /// The tabs offered: Controls only when the game declares an action.
+    /// Controls needs a declared action, and Game needs a registered row.
     pub(crate) fn tabs(&self) -> Vec<Tab> {
-        let has_actions = !self.staged.table.defs().is_empty();
-        let offered = |&tab: &Tab| tab != Tab::Controls || has_actions;
-        Tab::ALL.into_iter().filter(offered).collect()
+        Tab::ALL
+            .into_iter()
+            .filter(|tab| match tab {
+                Tab::Controls => !self.staged.table.defs().is_empty(),
+                Tab::Game => !self.game_rows.is_empty(),
+                _ => true,
+            })
+            .collect()
     }
 
     /// An index into `rows()`.
@@ -334,6 +400,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             Tab::Audio => (0..self.channels.len()).map(Item::Volume).collect(),
             Tab::Graphics => vec![Item::Preset],
             Tab::Controls => self.control_items(),
+            Tab::Game => (0..self.game_rows.len()).map(Item::GameChoice).collect(),
         };
         items.extend([Item::Apply, Item::Back]);
         items
@@ -382,6 +449,11 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             Item::Preset => {
                 let preset = self.presets[self.staged.preset].clone();
                 (&texts.preset, preset, Value)
+            }
+            Item::GameChoice(index) => {
+                let row = &self.game_rows[*index];
+                let choice = &row.choices[self.staged.game_choices[*index]];
+                (&row.label, choice.label.clone(), RowKind::GameChoice)
             }
             Item::Header(group) => (group, String::new(), Header),
             Item::Action(index) => {
@@ -436,8 +508,11 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
     /// To the next or previous tab offered, wrapping.
     fn step_tab(&mut self, forward: bool) {
         let tabs = self.tabs();
-        // Only the last tab can be left out, so a tab's place is its place in the enum.
-        self.show(tabs[step(self.tab as usize, tabs.len(), forward)]);
+        let current = tabs
+            .iter()
+            .position(|&tab| tab == self.tab)
+            .expect("the active tab is offered");
+        self.show(tabs[step(current, tabs.len(), forward)]);
     }
 
     /// A tab that is not offered is not shown.
@@ -525,6 +600,10 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             Item::Preset => {
                 let preset = &mut self.staged.preset;
                 *preset = step(*preset, self.presets.len(), forward);
+            }
+            Item::GameChoice(index) => {
+                let choice = &mut self.staged.game_choices[index];
+                *choice = step(*choice, self.game_rows[index].choices.len(), forward);
             }
             _ => {}
         }
@@ -617,6 +696,19 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         }
         if self.staged.preset != self.applied.preset {
             effects.push(Effect::SetPreset(self.staged.preset));
+        }
+        let game_choices = self
+            .staged
+            .game_choices
+            .iter()
+            .zip(&self.applied.game_choices);
+        for (row, (&staged, &applied)) in self.game_rows.iter().zip(game_choices) {
+            if staged != applied {
+                effects.push(Effect::SetGameValue {
+                    key: row.key.clone(),
+                    value: row.choices[staged].value.clone(),
+                });
+            }
         }
         let targets: Vec<_> = self
             .staged

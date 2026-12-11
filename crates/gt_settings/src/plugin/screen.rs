@@ -18,13 +18,15 @@ use super::dialog::DialogSystems;
 use super::display::window_monitor;
 use super::hover::{self, HoverSystems};
 use super::{
-    ApplyBindings, Binding, Bindings, Capture, CaptureStart, HoverItem, Hoverable, KeepDisplay,
-    MenuMoved, OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay, SetPreset,
-    SetVolume, Settings, SettingsClosed, SettingsOpen, display_choices, display_name, menu_keys,
+    ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, HoverItem, Hoverable,
+    KeepDisplay, MenuMoved, OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay,
+    SetGameValue, SetPreset, SetVolume, Settings, SettingsClosed, SettingsOpen, display_choices,
+    display_name, menu_keys,
 };
 use crate::dialog::{MenuKey, MenuMove};
 use crate::menu::{
-    DisplayChoices, Effect, Focus, Menu, MenuInput, MenuTexts, Row, RowKind, Tab, moved,
+    DisplayChoices, Effect, Focus, Menu, MenuChoices, MenuInput, MenuTexts, Row, RowKind, Tab,
+    moved,
 };
 use crate::values::PixelSize;
 
@@ -42,6 +44,8 @@ pub struct ScreenTexts {
     pub audio: String,
     pub graphics: String,
     pub controls: String,
+    /// The tab for registered game choices.
+    pub game: String,
     pub mode: String,
     pub resolution: String,
     pub vsync: String,
@@ -77,6 +81,7 @@ impl Default for ScreenTexts {
             audio: "Audio".into(),
             graphics: "Graphics".into(),
             controls: "Controls".into(),
+            game: "Game".into(),
             mode: "Mode".into(),
             resolution: "Resolution".into(),
             vsync: "VSync".into(),
@@ -131,6 +136,7 @@ impl ScreenTexts {
             Tab::Audio => &self.audio,
             Tab::Graphics => &self.graphics,
             Tab::Controls => &self.controls,
+            Tab::Game => &self.game,
         }
     }
 }
@@ -249,6 +255,7 @@ struct Outbox<'w, A: Send + Sync + 'static> {
     volume: MessageWriter<'w, SetVolume>,
     display: MessageWriter<'w, SetDisplay>,
     preset: MessageWriter<'w, SetPreset>,
+    game_value: MessageWriter<'w, SetGameValue>,
     rebind: MessageWriter<'w, Rebind<A>>,
     bindings: MessageWriter<'w, ApplyBindings<A>>,
     keep: MessageWriter<'w, KeepDisplay>,
@@ -284,6 +291,9 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
             }
             Effect::SetPreset(preset) => {
                 self.preset.write(SetPreset(preset));
+            }
+            Effect::SetGameValue { key, value } => {
+                self.game_value.write(SetGameValue { key, value });
             }
             Effect::Rebind(action, binding) => {
                 self.rebind.write(Rebind { action, binding });
@@ -334,7 +344,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     mut requests: MessageReader<OpenSettings>,
     screen: Option<Res<Screen<A>>>,
     (settings, pending): (Res<Settings>, Option<Res<PendingDisplay>>),
-    (bindings, style): (Res<Bindings<A>>, Res<ScreenStyle>),
+    (bindings, style, game_rows): (Res<Bindings<A>>, Res<ScreenStyle>, Res<GameRows>),
     monitor: WindowMonitor,
     mut focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
@@ -349,10 +359,13 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     presets[0].clone_from(&texts.auto);
     let mut menu = Menu::open(
         &settings.values,
-        settings.channels(),
-        &presets,
         &bindings.table,
-        choices,
+        MenuChoices {
+            channels: settings.channels(),
+            presets: &presets,
+            display: choices,
+            game_rows: &game_rows.0,
+        },
         |binding: &Binding| display_name(*binding),
         texts.menu_texts(),
     );
@@ -1202,7 +1215,7 @@ fn spawn_row(
     node.with_children(|line| {
         line.spawn(label(row.label, color, style, font));
         match row.kind {
-            RowKind::Value | RowKind::Number => {
+            RowKind::Value | RowKind::Number | RowKind::GameChoice => {
                 let font = if row.kind == RowKind::Number {
                     style.mono_font.as_ref()
                 } else {
@@ -1292,6 +1305,7 @@ mod tests {
     use super::*;
     use crate::dialog::MenuMove;
     use crate::values::{DisplayMode, DisplaySettings};
+    use crate::{GameChoice, GameRow};
 
     /// The app after its first frame, with the screen, counting `SettingsClosed`.
     fn screen_app(scratch: &Scratch) -> App {
@@ -1321,6 +1335,278 @@ mod tests {
     /// What the screen said moved, and forgets it.
     fn moves(app: &mut App) -> Vec<MenuMove> {
         std::mem::take(&mut app.world_mut().resource_mut::<Moves>().0)
+    }
+
+    #[derive(Resource, Default)]
+    struct GameValueMessages(Vec<(String, String)>);
+
+    fn collect_game_values(app: &mut App) {
+        app.init_resource::<GameValueMessages>().add_systems(
+            Update,
+            (|mut seen: ResMut<GameValueMessages>, mut values: MessageReader<SetGameValue>| {
+                seen.0.extend(
+                    values
+                        .read()
+                        .map(|value| (value.key.clone(), value.value.clone())),
+                );
+            })
+            .after(run_screen::<TestAction>),
+        );
+    }
+
+    fn game_value_messages(app: &mut App) -> Vec<(String, String)> {
+        std::mem::take(&mut app.world_mut().resource_mut::<GameValueMessages>().0)
+    }
+
+    fn game_row() -> GameRow {
+        GameRow {
+            key: "mode".into(),
+            label: "News sources".into(),
+            choices: [("world", "World"), ("europe", "Europe")]
+                .into_iter()
+                .map(|(value, label)| GameChoice {
+                    value: value.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: "world".into(),
+        }
+    }
+
+    fn register_test_game_row(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<GameRows>()
+            .register_game_row(game_row())
+            .unwrap();
+    }
+
+    fn game_screen_fixture(scratch: &Scratch) -> App {
+        let mut app = screen_app(scratch);
+        register_test_game_row(&mut app);
+        app
+    }
+
+    fn game_pointer_fixture(scratch: &Scratch) -> App {
+        let plugin = plugin_for_test(scratch).screen(ScreenStyle::default());
+        let mut app = pointer_app_with(plugin, uvec2(1280, 720));
+        register_test_game_row(&mut app);
+        app
+    }
+
+    fn screen_without_bindings(scratch: &Scratch) -> App {
+        screen_app_with(SettingsPlugin::new("test-game").file(scratch.file()))
+    }
+
+    fn tab_labels(app: &App) -> Vec<String> {
+        let world = app.world();
+        let body = world.resource::<Screen<TestAction>>().body;
+        let tabs = world.get::<Children>(body).unwrap()[0];
+        world
+            .get::<Children>(tabs)
+            .unwrap()
+            .iter()
+            .filter_map(|tab| match world.get::<Target>(tab) {
+                Some(Target::Tab(_)) => Some(child_text(world, tab, 0).0.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn child_text(world: &World, parent: Entity, index: usize) -> &Text {
+        let child = world.get::<Children>(parent).unwrap()[index];
+        world.get::<Text>(child).unwrap()
+    }
+
+    fn row_label(app: &mut App, index: usize) -> String {
+        let row = button(app, Target::Row(index));
+        child_text(app.world(), row, 0).0.clone()
+    }
+
+    fn row_text(app: &mut App, index: usize) -> (String, Handle<Font>) {
+        let row = button(app, Target::Row(index));
+        let world = app.world();
+        let controls = world.get::<Children>(row).unwrap()[1];
+        let value = world.get::<Children>(controls).unwrap()[1];
+        (
+            world.get::<Text>(value).unwrap().0.clone(),
+            font_handle(world, value),
+        )
+    }
+
+    fn selected_tab(app: &App) -> Tab {
+        app.world().resource::<Screen<TestAction>>().menu.tab()
+    }
+
+    fn keyboard_game_tab(app: &mut App) {
+        // Opening starts at Display. Pass each built-in visible tab.
+        for _ in 1..tab_labels(app).len() {
+            tap(app, KeyCode::Tab);
+        }
+        assert_eq!(selected_tab(app), Tab::Game);
+    }
+
+    // Expected baseline PASS: the stock screen already hides Controls without bindings.
+    #[test]
+    fn game_rows_empty_retains_builtin_tabs() {
+        let scratch = Scratch::new("game-rows-empty");
+        let mut with_bindings = screen_app(&scratch);
+        open(&mut with_bindings);
+        assert_eq!(
+            tab_labels(&with_bindings),
+            ["Display", "Audio", "Graphics", "Controls"]
+        );
+        let mut without_bindings = screen_without_bindings(&scratch);
+        open(&mut without_bindings);
+        assert_eq!(
+            tab_labels(&without_bindings),
+            ["Display", "Audio", "Graphics"]
+        );
+    }
+
+    // Expected RED: no Game tab or themed choice row, and Apply sends no game value.
+    #[test]
+    fn game_rows_keyboard_renders_theme_and_applies() {
+        let scratch = Scratch::new("game-rows-keyboard");
+        let style = distinctive_screen_style();
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style.clone()));
+        collect_game_values(&mut app);
+        register_test_game_row(&mut app);
+        open(&mut app);
+        assert_eq!(
+            tab_labels(&app),
+            ["Display", "Audio", "Graphics", "Controls", "Game"]
+        );
+        keyboard_game_tab(&mut app);
+        assert_eq!(row_label(&mut app, 0), "News sources");
+        assert_eq!(
+            row_text(&mut app, 0),
+            ("World".into(), style.font.clone().unwrap())
+        );
+        let panel = app.world().resource::<Screen<TestAction>>().panel;
+        assert_eq!(
+            app.world().get::<BackgroundColor>(panel).unwrap().0,
+            style.panel
+        );
+        let apply = button(&mut app, Target::Row(1));
+        assert_eq!(
+            app.world().get::<BackgroundColor>(apply).unwrap().0,
+            style.button_background.unwrap()
+        );
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(row_text(&mut app, 0).0, "Europe");
+        assert_eq!(app.world().resource::<Settings>().game_value("mode"), None);
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(
+            game_value_messages(&mut app),
+            [("mode".to_owned(), "europe".to_owned())]
+        );
+        assert_eq!(
+            app.world().resource::<Settings>().game_value("mode"),
+            Some("europe")
+        );
+    }
+
+    // Expected RED: there are no Game click targets, Apply message, or draft to reload.
+    #[test]
+    fn game_rows_pointer_applies_and_reloads() {
+        let scratch = Scratch::new("game-rows-pointer");
+        let mut app = game_pointer_fixture(&scratch);
+        collect_game_values(&mut app);
+        open(&mut app);
+        for target in [
+            Target::Tab(Tab::Game),
+            Target::Step {
+                row: 0,
+                forward: true,
+            },
+            Target::Row(1),
+        ] {
+            let at = centre(&mut app, target);
+            press_and_release(&mut app, at);
+        }
+        app.update();
+        assert_eq!(
+            game_value_messages(&mut app),
+            [("mode".to_owned(), "europe".to_owned())]
+        );
+        drop(app);
+        let mut reloaded = game_screen_fixture(&scratch);
+        collect_game_values(&mut reloaded);
+        assert_eq!(
+            reloaded.world().resource::<Settings>().game_value("mode"),
+            Some("europe")
+        );
+        open(&mut reloaded);
+        keyboard_game_tab(&mut reloaded);
+        assert_eq!(row_text(&mut reloaded, 0).0, "Europe");
+        tap(&mut reloaded, KeyCode::ArrowLeft);
+        assert_eq!(row_text(&mut reloaded, 0).0, "World");
+        tap(&mut reloaded, KeyCode::Escape);
+        open(&mut reloaded);
+        keyboard_game_tab(&mut reloaded);
+        assert_eq!(row_text(&mut reloaded, 0).0, "Europe");
+        assert!(game_value_messages(&mut reloaded).is_empty());
+    }
+
+    // Expected RED: there is no Game tab, and stepping assumes only the final tab can be absent.
+    #[test]
+    fn game_rows_tab_wraps_when_controls_is_absent() {
+        let scratch = Scratch::new("game-rows-wrap");
+        let mut app = screen_without_bindings(&scratch);
+        register_test_game_row(&mut app);
+        open(&mut app);
+        assert_eq!(tab_labels(&app), ["Display", "Audio", "Graphics", "Game"]);
+        keyboard_game_tab(&mut app);
+        assert_eq!(row_label(&mut app, 0), "News sources");
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(selected_tab(&app), Tab::Display);
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+        assert_eq!(selected_tab(&app), Tab::Game);
+    }
+
+    // Expected RED: the registry and its descriptor validation do not exist.
+    #[test]
+    fn game_rows_registry_rejects_bad_descriptors() {
+        let mut rows = GameRows::default();
+        let mut invalid = game_row();
+        invalid.default = "missing".into();
+        assert!(rows.register_game_row(invalid).is_err());
+        rows.register_game_row(game_row()).unwrap();
+        assert!(rows.register_game_row(game_row()).is_err());
+        let mut invalid = game_row();
+        invalid.key = "other".into();
+        invalid.choices.push(GameChoice {
+            value: "world".into(),
+            label: "Duplicate".into(),
+        });
+        assert!(rows.register_game_row(invalid).is_err());
+        for key in ["", "two words", "a=b", "a#b"] {
+            let mut invalid = game_row();
+            invalid.key = key.into();
+            assert!(rows.register_game_row(invalid).is_err());
+        }
+        for value in [" leading", "trailing ", "a#b", "two\nlines"] {
+            let mut invalid = game_row();
+            invalid.key = "other".into();
+            invalid.choices[1].value = value.into();
+            assert!(rows.register_game_row(invalid).is_err());
+        }
+        let mut invalid = game_row();
+        invalid.key = "other".into();
+        invalid.label.clear();
+        assert!(rows.register_game_row(invalid).is_err());
+        let mut invalid = game_row();
+        invalid.key = "other".into();
+        invalid.choices[0].label.clear();
+        assert!(rows.register_game_row(invalid).is_err());
+        let mut invalid = game_row();
+        invalid.key = "other".into();
+        invalid.choices.clear();
+        assert!(rows.register_game_row(invalid).is_err());
     }
 
     #[derive(Resource, Default)]
@@ -1569,7 +1855,8 @@ mod tests {
         for size in [uvec2(1280, 720), uvec2(640, 360)] {
             let scratch = Scratch::new(&format!("long_controls_keeps_fixed_parts_inside_{size}"));
             let mut app = long_controls(&scratch, size);
-            for target in Tab::ALL
+            let tabs = app.world().resource::<Screen<usize>>().menu.tabs();
+            for target in tabs
                 .into_iter()
                 .map(Target::Tab)
                 .chain([Target::Row(31), Target::Row(32)])
