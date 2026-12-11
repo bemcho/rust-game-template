@@ -1536,6 +1536,269 @@ fn last_left_names_the_point_it_last_left() {
     assert_eq!((walk.last_left(), walk.next_point()), (Some(2), 1));
 }
 
+/// An NPC of radius 0.5 m at `at` that keeps `gap` metres from `leader`.
+fn stands_off(run: &mut Run, leader: Entity, at: Vec2, gap: f32) -> Entity {
+    let npc = (
+        Npc::new(1.6, 4.0),
+        body(0.5),
+        place(at),
+        StandOff::new(leader, gap),
+    );
+    run.app.world_mut().spawn(npc).id()
+}
+
+/// Moves a leader by `step` on the ground plane, then runs a frame.
+fn lead(run: &mut Run, leader: Entity, step: Vec2) {
+    run.change::<Transform>(leader, |transform| {
+        transform.translation += Vec3::new(step.x, 0.0, step.y);
+    });
+    run.frame();
+}
+
+#[test]
+fn a_stand_off_follower_keeps_its_gap_as_the_leader_walks_away_and_back() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::ZERO, 0.5);
+    let npc = stands_off(&mut run, leader, Vec2::new(-2.0, 0.0), 2.0);
+    let apart = |run: &Run| run.at(leader).distance(run.at(npc));
+
+    // The leader walks 10 m out at 1.5 m/s, and the follower closes in behind.
+    for _ in 0..134 {
+        lead(&mut run, leader, Vec2::new(0.075, 0.0));
+    }
+    run.frames(100);
+    // It stands within its arrival (0.5 m) of the spot 2 m behind.
+    assert_eq!(run.state(npc), NpcState::CaughtUp);
+    assert!((apart(&run) - 2.0).abs() <= 0.5, "{}", apart(&run));
+    assert!((run.at(npc).x - 8.0).abs() <= 0.5, "{}", run.at(npc));
+
+    // The leader walks 4 m back into it, and it backs off, walking.
+    let mut backed_off = false;
+    for _ in 0..54 {
+        lead(&mut run, leader, Vec2::new(-0.075, 0.0));
+        backed_off |= run.state(npc) == NpcState::Following && run.velocity(npc).x < 0.0;
+    }
+    run.frames(100);
+    assert!(backed_off);
+    assert_eq!(run.state(npc), NpcState::CaughtUp);
+    assert!((apart(&run) - 2.0).abs() <= 0.5, "{}", apart(&run));
+    assert!((run.at(npc).x - 4.0).abs() <= 0.5, "{}", run.at(npc));
+    assert_eq!(run.followed, []);
+}
+
+#[test]
+fn a_held_stand_off_stands_resting() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::ZERO, 0.5);
+    let npc = stands_off(&mut run, leader, Vec2::new(10.0, 0.0), 2.0);
+    run.change::<StandOff>(npc, |stand| stand.hold(true));
+
+    run.frames(20);
+
+    assert!(run.get::<StandOff>(npc).is_held());
+    assert_eq!(run.state(npc), NpcState::Resting);
+    assert_eq!(run.velocity(npc), Vec2::ZERO);
+    assert_eq!(run.get::<NpcMove>(npc).toward, None);
+    assert_eq!(run.at(npc), Vec2::new(10.0, 0.0));
+
+    // Released, it closes in.
+    run.change::<StandOff>(npc, |stand| stand.hold(false));
+    run.frames(2);
+    assert_eq!(run.state(npc), NpcState::Following);
+    assert!(run.velocity(npc).x < 0.0);
+}
+
+#[test]
+fn losing_the_leader_ends_it_leader_gone() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::ZERO, 0.5);
+    let npc = stands_off(&mut run, leader, Vec2::new(10.0, 0.0), 2.0);
+    run.frames(5);
+    assert_eq!(run.state(npc), NpcState::Following);
+    assert_eq!(run.get::<StandOff>(npc).leader(), leader);
+
+    run.app.world_mut().despawn(leader);
+    run.frame();
+
+    assert_eq!(run.followed, [(npc, FollowEnd::LeaderGone)]);
+    assert!(run.app.world().get::<StandOff>(npc).is_none());
+    assert_eq!(run.state(npc), NpcState::Idle);
+    assert_eq!(run.velocity(npc), Vec2::ZERO);
+}
+
+#[test]
+fn a_stand_off_never_waits_for_a_body() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::ZERO, 0.5);
+    let npc = stands_off(&mut run, leader, Vec2::new(10.0, 0.0), 2.0);
+    // Right on its way.
+    run.parked(Vec2::new(6.0, 0.0), 0.5);
+
+    let runs = run.state_runs(npc, 200);
+
+    assert_eq!(
+        runs.iter().map(|&(state, _)| state).collect::<Vec<_>>(),
+        [NpcState::Following, NpcState::CaughtUp],
+        "{runs:?}"
+    );
+    assert!((run.at(npc).x - 2.0).abs() <= 0.5, "{}", run.at(npc));
+}
+
+#[test]
+fn a_route_beats_a_stand_off_with_one_warning() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::new(0.0, 30.0), 0.5);
+    let npc = run.walker(walker(), Vec2::ZERO, to_x(20.0));
+    run.app
+        .world_mut()
+        .entity_mut(npc)
+        .insert(StandOff::new(leader, 2.0));
+
+    run.frames(3);
+
+    assert_eq!(run.state(npc), NpcState::Walking);
+    assert_full_pace_along_x(run.velocity(npc));
+    assert!(run.app.world().get::<Warned>(npc).is_some());
+}
+
+#[test]
+fn a_follow_beats_a_stand_off_with_one_warning() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::new(0.0, 30.0), 0.5);
+    let npc = stands_off(&mut run, leader, Vec2::ZERO, 2.0);
+    run.app
+        .world_mut()
+        .entity_mut(npc)
+        .insert(Follow::new(leader, 4.0));
+
+    run.frames(3);
+
+    // It heads for the trail's first point, the leader's spot, not for the
+    // stand-off's spot 2 m short of it.
+    assert_eq!(run.state(npc), NpcState::Following);
+    assert_eq!(run.get::<NpcMove>(npc).toward, Some(Vec2::new(0.0, 30.0)));
+    assert!(run.app.world().get::<Warned>(npc).is_some());
+}
+
+#[test]
+fn a_reaction_outranks_a_stand_off() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::ZERO, 0.5);
+    let threat = run.tagged(Vec2::new(10.0, 5.0), 0.5, 1);
+    let startles = Reaction {
+        // It cannot see the threat: only the notice starts the flight.
+        notice: 0.0,
+        max_s: 3.0,
+        ..Reaction::flee(1)
+    };
+    let npc = stands_off(&mut run, leader, Vec2::new(10.0, 0.0), 2.0);
+    run.app
+        .world_mut()
+        .entity_mut(npc)
+        .insert(Reacts::new(startles));
+    run.frames(2);
+    assert_eq!(run.state(npc), NpcState::Following);
+
+    run.app
+        .world_mut()
+        .write_message(Notice { npc, what: threat });
+    run.frames(2);
+
+    // It runs from the threat, not to the leader.
+    assert_eq!(run.state(npc), NpcState::Fleeing(threat));
+    assert!(run.velocity(npc).y < 0.0);
+
+    // Then the stand-off goes on.
+    run.frames(300);
+    assert_eq!(run.reactions_of(npc), [(threat, ReactionEnd::Expired)]);
+    assert_eq!(run.state(npc), NpcState::CaughtUp);
+    assert!((run.at(npc).distance(run.at(leader)) - 2.0).abs() <= 0.5);
+}
+
+#[test]
+fn a_bad_gap_leaves_it_out_with_one_warning() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::ZERO, 0.5);
+    let bad: Vec<Entity> = [-0.1, f32::NAN, f32::INFINITY]
+        .into_iter()
+        .enumerate()
+        .map(|(line, gap)| {
+            let stand = StandOff::new(leader, gap);
+            assert_eq!(stand.bad_field(), Some("StandOff.gap"));
+            // Each on a line of its own.
+            let at = Vec2::new(10.0, 10.0 * (line + 1) as f32);
+            let npc = (Npc::new(1.6, 4.0), body(0.5), place(at), stand);
+            run.app.world_mut().spawn(npc).id()
+        })
+        .collect();
+    let good = stands_off(&mut run, leader, Vec2::new(10.0, -10.0), 0.0);
+
+    run.frames(20);
+
+    for npc in bad {
+        assert_eq!(run.state(npc), NpcState::Idle, "{npc}");
+        assert_eq!(run.velocity(npc), Vec2::ZERO, "{npc}");
+        assert!(run.app.world().get::<Warned>(npc).is_some(), "{npc}");
+        assert!(run.app.world().get::<StandOff>(npc).is_some(), "{npc}");
+    }
+    assert_eq!(run.state(good), NpcState::Following);
+    assert!(run.app.world().get::<Warned>(good).is_none());
+}
+
+#[test]
+fn it_reads_the_leaders_pose_of_the_last_frame() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::ZERO, 0.5);
+    let npc = stands_off(&mut run, leader, Vec2::new(-2.0, 0.0), 2.0);
+    run.frames(2);
+    assert_eq!(run.state(npc), NpcState::CaughtUp);
+
+    // The leader jumps 10 m east. Its `GlobalTransform` is propagated after the
+    // crate's systems, so this frame still sees it where it was.
+    run.change::<Transform>(leader, |transform| transform.translation.x = 10.0);
+    run.frame();
+    assert_eq!(run.state(npc), NpcState::CaughtUp);
+    assert_eq!(run.velocity(npc), Vec2::ZERO);
+
+    // The next frame sees it, and sets out for the spot 2 m behind.
+    run.frame();
+    assert_eq!(run.state(npc), NpcState::Following);
+    assert_eq!(run.get::<NpcMove>(npc).toward, Some(Vec2::new(8.0, 0.0)));
+    assert!(run.velocity(npc).x > 0.0);
+}
+
+#[test]
+fn a_paused_frame_moves_nothing() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::ZERO, 0.5);
+    let npc = stands_off(&mut run, leader, Vec2::new(10.0, 0.0), 2.0);
+    run.frames(2);
+    assert_eq!(run.state(npc), NpcState::Following);
+
+    run.app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    run.frames(5);
+
+    assert_eq!(run.velocity(npc), Vec2::ZERO);
+    assert_eq!(run.followed, []);
+}
+
+#[test]
+fn a_stand_off_without_an_npc_stands_it() {
+    let mut run = Run::new();
+    let leader = run.parked(Vec2::ZERO, 0.5);
+    let npc = stands_off(&mut run, leader, Vec2::new(10.0, 0.0), 2.0);
+    run.frames(5);
+    assert_eq!(run.state(npc), NpcState::Following);
+
+    run.app.world_mut().entity_mut(npc).remove::<Npc>();
+    run.frame();
+
+    assert_eq!(run.state(npc), NpcState::Idle);
+    assert_eq!(run.velocity(npc), Vec2::ZERO);
+    // It is still there for a new `Npc` to steer.
+    assert!(run.app.world().get::<StandOff>(npc).is_some());
+}
+
 #[test]
 fn bad_config_panics() {
     let panic_of = |plugin: NpcPlugin| {

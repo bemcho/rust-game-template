@@ -8,7 +8,7 @@ mod follow;
 mod react;
 mod route;
 
-pub use follow::{Follow, FollowEnded, TrailMark};
+pub use follow::{Follow, FollowEnded, StandOff, TrailMark};
 pub use react::{Notice, Noticed, ReactionEnded, Reacts};
 pub use route::WalkRoute;
 
@@ -93,6 +93,7 @@ impl Plugin for NpcPlugin {
                     // frame stands for it, one behaviour a frame.
                     follow::record_trails,
                     follow::steer_followers,
+                    follow::steer_stand_offs,
                     route::steer_routes,
                     report_time,
                 )
@@ -419,6 +420,7 @@ type CheckedNpc<'a> = (
     Option<&'a GlobalTransform>,
     Option<&'a mut WalkRoute>,
     Option<&'a mut Follow>,
+    Option<&'a StandOff>,
     Option<&'a mut Reacts>,
     &'a mut NpcMove,
     &'a mut NpcState,
@@ -443,6 +445,7 @@ fn check_npcs(
         transform,
         mut walk,
         mut follow,
+        stand_off,
         mut reacts,
         mut wanted,
         mut state,
@@ -472,6 +475,29 @@ fn check_npcs(
                 format_args!("{entity} is left out: bad or missing {field}"),
             );
         }
+        let bad_stand_off = stand_off.and_then(StandOff::bad_field);
+        if let Some(field) = bad_stand_off {
+            warned |= warn_once(
+                &mut commands,
+                warned,
+                entity,
+                format_args!("{entity} is left out: bad or missing {field}"),
+            );
+        }
+        // A route or a follow outranks it, as a route does a follow.
+        let outranking = match (walk.is_some(), follow.is_some()) {
+            (true, _) => Some(("WalkRoute", "it walks the route")),
+            (_, true) => Some(("Follow", "it follows")),
+            _ => None,
+        };
+        if let Some((other, says)) = outranking.filter(|_| stand_off.is_some()) {
+            warned |= warn_once(
+                &mut commands,
+                warned,
+                entity,
+                format_args!("{entity} has a {other} and a StandOff: {says}"),
+            );
+        }
         // A rule names its own bad field, so it is warned about as it worded it.
         let bad_rule = reacts
             .as_ref()
@@ -496,10 +522,11 @@ fn check_npcs(
         }
         let follows = follow.is_some() && bad_follow.is_none();
         let walks = walk.is_some();
+        let stands_off = stand_off.is_some() && bad_stand_off.is_none();
         // A rule steers only while its reaction is under way: a `Reacts`
         // waiting for a look has nothing to want.
         let reacting = reacts.as_ref().is_some_and(|reacts| reacts.reacting());
-        if checked.is_err() || !(walks || follows || reacting) {
+        if checked.is_err() || !(walks || follows || stands_off || reacting) {
             *wanted = NpcMove::default();
             state.set_if_neq(NpcState::Idle);
         }

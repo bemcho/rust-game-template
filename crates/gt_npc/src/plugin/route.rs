@@ -15,7 +15,7 @@ use crate::{Route, RouteEnd, WhenBlocked};
 
 /// A walker whose [`Npc::arrival`] is `None` reaches a point within this many
 /// metres, or within its radius when that is more.
-const ARRIVAL: f32 = 0.5;
+pub(super) const ARRIVAL: f32 = 0.5;
 
 /// Walk a route. A walker waits for a body in its way, and passes on the right
 /// of one it meets head-on; [`WalkRoute::when_blocked`] says what a wait that
