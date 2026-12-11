@@ -12,6 +12,7 @@ use bevy::text::{FontSize, TextLayout};
 use draw::{draw_dialogs, hide_dialogs, light_dialogs};
 
 use super::MenuMoved;
+use super::hover::{self, HoverSystems};
 use super::keys::menu_keys;
 use super::screen::stop_pointer_events;
 use crate::dialog::{DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState};
@@ -22,6 +23,7 @@ pub struct DialogPlugin;
 
 impl Plugin for DialogPlugin {
     fn build(&self, app: &mut App) {
+        hover::ensure(app);
         app.add_message::<DialogChosen>()
             .add_message::<MenuMoved>()
             .init_resource::<DialogInputs>()
@@ -34,6 +36,7 @@ impl Plugin for DialogPlugin {
                 )
                     .chain(),
             )
+            .configure_sets(Update, HoverSystems::Track.before(DialogSystems::Draw))
             .add_systems(
                 Update,
                 (
@@ -53,6 +56,7 @@ impl Plugin for DialogPlugin {
                 hide_dialogs.before(VisibilitySystems::VisibilityPropagate),
             )
             .add_observer(hover_row)
+            .add_observer(hover_answer)
             .add_observer(click_row)
             .add_observer(click_answer)
             .add_observer(click_delete);
@@ -281,6 +285,20 @@ fn hover_row(
     }
 }
 
+/// The pointer moving over an answer button lights it, as Left and Right do:
+/// the question's two answers are a row of two, and the lit one is the cursor.
+fn hover_answer(
+    event: On<PointerMove>,
+    answers: Query<&DialogAnswer>,
+    mut inputs: ResMut<DialogInputs>,
+) {
+    if let Ok(answer) = answers.get(event.entity) {
+        inputs
+            .0
+            .push((answer.dialog, DialogInput::HoverAnswer(answer.yes)));
+    }
+}
+
 /// A primary click on a row. It bubbles up from the row and stops there, as the
 /// settings screen's clicks do.
 fn click_row(
@@ -409,10 +427,12 @@ mod tests {
     use bevy::camera::NormalizedRenderTarget;
     use bevy::picking::backend::HitData;
     use bevy::picking::events::Pointer;
+    use bevy::picking::hover::HoverMap;
     use bevy::picking::pointer::{Location, PointerId};
 
     use super::*;
     use crate::dialog::{Asked, MenuMove, Question};
+    use crate::plugin::Hoverable;
 
     /// What the dialogs said was chosen, collected every frame.
     #[derive(Resource, Default)]
@@ -831,6 +851,90 @@ mod tests {
         hover(&mut app, second);
         app.update();
         assert_eq!(moves(&mut app), [MenuMove::Hover]);
+    }
+
+    #[test]
+    fn the_pointer_over_an_answer_lights_it_and_says_hover_once() {
+        let mut app = dialog_app();
+        let asked = DialogRow {
+            confirm: Some(question()),
+            ..DialogRow::new("row")
+        };
+        let dialog = spawn_dialog(&mut app, 20, vec![asked]);
+        tap(&mut app, KeyCode::Enter);
+        moves(&mut app);
+        let answers: Vec<_> = {
+            let world = app.world_mut();
+            let mut query = world.query::<(Entity, &DialogAnswer)>();
+            query
+                .iter(world)
+                .map(|(entity, answer)| (answer.yes, entity))
+                .collect()
+        };
+        let no = answers.iter().find(|(yes, _)| !yes).expect("a no").1;
+        let yes = answers.iter().find(|(yes, _)| *yes).expect("a yes").1;
+        hover(&mut app, yes);
+        app.update();
+        assert!(moves(&mut app).is_empty(), "yes is lit already");
+        hover(&mut app, no);
+        hover(&mut app, no);
+        app.update();
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        let cursor = app.world().get::<DialogCursor>(dialog).expect("a cursor");
+        assert!(!cursor.yes_lit());
+        assert!(chosen(&app).is_empty(), "hovering answers nothing");
+    }
+
+    #[test]
+    fn the_delete_button_is_lit_while_the_pointer_is_over_it_and_ticks_once() {
+        let mut app = dialog_app();
+        let dialog = Dialog {
+            rows: vec![DialogRow {
+                delete: Some(question()),
+                ..DialogRow::new("row")
+            }],
+            delete_button: Some("Delete".into()),
+            ..default()
+        };
+        let dialog = app.world_mut().spawn(dialog).id();
+        app.update();
+        let delete = {
+            let world = app.world_mut();
+            let mut query = world.query_filtered::<(Entity, &Hoverable), With<DialogDelete>>();
+            let (entity, item) = query.single(world).expect("the delete button");
+            assert_eq!(*item, Hoverable::new(dialog, 0));
+            entity
+        };
+        let style = DialogStyle::default();
+        let colour = |app: &App| {
+            app.world()
+                .get::<BackgroundColor>(delete)
+                .expect("a colour")
+                .0
+        };
+        assert_eq!(colour(&app), style.button_background);
+        // Resting on it lights it and says nothing; moving on it ticks, once.
+        rest_on(&mut app, Some(delete));
+        assert_eq!(colour(&app), style.lit_background);
+        assert!(moves(&mut app).is_empty());
+        rest_on(&mut app, None);
+        assert_eq!(colour(&app), style.button_background);
+        hover(&mut app, delete);
+        hover(&mut app, delete);
+        app.update();
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+    }
+
+    /// The hover map says the pointer rests on `entity` (or on nothing).
+    fn rest_on(app: &mut App, entity: Option<Entity>) {
+        let mut map = app.world_mut().resource_mut::<HoverMap>();
+        map.clear();
+        if let Some(entity) = entity {
+            map.entry(PointerId::Mouse)
+                .or_default()
+                .insert(entity, hit());
+        }
+        app.update();
     }
 
     #[test]

@@ -118,6 +118,9 @@ pub enum DialogInput {
     Key(MenuKey),
     /// The pointer moved over a row.
     Hover(usize),
+    /// The pointer moved over an answer button: yes or no. It lights that
+    /// answer while a question waits, and does nothing else.
+    HoverAnswer(bool),
     /// A row was clicked.
     Click(usize),
     /// An answer button was clicked: yes or no.
@@ -216,7 +219,8 @@ impl DialogState {
             DialogInput::Key(
                 MenuKey::Left | MenuKey::Right | MenuKey::Next | MenuKey::Previous,
             )
-            | DialogInput::Answer(_) => {}
+            | DialogInput::Answer(_)
+            | DialogInput::HoverAnswer(_) => {}
         }
         None
     }
@@ -240,7 +244,7 @@ impl DialogState {
         if self.asking.is_some() && self.asking != before.asking {
             Some(MenuMove::Confirm)
         } else if (self.lit, self.yes) != (before.lit, before.yes) {
-            let hovered = matches!(input, DialogInput::Hover(_));
+            let hovered = matches!(input, DialogInput::Hover(_) | DialogInput::HoverAnswer(_));
             Some(if hovered {
                 MenuMove::Hover
             } else {
@@ -269,6 +273,10 @@ impl DialogState {
             DialogInput::Key(MenuKey::Confirm) => self.yes,
             DialogInput::Key(MenuKey::Back) | DialogInput::Click(_) => false,
             DialogInput::Answer(yes) => yes,
+            DialogInput::HoverAnswer(yes) => {
+                self.yes = yes;
+                return None;
+            }
             _ => return None,
         };
         self.asking = None;
@@ -515,6 +523,54 @@ mod tests {
         key(&mut state, &rows, MenuKey::Down);
         assert_eq!(state.lit(), 0);
         assert_eq!(key(&mut state, &rows, MenuKey::Confirm), Some(Row(0)));
+    }
+
+    fn feed_asking(state: &mut DialogState, rows: &[DialogRow], input: DialogInput) {
+        feed(state, rows, Column, input);
+    }
+
+    #[test]
+    fn the_pointer_over_an_answer_lights_it_and_says_hover_only_when_it_moved() {
+        let rows = [asking("a")];
+        let mut state = DialogState::default();
+        feed_asking(&mut state, &rows, DialogInput::Key(MenuKey::Confirm));
+        assert!(state.yes_lit(), "asked: yes first");
+        let moved = |state: &mut DialogState, yes| {
+            let before = *state;
+            let input = DialogInput::HoverAnswer(yes);
+            let choice = feed(state, &rows, Column, input);
+            assert_eq!(choice, None, "a hover answers nothing");
+            state.moved(&before, input, choice)
+        };
+        assert_eq!(moved(&mut state, true), None, "yes is lit already");
+        assert_eq!(moved(&mut state, false), Some(MenuMove::Hover));
+        assert!(!state.yes_lit());
+        assert_eq!(moved(&mut state, false), None, "the same answer again");
+        assert_eq!(moved(&mut state, true), Some(MenuMove::Hover));
+        assert_eq!(state.asking(), Some((0, Asked::Pick)), "still asking");
+    }
+
+    #[test]
+    fn the_pointer_over_an_answer_while_nothing_is_asked_does_nothing() {
+        let rows = plain_rows(2);
+        let mut state = DialogState::default();
+        let before = state;
+        let input = DialogInput::HoverAnswer(false);
+        assert_eq!(feed(&mut state, &rows, Column, input), None);
+        assert_eq!(state, before);
+        assert_eq!(state.moved(&before, input, None), None);
+    }
+
+    #[test]
+    fn a_row_hovered_while_a_question_waits_lights_nothing() {
+        let rows = [asking("a"), plain("b")];
+        let mut state = DialogState::default();
+        feed_asking(&mut state, &rows, DialogInput::Key(MenuKey::Confirm));
+        let before = state;
+        let input = DialogInput::Hover(1);
+        assert_eq!(feed(&mut state, &rows, Column, input), None);
+        assert_eq!(state, before);
+        assert_eq!(state.moved(&before, input, None), None);
     }
 
     #[test]

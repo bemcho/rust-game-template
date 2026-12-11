@@ -6,6 +6,8 @@ mod audio;
 #[cfg(feature = "screen")]
 mod dialog;
 mod display;
+#[cfg(feature = "screen")]
+mod hover;
 mod keys;
 mod menu_sound;
 #[cfg(feature = "screen")]
@@ -43,6 +45,8 @@ use display::{
 pub use display::{
     KeepDisplay, PendingDisplay, RevertDisplay, SetDisplay, display_choices, startup_window,
 };
+#[cfg(feature = "screen")]
+pub use hover::{HoverItem, HoverPlugin, HoverSystems, Hoverable};
 pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name, menu_keys};
 use keys::{binding_name, parse_binding};
 pub use menu_sound::{MenuSoundPlugin, MenuSoundSystems, MenuSounds};

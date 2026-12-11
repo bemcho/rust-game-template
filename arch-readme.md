@@ -373,14 +373,33 @@ faster per query, and the two can differ in the last bit on the same function
   Apply; volumes are heard at once, and Back puts back what was not applied.
 - **The focus moved: `MenuMoved { kind: MenuMove }`**, for a cue or a flash of
   your own. `Step` is a key lighting another row (a dialog's other answer too),
-  `Hover` the pointer lighting another row of a dialog, `Tab` the settings
-  screen showing another tab, `Confirm` Enter or a click that picked a row,
+  `Hover` the pointer moving onto another row or answer of a dialog or row of
+  the settings screen, or onto a tab, a value's arrow, a Reset, a dialog's
+  delete button or any game node that wears `Hoverable` (see below), `Tab` the
+  settings screen showing another tab, `Confirm` Enter or a click that picked a row,
   answered yes or asked a question, `Back` Escape or a no. It is written by the
   screen's rows and tabs (keys and clicks; a changed value of the selected row
   writes nothing) and by the dialogs, only when the lit row, the lit answer or
   the tab really changed (a wrapping list moves, the end of a row of buttons
   does not), and never in the frame a menu opens or for a dialog under the top
   one. Nothing here plays.
+- **Hover: the pointer lights and ticks every clickable item.** Rows and
+  answers that a cursor lights (a dialog's rows and its two answers, the
+  settings screen's rows) move that cursor when the pointer *moves* onto them
+  (`PointerMove`, not `PointerOver`: a menu drawn again under a resting pointer
+  must not take the light from the keys), so one item per list stays lit. The
+  items with no cursor (the screen's tabs, arrows and Resets, a dialog's
+  delete button, and a game's own: add `Hoverable { owner, slot, live }` to the
+  node; `owner` is the menu, `slot` which item, stable across redraws) are lit
+  while `HoverItem::is_over(item)` says so: it is read each frame from picking's
+  `HoverMap` (the topmost node only, so a layer above hides what is under it),
+  and painted by the menu (`.after(HoverSystems::Track)`; a game paints its
+  own). A move onto a new item writes one `Hover`; the pointer going on over it,
+  or an item drawn again or appearing under a resting pointer, writes nothing.
+  Hovering a tab moves no selection and shows no tab; an item that is lit
+  already (the shown tab) is `live: false`: it neither lights nor ticks. The
+  module is part of the `screen` feature (it needs picking). While the screen awaits a
+  key, and while a dialog asks, nothing under it is lit or ticks.
 - **A sound for every move: `MenuSoundPlugin`** (opt-in, added by the game; it
   needs `SettingsPlugin`). The crate cannot depend on the crate that makes the
   sounds, so the game inserts `MenuSounds { tick, confirm }` (handles to its own

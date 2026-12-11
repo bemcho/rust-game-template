@@ -8,7 +8,7 @@ use super::{
     DialogStyle, DialogTitle, TextLook,
 };
 use crate::dialog::{Asked, DialogDirection, DialogRow, Question};
-use crate::plugin::SettingsOpen;
+use crate::plugin::{HoverItem, Hoverable, SettingsOpen};
 
 /// What a dialog's children show of its question: put on the root when they
 /// were built, so that a question opening or closing builds them again.
@@ -171,7 +171,10 @@ fn spawn_buttons(
         } else if let Some(word) = &dialog.delete_button
             && dialog.rows.iter().any(|row| row.delete.is_some())
         {
-            spawn_button(buttons, DialogDelete { dialog: root }, word, style);
+            // Hovering lights it: it has no cursor of its own, and the row it
+            // deletes stays lit.
+            let delete = (DialogDelete { dialog: root }, Hoverable::new(root, 0));
+            spawn_button(buttons, delete, word, style);
         }
     });
 }
@@ -200,14 +203,33 @@ fn text(content: &str, look: &TextLook, style: &DialogStyle) -> impl Bundle {
     (Text::new(content), font, TextColor(look.color), look.layout)
 }
 
-/// Lights the row under the cursor and the lit answer; the others wear their
-/// own background. Nothing is rebuilt, and a background that is right is not
-/// written.
+/// The delete button, which the pointer lights.
+type DeleteButton = (
+    &'static DialogDelete,
+    &'static Hoverable,
+    &'static mut BackgroundColor,
+);
+
+/// Lights the row under the cursor and the lit answer, and the delete button
+/// while the pointer is over it; the others wear their own background. Nothing
+/// is rebuilt, and a background that is right is not written.
 pub(super) fn light_dialogs(
     dialogs: Query<(&DialogCursor, &DialogStyle)>,
+    hover: Res<HoverItem>,
     mut rows: Query<(&DialogRowNode, &mut BackgroundColor)>,
     mut answers: Query<(&DialogAnswer, &mut BackgroundColor), Without<DialogRowNode>>,
+    mut deletes: Query<DeleteButton, (Without<DialogRowNode>, Without<DialogAnswer>)>,
 ) {
+    for (delete, item, mut background) in &mut deletes {
+        if let Ok((_, style)) = dialogs.get(delete.dialog) {
+            let color = if hover.is_over(*item) {
+                style.lit_background
+            } else {
+                style.button_background
+            };
+            background.set_if_neq(BackgroundColor(color));
+        }
+    }
     for (node, mut background) in &mut rows {
         if let Ok((cursor, style)) = dialogs.get(node.dialog) {
             let lit = node.row == cursor.lit();

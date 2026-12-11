@@ -14,12 +14,13 @@ use bevy::ui::FocusPolicy;
 use bevy::window::{Monitor, OnMonitor, PrimaryMonitor, PrimaryWindow};
 
 use super::display::window_monitor;
+use super::hover::{self, HoverSystems};
 use super::{
-    Binding, Bindings, Capture, CaptureStart, KeepDisplay, MenuMoved, OpenSettings, PendingDisplay,
-    Rebind, RevertDisplay, SetDisplay, SetPreset, SetVolume, Settings, SettingsClosed,
-    SettingsOpen, display_choices, display_name, menu_keys,
+    Binding, Bindings, Capture, CaptureStart, HoverItem, Hoverable, KeepDisplay, MenuMoved,
+    OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay, SetPreset, SetVolume,
+    Settings, SettingsClosed, SettingsOpen, display_choices, display_name, menu_keys,
 };
-use crate::dialog::MenuKey;
+use crate::dialog::{MenuKey, MenuMove};
 use crate::menu::{
     DisplayChoices, Effect, Focus, Menu, MenuInput, MenuTexts, Row, RowKind, Tab, moved,
 };
@@ -207,6 +208,8 @@ struct Screen<A: Send + Sync + 'static> {
     capture: Option<CaptureStart>,
     /// The buttons clicked since the screen last ran.
     clicked: Vec<Target>,
+    /// The buttons the pointer moved over since the screen last ran.
+    hovered: Vec<Target>,
     /// Whether the menu shows Keep and Revert.
     confirming: bool,
     redraw: bool,
@@ -229,6 +232,15 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
     fn focus_moved(&mut self, before: Focus, after: Focus) {
         if let Some(kind) = moved(before, after) {
             self.focus.write(MenuMoved { kind });
+        }
+    }
+
+    /// The same for the pointer: a row it lit is a hover, not a step.
+    fn hover_moved(&mut self, before: Focus, after: Focus) {
+        if moved(before, after).is_some() {
+            self.focus.write(MenuMoved {
+                kind: MenuMove::Hover,
+            });
         }
     }
 
@@ -260,8 +272,10 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
 
 /// Adds the screen for the game's actions `A`.
 pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: ScreenStyle) {
+    hover::ensure(app);
     app.insert_resource(style)
         .add_observer(note_click::<A>)
+        .add_observer(note_hover::<A>)
         .add_observer(close_screen::<A>)
         .add_systems(
             PreUpdate,
@@ -269,7 +283,14 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: Sc
         )
         .add_systems(
             Update,
-            (open_screen::<A>, run_screen::<A>, draw_screen::<A>).chain(),
+            (
+                open_screen::<A>,
+                run_screen::<A>,
+                draw_screen::<A>,
+                light_hover::<A>,
+            )
+                .chain()
+                .after(HoverSystems::Track),
         );
 }
 
@@ -317,6 +338,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         has_keys: true,
         capture: None,
         clicked: Vec::new(),
+        hovered: Vec::new(),
         confirming: false,
         redraw: true,
     });
@@ -360,6 +382,22 @@ fn note_click<A: Send + Sync + 'static>(
         && let Some(mut screen) = screen
     {
         screen.clicked.push(target);
+    }
+}
+
+/// Notes the pointer moving over a button, for `run_screen`. It bubbles up from
+/// a label, and from an arrow to its row: each is noted, the row's last.
+/// Moving, not entering: a row drawn again under a resting pointer must not
+/// take the selection from the keys.
+fn note_hover<A: Send + Sync + 'static>(
+    event: On<PointerMove>,
+    targets: Query<&Target>,
+    screen: Option<ResMut<Screen<A>>>,
+) {
+    if let Ok(&target) = targets.get(event.entity)
+        && let Some(mut screen) = screen
+    {
+        screen.hovered.push(target);
     }
 }
 
@@ -408,6 +446,7 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
     }
     // Taken first: a click the screen does not act on now is dropped.
     let clicked = std::mem::take(&mut screen.clicked);
+    let hovered = std::mem::take(&mut screen.hovered);
     if std::mem::take(&mut screen.just_opened) {
         return;
     }
@@ -426,6 +465,19 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         let effects = screen.menu.captured(binding);
         carry_out(screen, effects, &mut outbox, &mut commands);
         return;
+    }
+    // The pointer first: it lights the row it is over, and a key or click of
+    // this frame then goes on from there. A tab and a small button say their
+    // own tick (they are `Hoverable`), so the row they sit in stays silent.
+    let own_tick = hovered.iter().any(|target| target.has_own_tick());
+    for row in hovered.into_iter().filter_map(Target::row) {
+        let before = screen.menu.focus();
+        screen.menu.input(MenuInput::Select(row));
+        let after = screen.menu.focus();
+        if !own_tick {
+            outbox.hover_moved(before, after);
+        }
+        screen.redraw |= before != after;
     }
     let typed = if screen.has_keys {
         key_inputs(&keys)
@@ -469,6 +521,32 @@ fn key_inputs(keys: &ButtonInput<KeyCode>) -> Vec<MenuInput> {
 }
 
 impl Target {
+    /// The row a button belongs to; a tab belongs to none.
+    fn row(self) -> Option<usize> {
+        match self {
+            Target::Tab(_) => None,
+            Target::Row(row) | Target::Step { row, .. } | Target::Reset(row) => Some(row),
+        }
+    }
+
+    /// Whether the button ticks by itself, as a [`Hoverable`].
+    fn has_own_tick(self) -> bool {
+        !matches!(self, Target::Row(_))
+    }
+
+    /// Which item of the screen a button is, for the hover: a different number
+    /// for each. The tabs take the first slots, the rows' buttons follow.
+    /// (A row is never hoverable: its lit look is the selection.)
+    fn slot(self) -> u32 {
+        let tabs = Tab::ALL.len() as u32;
+        match self {
+            Target::Tab(one) => Tab::ALL.iter().position(|&tab| tab == one).unwrap_or(0) as u32,
+            Target::Step { row, forward } => tabs + row as u32 * 4 + u32::from(forward),
+            Target::Reset(row) => tabs + row as u32 * 4 + 2,
+            Target::Row(row) => tabs + row as u32 * 4 + 3,
+        }
+    }
+
     fn inputs(self) -> Vec<MenuInput> {
         match self {
             Target::Tab(tab) => vec![MenuInput::Tab(tab)],
@@ -602,6 +680,11 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     let Some(mut screen) = screen else {
         return;
     };
+    // While a key is awaited the buttons are not hovered, and tick nothing.
+    let hover = Hovering {
+        root: screen.root,
+        live: screen.capture.is_none(),
+    };
     let note = note(&screen, &style.texts, pending.as_deref());
     if let Ok(mut text) = texts.get_mut(screen.note)
         && text.0 != note
@@ -616,10 +699,10 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         .entity(screen.body)
         .despawn_children()
         .with_children(|body| {
-            spawn_tabs(body, &menu.tabs(), menu.tab(), &style);
+            spawn_tabs(body, &menu.tabs(), menu.tab(), &style, hover);
             let selected = menu.selected();
             for (index, row) in menu.rows().into_iter().enumerate() {
-                spawn_row(body, index, row, index == selected, &style);
+                spawn_row(body, index, row, index == selected, &style, hover);
             }
         });
 }
@@ -708,7 +791,63 @@ pub(super) fn stop_pointer_events(root: &mut EntityCommands) {
         .observe(|mut scroll: On<PointerScroll>| scroll.propagate(false));
 }
 
-fn spawn_tabs(body: &mut ChildSpawnerCommands, tabs: &[Tab], shown: Tab, style: &ScreenStyle) {
+/// What the small buttons need of the hover when they are drawn: whose they
+/// are, and whether they are live (not while a key is awaited). The painting is
+/// `light_hover`'s, every frame.
+#[derive(Clone, Copy)]
+struct Hovering {
+    root: Entity,
+    live: bool,
+}
+
+impl Hovering {
+    fn item(self, target: Target) -> Hoverable {
+        Hoverable {
+            live: self.live,
+            ..Hoverable::new(self.root, target.slot())
+        }
+    }
+}
+
+/// A small button's text: the selected colour while lit, else its own.
+fn small_color(lit: bool, plain: Color, style: &ScreenStyle) -> Color {
+    if lit { style.selected } else { plain }
+}
+
+/// Lights the tabs and small buttons under the pointer, and puts the others
+/// back; the rows are lit by the selection. Runs after the draw in the same
+/// frame, so a button drawn again under the pointer is never seen dim.
+fn light_hover<A: Copy + Eq + Send + Sync + 'static>(
+    screen: Option<Res<Screen<A>>>,
+    hover: Res<HoverItem>,
+    style: Res<ScreenStyle>,
+    buttons: Query<(&Target, &Hoverable, &Children)>,
+    mut labels: Query<&mut TextColor>,
+) {
+    let Some(screen) = screen else {
+        return;
+    };
+    for (&target, item, children) in &buttons {
+        let plain = match target {
+            Target::Tab(tab) if tab == screen.menu.tab() => style.selected,
+            _ => style.dim,
+        };
+        let wanted = small_color(hover.is_over(*item), plain, &style);
+        for &child in children {
+            if let Ok(mut color) = labels.get_mut(child) {
+                color.set_if_neq(TextColor(wanted));
+            }
+        }
+    }
+}
+
+fn spawn_tabs(
+    body: &mut ChildSpawnerCommands,
+    tabs: &[Tab],
+    shown: Tab,
+    style: &ScreenStyle,
+    hover: Hovering,
+) {
     let line = Node {
         column_gap: px(style.font_size),
         margin: UiRect::bottom(px(style.row_gap)),
@@ -716,10 +855,17 @@ fn spawn_tabs(body: &mut ChildSpawnerCommands, tabs: &[Tab], shown: Tab, style: 
     };
     body.spawn(line).with_children(|line| {
         for &tab in tabs {
+            let target = Target::Tab(tab);
             let (color, underline) = if tab == shown {
                 (style.selected, style.selected)
             } else {
                 (style.dim, Color::NONE)
+            };
+            // The shown tab is lit already: hovering it changes nothing, so it
+            // neither ticks nor lights.
+            let item = Hoverable {
+                live: hover.live && tab != shown,
+                ..hover.item(target)
             };
             // Every tab has the border's room, so switching moves nothing.
             let button = Node {
@@ -730,8 +876,11 @@ fn spawn_tabs(body: &mut ChildSpawnerCommands, tabs: &[Tab], shown: Tab, style: 
                 bottom: underline,
                 ..BorderColor::DEFAULT
             };
-            line.spawn((Target::Tab(tab), button, border))
-                .with_child(label(style.texts.tab(tab), color, style));
+            line.spawn((target, item, button, border)).with_child(label(
+                style.texts.tab(tab),
+                color,
+                style,
+            ));
         }
     });
 }
@@ -744,6 +893,7 @@ fn spawn_row(
     row: Row,
     selected: bool,
     style: &ScreenStyle,
+    hover: Hovering,
 ) {
     if row.kind == RowKind::Header {
         body.spawn(label(row.label, style.dim, style));
@@ -768,14 +918,11 @@ fn spawn_row(
     };
     let step = |forward| {
         let arrow = if forward { ">" } else { "<" };
-        click_target(
-            Target::Step {
-                row: index,
-                forward,
-            },
-            arrow,
-            style,
-        )
+        let target = Target::Step {
+            row: index,
+            forward,
+        };
+        click_target(target, arrow, style, hover)
     };
     body.spawn((Target::Row(index), line, BackgroundColor(band)))
         .with_children(|line| {
@@ -787,7 +934,8 @@ fn spawn_row(
                 }
                 RowKind::Action => {
                     let binding = label(row.value, color, style);
-                    let reset = click_target(Target::Reset(index), &style.texts.reset, style);
+                    let reset =
+                        click_target(Target::Reset(index), &style.texts.reset, style, hover);
                     line.spawn((right, children![binding, reset]));
                 }
                 RowKind::Header | RowKind::Button => {}
@@ -796,8 +944,17 @@ fn spawn_row(
 }
 
 /// A small button beside a value.
-fn click_target(target: Target, text: &str, style: &ScreenStyle) -> impl Bundle + use<> {
-    (target, children![label(text, style.dim, style)])
+fn click_target(
+    target: Target,
+    text: &str,
+    style: &ScreenStyle,
+    hover: Hovering,
+) -> impl Bundle + use<> {
+    (
+        target,
+        hover.item(target),
+        children![label(text, style.dim, style)],
+    )
 }
 
 fn label(
@@ -833,6 +990,7 @@ mod tests {
     use bevy::picking::DefaultPickingPlugins;
     use bevy::picking::backend::HitData;
     use bevy::picking::events::Pointer;
+    use bevy::picking::hover::HoverMap;
     use bevy::picking::pointer::{Location, PointerId};
     use bevy::text::TextPlugin;
     use bevy::ui::{UiGlobalTransform, UiPlugin};
@@ -1189,6 +1347,211 @@ mod tests {
         assert_eq!(moves(&mut app), [MenuMove::Tab]);
         click(&mut app, Target::Tab(Tab::Graphics));
         assert!(moves(&mut app).is_empty());
+    }
+
+    /// The pointer moving over the button with this target, as picking reports
+    /// it, and a frame.
+    fn hover(app: &mut App, target: Target) {
+        let entity = button(app, target);
+        move_over(app, entity);
+        app.update();
+    }
+
+    fn move_over(app: &mut App, entity: Entity) {
+        let nowhere = NormalizedRenderTarget::None {
+            width: 0,
+            height: 0,
+        };
+        let location = Location {
+            target: nowhere,
+            position: Vec2::ZERO,
+        };
+        app.world_mut().trigger(PointerMove {
+            entity,
+            pointer: Pointer::new(PointerId::Mouse, location),
+            hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+            delta: Vec2::ONE,
+        });
+    }
+
+    /// The hover map says the pointer rests on the button with this target
+    /// (or on nothing), and a frame.
+    fn rest_on(app: &mut App, target: Option<Target>) {
+        let entity = target.map(|target| button(app, target));
+        let mut map = app.world_mut().resource_mut::<HoverMap>();
+        map.clear();
+        if let Some(entity) = entity {
+            let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+            map.entry(PointerId::Mouse).or_default().insert(entity, hit);
+        }
+        app.update();
+    }
+
+    /// The colour of a button's label.
+    fn label_colour(app: &mut App, target: Target) -> Color {
+        let button = button(app, target);
+        let label = app.world().get::<Children>(button).expect("a label")[0];
+        app.world().get::<TextColor>(label).expect("a text").0
+    }
+
+    #[test]
+    fn the_pointer_over_another_row_lights_it_and_says_hover_once() {
+        let scratch = Scratch::new("the_pointer_over_another_row_lights_it_and_says_hover_once");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        assert_eq!(banded(&mut app), [0]);
+        hover(&mut app, Target::Row(2));
+        hover(&mut app, Target::Row(2));
+        assert_eq!(banded(&mut app), [2]);
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        // The row it was on already, and the key that takes the light back.
+        hover(&mut app, Target::Row(2));
+        assert!(moves(&mut app).is_empty());
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(banded(&mut app), [3]);
+        assert_eq!(moves(&mut app), [MenuMove::Step]);
+    }
+
+    #[test]
+    fn the_pointer_over_an_arrow_lights_its_row_and_the_arrow() {
+        let scratch = Scratch::new("the_pointer_over_an_arrow_lights_its_row_and_the_arrow");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let arrow = Target::Step {
+            row: 1,
+            forward: true,
+        };
+        let style = ScreenStyle::default();
+        assert_eq!(label_colour(&mut app, arrow), style.dim);
+        // Bubbling as picking does: the arrow, then the row round it. One tick.
+        let (arrow_node, row_node) = (button(&mut app, arrow), button(&mut app, Target::Row(1)));
+        move_over(&mut app, arrow_node);
+        move_over(&mut app, row_node);
+        rest_on(&mut app, Some(arrow));
+        assert_eq!(banded(&mut app), [1]);
+        assert_eq!(label_colour(&mut app, arrow), style.selected);
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        // Off it, the arrow is dim again; the row stays lit.
+        rest_on(&mut app, None);
+        assert_eq!(label_colour(&mut app, arrow), style.dim);
+        assert_eq!(banded(&mut app), [1]);
+    }
+
+    #[test]
+    fn a_tab_under_the_pointer_is_lit_says_hover_and_stays_the_shown_tab() {
+        let scratch =
+            Scratch::new("a_tab_under_the_pointer_is_lit_says_hover_and_stays_the_shown_tab");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let style = ScreenStyle::default();
+        let audio = Target::Tab(Tab::Audio);
+        assert_eq!(label_colour(&mut app, audio), style.dim);
+        hover(&mut app, audio);
+        rest_on(&mut app, Some(audio));
+        assert_eq!(label_colour(&mut app, audio), style.selected);
+        // Hovering shows nothing else: the underline and the rows stay.
+        assert_eq!(underlined(&mut app), [Tab::Display]);
+        assert_eq!(banded(&mut app), [0]);
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        // Another tab: the first goes dim, the second ticks.
+        let graphics = Target::Tab(Tab::Graphics);
+        hover(&mut app, graphics);
+        rest_on(&mut app, Some(graphics));
+        assert_eq!(label_colour(&mut app, audio), style.dim);
+        assert_eq!(label_colour(&mut app, graphics), style.selected);
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+    }
+
+    #[test]
+    fn every_button_of_the_screen_is_a_different_item() {
+        let mut slots = std::collections::HashSet::new();
+        let mut count = 0;
+        for tab in Tab::ALL {
+            count += 1;
+            slots.insert(Target::Tab(tab).slot());
+        }
+        for row in 0..8 {
+            for target in [
+                Target::Step {
+                    row,
+                    forward: false,
+                },
+                Target::Step { row, forward: true },
+                Target::Reset(row),
+                Target::Row(row),
+            ] {
+                count += 1;
+                slots.insert(target.slot());
+            }
+        }
+        assert_eq!(slots.len(), count, "a slot is used twice");
+    }
+
+    #[test]
+    fn the_shown_tab_neither_lights_nor_ticks_under_the_pointer() {
+        let scratch = Scratch::new("the_shown_tab_neither_lights_nor_ticks_under_the_pointer");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let style = ScreenStyle::default();
+        let shown = Target::Tab(Tab::Display);
+        hover(&mut app, shown);
+        rest_on(&mut app, Some(shown));
+        assert_eq!(label_colour(&mut app, shown), style.selected);
+        assert_eq!(underlined(&mut app), [Tab::Display]);
+        assert!(moves(&mut app).is_empty());
+        // Another tab is a change: it ticks, and the shown one still says nothing.
+        let audio = Target::Tab(Tab::Audio);
+        hover(&mut app, audio);
+        rest_on(&mut app, Some(audio));
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+    }
+
+    #[test]
+    fn a_button_drawn_again_under_the_resting_pointer_stays_lit_and_ticks_nothing() {
+        let scratch = Scratch::new("a_button_drawn_again_under_the_resting_pointer_stays_lit");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let arrow = Target::Step {
+            row: 0,
+            forward: true,
+        };
+        rest_on(&mut app, Some(arrow));
+        moves(&mut app);
+        // A click on it changes the value, and the rows are built again.
+        click(&mut app, arrow);
+        let rebuilt = button(&mut app, arrow);
+        rest_on(&mut app, Some(arrow));
+        assert_eq!(
+            label_colour(&mut app, arrow),
+            ScreenStyle::default().selected
+        );
+        move_over(&mut app, rebuilt);
+        app.update();
+        assert!(
+            !moves(&mut app).contains(&MenuMove::Hover),
+            "the same button"
+        );
+    }
+
+    #[test]
+    fn nothing_is_lit_or_ticked_while_a_key_is_awaited() {
+        let scratch = Scratch::new("nothing_is_lit_or_ticked_while_a_key_is_awaited");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        tap(&mut app, KeyCode::Tab);
+        tap(&mut app, KeyCode::Tab);
+        tap(&mut app, KeyCode::Tab);
+        // The Controls tab: Enter on its first binding waits for a key.
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        moves(&mut app);
+        let before = banded(&mut app);
+        hover(&mut app, Target::Row(3));
+        hover(&mut app, Target::Tab(Tab::Display));
+        assert_eq!(banded(&mut app), before, "the selection stays");
+        assert!(moves(&mut app).is_empty());
+        let screen = app.world().resource::<Screen<TestAction>>();
+        assert!(screen.capture.is_some(), "still waiting");
     }
 
     #[test]
