@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
+use bevy::text::{FontSize, FontSource};
 use bevy::ui::UiSystems;
 
 use super::HudSystems;
@@ -15,7 +16,7 @@ use crate::notice::{alpha, tick};
 ///
 /// Every write restarts it, the same text included, so write only when there is
 /// something to say (`set_if_neq` does not restart it). Empty text hides it at
-/// once. It shows at the alpha its `TextColor` had when it was spawned; child
+/// once. It shows at the alpha set by the spawn or by [`NoticeStyle`]; child
 /// text spans and shadows do not fade. It runs on `Time`, so a pause holds it.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 #[require(Text, Visibility::Hidden, Pickable::IGNORE)]
@@ -35,6 +36,16 @@ impl Default for Notice {
     }
 }
 
+/// Optional text overrides applied when a notice is added, before it fades.
+#[derive(Resource, Default)]
+pub struct NoticeStyle {
+    pub font: Option<Handle<Font>>,
+    /// Font size in pixels.
+    pub font_size: Option<f32>,
+    /// Text color, including its initial alpha.
+    pub text: Option<Color>,
+}
+
 #[derive(Component)]
 struct NoticeState {
     /// The alpha of a shown notice.
@@ -46,7 +57,7 @@ struct NoticeState {
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,
-        (keep_alpha, restart, run_down)
+        (prepare_notices, restart, run_down)
             .chain()
             .in_set(HudSystems::Notices)
             .before(UiSystems::Prepare)
@@ -54,8 +65,21 @@ pub(super) fn plugin(app: &mut App) {
     );
 }
 
-fn keep_alpha(mut commands: Commands, notices: Query<(Entity, &TextColor), Added<Notice>>) {
-    for (entity, color) in &notices {
+fn prepare_notices(
+    mut commands: Commands,
+    style: Res<NoticeStyle>,
+    mut notices: Query<(Entity, &mut TextFont, &mut TextColor), Added<Notice>>,
+) {
+    for (entity, mut font, mut color) in &mut notices {
+        if let Some(handle) = &style.font {
+            font.font = FontSource::Handle(handle.clone());
+        }
+        if let Some(size) = style.font_size {
+            font.font_size = FontSize::Px(size);
+        }
+        if let Some(ink) = style.text {
+            color.set_if_neq(TextColor(ink));
+        }
         commands.entity(entity).insert(NoticeState {
             full: color.0.alpha(),
             left: 0.0,
@@ -104,16 +128,29 @@ mod tests {
     const FRAME: Duration = Duration::from_millis(250);
 
     fn app_with(text: &str) -> (App, Entity) {
+        app_with_style(
+            text,
+            TextFont::default(),
+            Color::srgba(1.0, 1.0, 1.0, 0.8),
+            None,
+        )
+    }
+
+    fn app_with_style(
+        text: &str,
+        font: TextFont,
+        color: Color,
+        style: Option<NoticeStyle>,
+    ) -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, HudPlugin))
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        if let Some(style) = style {
+            app.insert_resource(style);
+        }
         let notice = app
             .world_mut()
-            .spawn((
-                Notice::default(),
-                Text::new(text),
-                TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
-            ))
+            .spawn((Notice::default(), Text::new(text), font, TextColor(color)))
             .id();
         // The first update's time step is zero; every later one is `FRAME`.
         app.update();
@@ -141,6 +178,63 @@ mod tests {
 
     fn shown_alpha(app: &App, notice: Entity) -> f32 {
         app.world().get::<TextColor>(notice).unwrap().0.alpha()
+    }
+
+    fn assert_styled_notice_fade(
+        mut app: App,
+        notice: Entity,
+        expected_font: TextFont,
+        expected_ink: Color,
+    ) {
+        let assert_look = |app: &App, factor: f32| {
+            let font = app.world().get::<TextFont>(notice).unwrap();
+            let ink = app.world().get::<TextColor>(notice).unwrap().0;
+            assert_eq!(font.font, expected_font.font);
+            assert_eq!(font.font_size, expected_font.font_size);
+            assert_eq!(ink.with_alpha(1.0), expected_ink.with_alpha(1.0));
+            assert!((ink.alpha() - expected_ink.alpha() * factor).abs() < 1e-5);
+        };
+        assert_look(&app, 1.0);
+        run(&mut app, 3.25);
+        assert_look(&app, 0.5);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        write(&mut app, notice, "Ready again");
+        app.update();
+        assert_look(&app, 1.0);
+    }
+
+    fn caller_look() -> (TextFont, Color) {
+        let font = bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000001");
+        (
+            TextFont::from_font_size(FontSize::Px(19.0)).with_font(font),
+            Color::srgba(0.2, 0.5, 0.9, 0.8),
+        )
+    }
+
+    #[test]
+    fn notice_style_default_preserves_caller_text() {
+        let (font, ink) = caller_look();
+        let (app, notice) = app_with_style("Ready", font.clone(), ink, None);
+        assert_styled_notice_fade(app, notice, font, ink);
+    }
+
+    #[test]
+    fn notice_style_overrides_text_before_fade() {
+        let (caller_font, caller_ink) = caller_look();
+        let font = bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000002");
+        let ink = Color::srgba(0.9, 0.7, 0.2, 0.6);
+        let style = NoticeStyle {
+            font: Some(font.clone()),
+            font_size: Some(23.0),
+            text: Some(ink),
+        };
+        let (app, notice) = app_with_style("Ready", caller_font, caller_ink, Some(style));
+        assert_styled_notice_fade(
+            app,
+            notice,
+            TextFont::from_font_size(FontSize::Px(23.0)).with_font(font),
+            ink,
+        );
     }
 
     #[test]

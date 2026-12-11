@@ -4,8 +4,13 @@
 
 mod draw;
 
+use std::sync::{Arc, LazyLock};
+
+use bevy::asset::StrongHandle;
 use bevy::camera::visibility::VisibilitySystems;
+use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::schedule::common_conditions::any_with_component;
+use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
 
@@ -26,6 +31,7 @@ impl Plugin for DialogPlugin {
         hover::ensure(app);
         app.add_message::<DialogChosen>()
             .add_message::<MenuMoved>()
+            .init_resource::<DialogDefaults>()
             .init_resource::<DialogInputs>()
             .configure_sets(
                 Update,
@@ -83,6 +89,8 @@ pub enum DialogSystems {
 
 /// A dialog: a list of rows and the questions they ask. Spawn it to open the
 /// dialog, despawn it to close it; put your own markers on the same entity.
+/// Its required [`DialogStyle`] picks up [`DialogDefaults`] before spawn
+/// observers run. A style supplied with the dialog takes precedence.
 /// The root's `Node`, `GlobalZIndex` and `BackgroundColor` are the crate's, and
 /// so are its children: they are built again whenever the dialog changes, and
 /// any child of your own is despawned with them.
@@ -91,7 +99,7 @@ pub enum DialogSystems {
 /// opened it would pick its first row: spawn it from a system that runs after
 /// [`DialogSystems::Keys`], or a frame after the press.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
-#[require(Node, DialogCursor, DialogStyle)]
+#[require(ImplicitDialogStyle, Node, DialogCursor, DialogStyle = DialogStyle::required())]
 pub struct Dialog {
     pub title: String,
     /// Shown under the title or under the list, as [`DialogStyle::hint_under_title`]
@@ -103,6 +111,10 @@ pub struct Dialog {
     /// deleted. `None`: no button row of its own (the Delete key still asks).
     pub delete_button: Option<String>,
 }
+
+/// Style copied when a dialog opens without its own style component.
+#[derive(Resource, Default)]
+pub struct DialogDefaults(pub DialogStyle);
 
 /// A dialog's cursor and the question it waits on. Insert one to open a dialog
 /// on another row than the first.
@@ -138,6 +150,12 @@ pub struct DialogStyle {
     pub panel_background: Color,
     /// `None` is Bevy's default font.
     pub font: Option<Handle<Font>>,
+    /// The title font. Falls back to the body font when absent.
+    pub heading_font: Option<Handle<Font>>,
+    /// The answer and delete button font. Falls back to the body font when absent.
+    pub button_font: Option<Handle<Font>>,
+    /// The font for ASCII digits in row details. Falls back to the body font when absent.
+    pub mono_font: Option<Handle<Font>>,
     pub title: TextLook,
     pub hint: TextLook,
     /// The hint goes under the title; else under the list.
@@ -149,6 +167,8 @@ pub struct DialogStyle {
     pub row_background: Color,
     /// The lit row, and the lit answer.
     pub lit_background: Color,
+    /// Text color on lit rows and buttons. Falls back to their usual text colors.
+    pub lit_text: Option<Color>,
     pub row_text: TextLook,
     /// The text of a row that picks nothing.
     pub dim: Color,
@@ -161,6 +181,54 @@ pub struct DialogStyle {
     pub button_border: Color,
     pub button_background: Color,
     pub button_text: TextLook,
+}
+
+#[derive(Component, Default)]
+#[component(on_add = resolve_dialog_defaults)]
+struct ImplicitDialogStyle;
+
+// Bevy skips the style constructor if a style was supplied or already exists.
+// Use a private handle's allocation to identify the constructed value. Other
+// font handles can share its asset ID, so compare allocation identity instead.
+static IMPLICIT_STYLE_TAG: LazyLock<Arc<StrongHandle>> = LazyLock::new(|| {
+    let Handle::Strong(tag) = Assets::<Font>::default().reserve_handle() else {
+        unreachable!("reserving a handle returns a strong handle");
+    };
+    tag
+});
+
+impl DialogStyle {
+    fn required() -> Self {
+        Self {
+            mono_font: Some(Handle::Strong(Arc::clone(&IMPLICIT_STYLE_TAG))),
+            ..default()
+        }
+    }
+}
+
+fn resolve_dialog_defaults(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
+    // Drop the marker so a later dialog insertion can resolve a new style.
+    world
+        .commands()
+        .entity(entity)
+        .try_remove::<ImplicitDialogStyle>();
+    let style = world.get::<DialogStyle>(entity).unwrap();
+    let Some(Handle::Strong(font)) = &style.mono_font else {
+        return;
+    };
+    if !Arc::ptr_eq(font, &IMPLICIT_STYLE_TAG) {
+        return;
+    }
+    let defaults = world
+        .get_resource::<DialogDefaults>()
+        .map(|defaults| defaults.0.clone());
+    // The style is already present, and Add/Insert observers run after add hooks.
+    let mut style = world.get_mut::<DialogStyle>(entity).unwrap();
+    if let Some(defaults) = defaults {
+        *style = defaults;
+    } else {
+        style.mono_font = None;
+    }
 }
 
 impl Default for DialogStyle {
@@ -186,6 +254,9 @@ impl Default for DialogStyle {
             panel_border: dim,
             panel_background: Color::srgba(0.08, 0.08, 0.1, 0.99),
             font: None,
+            heading_font: None,
+            button_font: None,
+            mono_font: None,
             title: look(26.0, text),
             hint: look(16.0, dim),
             hint_under_title: false,
@@ -203,6 +274,7 @@ impl Default for DialogStyle {
             row_background: Color::NONE,
             // The settings screen's selected colour, faint, as its row band.
             lit_background: Color::srgba(1.0, 0.8, 0.35, 0.06),
+            lit_text: None,
             row_text: look(20.0, text),
             dim,
             name: None,

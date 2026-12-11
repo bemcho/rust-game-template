@@ -60,7 +60,8 @@ fn spawn_panel(
     );
     root_node.spawn(panel).with_children(|panel| {
         let title = question.map_or(&dialog.title, |question| &question.text);
-        panel.spawn((DialogTitle, text(title, &style.title, style)));
+        let heading = style.heading_font.as_ref().or(style.font.as_ref());
+        panel.spawn((DialogTitle, text(title, &style.title, heading)));
         if style.hint_under_title {
             spawn_hint(panel, dialog, style, question);
         }
@@ -81,7 +82,7 @@ fn spawn_hint(
 ) {
     let hint = question.map_or(&dialog.hint, |question| &question.hint);
     if !hint.is_empty() {
-        panel.spawn((DialogHint, text(hint, &style.hint, style)));
+        panel.spawn((DialogHint, text(hint, &style.hint, style.font.as_ref())));
     }
 }
 
@@ -124,20 +125,44 @@ fn spawn_row_texts(line: &mut ChildSpawnerCommands, row: &DialogRow, style: &Dia
         color,
         ..style.row_text.clone()
     };
+    let body = style.font.as_ref();
     let Some(name) = &style.name else {
-        line.spawn((text(&row.name, &look, style), Pickable::IGNORE));
+        line.spawn((text(&row.name, &look, body), Pickable::IGNORE));
         return;
     };
-    line.spawn((
-        text(&row.name, &look, style),
-        name.clone(),
-        Pickable::IGNORE,
-    ));
+    line.spawn((text(&row.name, &look, body), name.clone(), Pickable::IGNORE));
     let detail = TextLook {
         layout: TextLayout::no_wrap(),
         ..look
     };
-    line.spawn((text(&row.detail, &detail, style), Pickable::IGNORE));
+    let Some(mono) = style.mono_font.as_ref() else {
+        line.spawn((text(&row.detail, &detail, body), Pickable::IGNORE));
+        return;
+    };
+    line.spawn((text("", &detail, body), Pickable::IGNORE))
+        .with_children(|spans| {
+            let mut remaining = row.detail.as_str();
+            // ASCII digits cannot occur inside a multibyte character.
+            for run in row
+                .detail
+                .as_bytes()
+                .chunk_by(|a, b| a.is_ascii_digit() == b.is_ascii_digit())
+            {
+                let (content, rest) = remaining.split_at(run.len());
+                remaining = rest;
+                let font = if run[0].is_ascii_digit() {
+                    Some(mono)
+                } else {
+                    body
+                };
+                spans.spawn((
+                    TextSpan::new(content),
+                    text_font(&detail, font),
+                    TextColor(color),
+                    Pickable::IGNORE,
+                ));
+            }
+        });
 }
 
 /// The buttons under the list: the question's two answers while one is asked,
@@ -191,20 +216,31 @@ fn spawn_button(
         BorderColor::all(style.button_border),
         BackgroundColor(style.button_background),
     );
-    let label = (text(word, &style.button_text, style), Pickable::IGNORE);
+    let font = style.button_font.as_ref().or(style.font.as_ref());
+    let label = (text(word, &style.button_text, font), Pickable::IGNORE);
     buttons.spawn(button).with_child(label);
 }
 
-fn text(content: &str, look: &TextLook, style: &DialogStyle) -> impl Bundle {
+fn text(content: &str, look: &TextLook, handle: Option<&Handle<Font>>) -> impl Bundle {
+    (
+        Text::new(content),
+        text_font(look, handle),
+        TextColor(look.color),
+        look.layout,
+    )
+}
+
+fn text_font(look: &TextLook, handle: Option<&Handle<Font>>) -> TextFont {
     let mut font = TextFont::from_font_size(look.size);
-    if let Some(handle) = &style.font {
+    if let Some(handle) = handle {
         font = font.with_font(handle.clone());
     }
-    (Text::new(content), font, TextColor(look.color), look.layout)
+    font
 }
 
 /// The delete button, which the pointer lights.
 type DeleteButton = (
+    Entity,
     &'static DialogDelete,
     &'static Hoverable,
     &'static mut BackgroundColor,
@@ -212,26 +248,37 @@ type DeleteButton = (
 
 /// Lights the row under the cursor and the lit answer, and the delete button
 /// while the pointer is over it; the others wear their own background. Nothing
-/// is rebuilt, and a background that is right is not written.
+/// is rebuilt, and colors that are right are not written.
 pub(super) fn light_dialogs(
-    dialogs: Query<(&DialogCursor, &DialogStyle)>,
+    dialogs: Query<(&Dialog, &DialogCursor, &DialogStyle)>,
     hover: Res<HoverItem>,
-    mut rows: Query<(&DialogRowNode, &mut BackgroundColor)>,
-    mut answers: Query<(&DialogAnswer, &mut BackgroundColor), Without<DialogRowNode>>,
+    mut rows: Query<(Entity, &DialogRowNode, &mut BackgroundColor)>,
+    mut answers: Query<(Entity, &DialogAnswer, &mut BackgroundColor), Without<DialogRowNode>>,
     mut deletes: Query<DeleteButton, (Without<DialogRowNode>, Without<DialogAnswer>)>,
+    children: Query<&Children>,
+    mut inks: Query<&mut TextColor>,
 ) {
-    for (delete, item, mut background) in &mut deletes {
-        if let Ok((_, style)) = dialogs.get(delete.dialog) {
-            let color = if hover.is_over(*item) {
+    for (entity, delete, item, mut background) in &mut deletes {
+        if let Ok((_, _, style)) = dialogs.get(delete.dialog) {
+            let lit = hover.is_over(*item);
+            let color = if lit {
                 style.lit_background
             } else {
                 style.button_background
             };
             background.set_if_neq(BackgroundColor(color));
+            if let Some(lit_text) = style.lit_text {
+                let ink = if lit {
+                    lit_text
+                } else {
+                    style.button_text.color
+                };
+                paint_text(entity, ink, &children, &mut inks);
+            }
         }
     }
-    for (node, mut background) in &mut rows {
-        if let Ok((cursor, style)) = dialogs.get(node.dialog) {
+    for (entity, node, mut background) in &mut rows {
+        if let Ok((dialog, cursor, style)) = dialogs.get(node.dialog) {
             let lit = node.row == cursor.lit();
             let color = if lit {
                 style.lit_background
@@ -239,10 +286,17 @@ pub(super) fn light_dialogs(
                 style.row_background
             };
             background.set_if_neq(BackgroundColor(color));
+            if let Some(lit_text) = style.lit_text
+                && let Some(row) = dialog.rows.get(node.row)
+                && row.enabled
+            {
+                let ink = if lit { lit_text } else { style.row_text.color };
+                paint_text(entity, ink, &children, &mut inks);
+            }
         }
     }
-    for (answer, mut background) in &mut answers {
-        if let Ok((cursor, style)) = dialogs.get(answer.dialog) {
+    for (entity, answer, mut background) in &mut answers {
+        if let Ok((_, cursor, style)) = dialogs.get(answer.dialog) {
             let lit = answer.yes == cursor.yes_lit();
             let color = if lit {
                 style.lit_background
@@ -250,6 +304,27 @@ pub(super) fn light_dialogs(
                 style.button_background
             };
             background.set_if_neq(BackgroundColor(color));
+            if let Some(lit_text) = style.lit_text {
+                let ink = if lit {
+                    lit_text
+                } else {
+                    style.button_text.color
+                };
+                paint_text(entity, ink, &children, &mut inks);
+            }
+        }
+    }
+}
+
+fn paint_text(
+    root: Entity,
+    ink: Color,
+    children: &Query<&Children>,
+    inks: &mut Query<&mut TextColor>,
+) {
+    for entity in children.iter_descendants(root) {
+        if let Ok(mut color) = inks.get_mut(entity) {
+            color.set_if_neq(TextColor(ink));
         }
     }
 }
@@ -277,10 +352,10 @@ pub(super) fn hide_dialogs(
 
 #[cfg(test)]
 mod tests {
-    use bevy::text::LineBreak;
+    use bevy::text::{FontSize, LineBreak};
 
-    use super::super::DialogSystems;
     use super::super::tests::{cursor, dialog_app, question, rows, tap};
+    use super::super::{DialogDefaults, DialogSystems};
     use super::*;
     use crate::plugin::SettingsOpen;
 
@@ -406,6 +481,293 @@ mod tests {
         };
         nodes.sort_unstable();
         nodes.into_iter().map(|(_, entity)| entity).collect()
+    }
+
+    fn style_dialog() -> Dialog {
+        let mut rows = asking_rows();
+        rows[0].detail = "400 water · 600 grain".into();
+        let mut disabled = rows[1].clone();
+        disabled.enabled = false;
+        rows.push(disabled);
+        list_dialog(rows)
+    }
+
+    fn themed_style() -> DialogStyle {
+        let mut style = DialogStyle {
+            panel_background: Color::srgb(0.1, 0.3, 0.2),
+            panel_border: Color::srgb(0.3, 0.8, 0.4),
+            font: Some(bevy::asset::uuid_handle!(
+                "00000000-0000-0000-0000-000000000001"
+            )),
+            heading_font: Some(bevy::asset::uuid_handle!(
+                "00000000-0000-0000-0000-000000000002"
+            )),
+            button_font: Some(bevy::asset::uuid_handle!(
+                "00000000-0000-0000-0000-000000000003"
+            )),
+            mono_font: Some(bevy::asset::uuid_handle!(
+                "00000000-0000-0000-0000-000000000004"
+            )),
+            lit_background: Color::srgb(0.8, 0.5, 0.2),
+            lit_text: Some(Color::BLACK),
+            name: Some(Node::default()),
+            ..default()
+        };
+        style.title.color = Color::srgb(0.9, 0.7, 0.3);
+        style
+    }
+
+    fn text_look(app: &App, entity: Entity) -> (&TextFont, Color) {
+        let world = app.world();
+        (
+            world.get::<TextFont>(entity).unwrap(),
+            world.get::<TextColor>(entity).unwrap().0,
+        )
+    }
+
+    fn answer(app: &mut App, yes: bool) -> Entity {
+        let world = app.world_mut();
+        let mut answers = world.query::<(Entity, &DialogAnswer)>();
+        answers
+            .iter(world)
+            .find(|(_, answer)| answer.yes == yes)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn dialog_style_implicit_keeps_stock_nodes() {
+        let mut app = dialog_app();
+        let root = app.world_mut().spawn(style_dialog()).id();
+        app.update();
+        let panel = panel(&mut app);
+        let title = all::<DialogTitle>(&mut app)[0];
+        let hint = all::<DialogHint>(&mut app)[0];
+        let rows = rows_drawn(&mut app);
+        let row_label = children(&app, rows[0])[0];
+        let node = app.world().get::<Node>(panel).unwrap();
+        assert_eq!((node.min_width, node.border), (px(320), UiRect::all(px(1))));
+        assert_eq!(background(&app, panel), Color::srgba(0.08, 0.08, 0.1, 0.99));
+        assert_eq!(background(&app, rows[0]).alpha(), 0.06);
+        assert_eq!(background(&app, root), Color::NONE);
+        assert_eq!(background(&app, rows[1]), Color::NONE);
+        assert_eq!(children(&app, rows[0]), [row_label]);
+        let stock = Color::srgb(0.88, 0.88, 0.88);
+        let dim = Color::srgb(0.55, 0.55, 0.6);
+        for (entity, size, color) in [
+            (title, 26.0, stock),
+            (hint, 16.0, dim),
+            (row_label, 20.0, stock),
+        ] {
+            let (font, ink) = text_look(&app, entity);
+            assert_eq!(font.font, TextFont::default().font);
+            assert_eq!(font.font_size, FontSize::Px(size));
+            assert_eq!(ink, color);
+        }
+        tap(&mut app, KeyCode::Enter);
+        let no = answer(&mut app, false);
+        assert_eq!(background(&app, no), Color::NONE);
+        let (font, ink) = text_look(&app, children(&app, no)[0]);
+        assert_eq!(font.font, TextFont::default().font);
+        assert_eq!(font.font_size, FontSize::Px(20.0));
+        assert_eq!(ink, stock);
+    }
+
+    #[test]
+    fn dialog_style_resource_reaches_implicit_nodes() {
+        let mut app = dialog_app();
+        let style = themed_style();
+        app.insert_resource(DialogDefaults(style.clone()));
+        app.world_mut().spawn(style_dialog());
+        app.update();
+        let panel = panel(&mut app);
+        assert_eq!(background(&app, panel), style.panel_background);
+        assert_eq!(
+            app.world().get::<BorderColor>(panel),
+            Some(&BorderColor::all(style.panel_border))
+        );
+        let title = all::<DialogTitle>(&mut app)[0];
+        let rows = rows_drawn(&mut app);
+        let first = children(&app, rows[0]);
+        let body = TextFont::default()
+            .with_font(style.font.clone().unwrap())
+            .font;
+        let mono = TextFont::default()
+            .with_font(style.mono_font.clone().unwrap())
+            .font;
+        let heading = TextFont::default()
+            .with_font(style.heading_font.clone().unwrap())
+            .font;
+        assert_eq!(text_look(&app, title).0.font, heading);
+        assert_eq!(text_look(&app, first[0]).0.font, body);
+        let spans = children(&app, first[1]);
+        for (entity, (word, font)) in spans.iter().zip([
+            ("400", &mono),
+            (" water · ", &body),
+            ("600", &mono),
+            (" grain", &body),
+        ]) {
+            assert_eq!(app.world().get::<TextSpan>(*entity).unwrap().0, word);
+            let (actual, ink) = text_look(&app, *entity);
+            assert_eq!(&actual.font, font);
+            assert_eq!(ink, style.lit_text.unwrap());
+        }
+        assert_eq!(spans.len(), 4);
+        tap(&mut app, KeyCode::Enter);
+        let yes = answer(&mut app, true);
+        assert_eq!(background(&app, yes), style.lit_background);
+        let (font, ink) = text_look(&app, children(&app, yes)[0]);
+        assert_eq!(
+            font.font,
+            TextFont::default()
+                .with_font(style.button_font.unwrap())
+                .font
+        );
+        assert_eq!(ink, style.lit_text.unwrap());
+        tap(&mut app, KeyCode::Escape);
+        tap(&mut app, KeyCode::ArrowDown);
+        let rows = rows_drawn(&mut app);
+        let first = children(&app, rows[0]);
+        for entity in children(&app, first[1]) {
+            assert_eq!(text_look(&app, entity).1, style.row_text.color);
+        }
+        assert_eq!(text_look(&app, children(&app, rows[2])[0]).1, style.dim);
+    }
+
+    #[test]
+    fn dialog_style_explicit_beats_resource() {
+        let mut app = dialog_app();
+        let defaults = themed_style();
+        let explicit = DialogStyle::default();
+        app.insert_resource(DialogDefaults(defaults.clone()));
+        let root = spawn_with(&mut app, style_dialog(), explicit.clone());
+        let stock_panel = panel(&mut app);
+        let stock_title = all::<DialogTitle>(&mut app)[0];
+        assert_eq!(background(&app, stock_panel), explicit.panel_background);
+        assert_eq!(text_look(&app, stock_title).1, explicit.title.color);
+
+        app.world_mut().entity_mut(root).insert(defaults.clone());
+        app.update();
+        let new_panel = panel(&mut app);
+        let new_title = all::<DialogTitle>(&mut app)[0];
+        assert_eq!(background(&app, new_panel), defaults.panel_background);
+        assert_eq!(text_look(&app, new_title).1, defaults.title.color);
+    }
+
+    #[test]
+    fn dialog_style_is_resolved_for_spawn_observers() {
+        #[derive(Resource, Default)]
+        struct SeenStyles {
+            dialog_added: Vec<(Entity, Color)>,
+            dialog_inserted: Vec<(Entity, Color)>,
+            style_added: Vec<(Entity, Color)>,
+            style_inserted: Vec<(Entity, Color)>,
+        }
+
+        let mut app = dialog_app();
+        let themed = themed_style();
+        let explicit = DialogStyle::default();
+        let themed_fill = themed.panel_background;
+        let explicit_fill = explicit.panel_background;
+        app.insert_resource(DialogDefaults(themed))
+            .init_resource::<SeenStyles>()
+            .add_observer(
+                |event: On<Add<Dialog>>,
+                 styles: Query<&DialogStyle>,
+                 mut seen: ResMut<SeenStyles>| {
+                    let style = styles.get(event.entity).expect("style in Add observer");
+                    seen.dialog_added
+                        .push((event.entity, style.panel_background));
+                },
+            )
+            .add_observer(
+                |event: On<Insert<Dialog>>,
+                 styles: Query<&DialogStyle>,
+                 mut seen: ResMut<SeenStyles>| {
+                    let style = styles.get(event.entity).expect("style in Insert observer");
+                    seen.dialog_inserted
+                        .push((event.entity, style.panel_background));
+                },
+            )
+            .add_observer(
+                |event: On<Add<DialogStyle>>,
+                 styles: Query<&DialogStyle>,
+                 mut seen: ResMut<SeenStyles>| {
+                    let style = styles.get(event.entity).expect("style in Add observer");
+                    seen.style_added
+                        .push((event.entity, style.panel_background));
+                },
+            )
+            .add_observer(
+                |event: On<Insert<DialogStyle>>,
+                 styles: Query<&DialogStyle>,
+                 mut seen: ResMut<SeenStyles>| {
+                    let style = styles.get(event.entity).expect("style in Insert observer");
+                    seen.style_inserted
+                        .push((event.entity, style.panel_background));
+                },
+            );
+        let implicit = app.world_mut().spawn(style_dialog()).id();
+        let explicit = app.world_mut().spawn((style_dialog(), explicit)).id();
+        let expected = [(implicit, themed_fill), (explicit, explicit_fill)];
+        let seen = app.world().resource::<SeenStyles>();
+        assert_eq!(seen.dialog_added, expected);
+        assert_eq!(seen.dialog_inserted, expected);
+        assert_eq!(seen.style_added, expected);
+        assert_eq!(seen.style_inserted, expected);
+    }
+
+    #[test]
+    fn downstream_dialog_style_add_hook_runs() {
+        #[derive(Resource, Default)]
+        struct AddedStyles(Vec<(Entity, Color)>);
+
+        let mut app = dialog_app();
+        let themed = themed_style();
+        let stock = DialogStyle::default();
+        let themed_fill = themed.panel_background;
+        let stock_fill = stock.panel_background;
+        app.insert_resource(DialogDefaults(themed))
+            .init_resource::<AddedStyles>();
+        app.world_mut()
+            .register_component_hooks::<DialogStyle>()
+            .on_add(|mut world, context| {
+                let entity = context.entity;
+                let fill = world.get::<DialogStyle>(entity).unwrap().panel_background;
+                world.resource_mut::<AddedStyles>().0.push((entity, fill));
+            });
+
+        let implicit = app.world_mut().spawn(style_dialog()).id();
+        let explicit = app.world_mut().spawn((style_dialog(), stock)).id();
+        assert_eq!(
+            app.world().resource::<AddedStyles>().0,
+            [(implicit, themed_fill), (explicit, stock_fill)]
+        );
+    }
+
+    #[test]
+    fn dialog_style_spawn_after_input_draws_themed_first_frame() {
+        let mut app = dialog_app();
+        let style = themed_style();
+        app.insert_resource(DialogDefaults(style.clone()))
+            .add_systems(
+                Update,
+                (|mut commands: Commands| {
+                    commands.spawn(style_dialog());
+                })
+                .after(DialogSystems::Input)
+                .before(DialogSystems::Draw),
+            );
+        app.update();
+        let panel = panel(&mut app);
+        let title = all::<DialogTitle>(&mut app)[0];
+        assert_eq!(background(&app, panel), style.panel_background);
+        assert_eq!(
+            text_look(&app, title).0.font,
+            TextFont::default()
+                .with_font(style.heading_font.unwrap())
+                .font
+        );
     }
 
     #[test]

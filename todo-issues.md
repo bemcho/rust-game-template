@@ -172,3 +172,10 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **How it shows:** Aetherfall's science news digest (plan M22, `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m22-news-digest.md`) needs "Science news from the web: On/Off" in Settings; the plan puts the switch on the game's own panel instead.
 - **Found:** 2026-12-11, while planning Aetherfall's home slice (owner call M22-A5).
 - **Suggested fix:** let a game register rows (label, key, kind: toggle/choice) in a fifth "Game" tab, read and written through the existing game values.
+
+## gt_settings: an earlier `Dialog` add hook that clears `DialogStyle::mono_font` skips the theme
+
+- **What:** an implicit dialog style is recognised by a private tag stored in `mono_font` (`crates/gt_settings/src/plugin/dialog.rs`, `resolve_dialog_defaults`). Bevy runs an explicit component's add hook before the required marker's, so a game hook on `Dialog` that sets `mono_font` to `None` (or another handle) first makes the marker return early, and `Add`/`Insert` observers see the stock look instead of `DialogDefaults`.
+- **Found:** 2026-12-11, narrow check of fix round 2 of the UI style hooks (Aetherfall's template prerequisite), by source tracing; not reproduced.
+- **Why it is left:** it needs a downstream hook that edits the style's font before the theme resolves, which no starter or game does; redesigning the explicit/implicit split again would add more machinery than the case is worth.
+- **Fix if it ever matters:** carry the implicit flag in the private marker itself (constructed with the dialog, read in its own hook) instead of in a public field, or move explicit overrides to a separate `DialogStyleOverride` component.

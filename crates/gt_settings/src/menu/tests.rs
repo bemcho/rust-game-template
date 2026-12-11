@@ -134,7 +134,7 @@ fn expected(rows: &[Written]) -> Vec<(String, String, RowKind)> {
 
 #[test]
 fn each_tab_lists_its_rows_and_ends_with_apply_and_back() {
-    use RowKind::{Action, Button, Header, Value};
+    use RowKind::{Action, Button, Header, Number, PrimaryButton, Value};
     let mut menu = open();
     assert_eq!(menu.tab(), Tab::Display);
     assert_eq!(menu.selected(), 0);
@@ -143,13 +143,13 @@ fn each_tab_lists_its_rows_and_ends_with_apply_and_back() {
             Tab::Display,
             &[
                 ("Mode", "windowed", Value),
-                ("Resolution", "1280x720", Value),
+                ("Resolution", "1280x720", Number),
                 ("VSync", "on", Value),
             ],
         ),
         (
             Tab::Audio,
-            &[("Master", "80%", Value), ("Music", "60%", Value)],
+            &[("Master", "80%", Number), ("Music", "60%", Number)],
         ),
         (Tab::Graphics, &[("Preset", "Auto", Value)]),
         // The unnamed group comes first, so none of it sits under a header.
@@ -169,7 +169,10 @@ fn each_tab_lists_its_rows_and_ends_with_apply_and_back() {
     for (tab, rows) in tabs {
         menu.input(MenuInput::Tab(tab));
         let mut rows = expected(rows);
-        rows.extend(expected(&[("Apply", "", Button), ("Back", "", Button)]));
+        rows.extend(expected(&[
+            ("Apply", "", PrimaryButton),
+            ("Back", "", Button),
+        ]));
         assert_eq!(rows_as_text(&menu), rows, "{tab:?}");
     }
 }
@@ -698,7 +701,7 @@ fn confirming_offers_keep_and_revert() {
     assert_eq!(
         rows_as_text(&menu),
         expected(&[
-            ("Keep", "", RowKind::Button),
+            ("Keep", "", RowKind::PrimaryButton),
             ("Revert", "", RowKind::Button),
         ])
     );

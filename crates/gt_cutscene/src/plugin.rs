@@ -48,7 +48,7 @@ impl Plugin for CutscenePlugin {
             .add_message::<ShotStarted>()
             .add_message::<CutsceneEnded>()
             .init_resource::<Active>()
-            .insert_resource(Style(self.style.clone()))
+            .insert_resource(self.style.clone())
             .configure_sets(
                 PostUpdate,
                 (CutsceneSystems::Control, CutsceneSystems::Roll)
@@ -86,7 +86,9 @@ pub struct Words {
 /// A scene's style: the letterbox's bars, the words on it and the reel's
 /// timing. The default is the style every one of Roadside's scenes was made
 /// with.
-#[derive(Clone, Debug)]
+///
+/// The plugin seeds this resource. Each scene takes a copy when it starts.
+#[derive(Resource, Clone, Debug)]
 pub struct CutsceneStyle {
     /// The top bar's share of the window height, 0 to 0.45.
     pub top_bar: f32,
@@ -94,6 +96,8 @@ pub struct CutsceneStyle {
     pub bottom_bar: f32,
     /// The bars' colour.
     pub bars: Color,
+    /// The card's colour at full coverage.
+    pub card_background: Color,
     /// The bottom caption's words.
     pub caption: Words,
     /// The card's words.
@@ -104,7 +108,7 @@ pub struct CutsceneStyle {
     pub hint_text: String,
     /// Seconds a caption takes to fade in, from its shot's start.
     pub caption_fade: f32,
-    /// How fast a card blacks out, per second; above zero.
+    /// How fast a card fades, per second; above zero.
     pub card_rate: f32,
     /// The overlay's global z index.
     pub z: i32,
@@ -123,6 +127,7 @@ impl Default for CutsceneStyle {
             top_bar: 0.11,
             bottom_bar: 0.15,
             bars: Color::BLACK,
+            card_background: Color::BLACK,
             caption: words(2.9, Color::srgb(0.93, 0.92, 0.86)),
             card_text: words(3.2, Color::srgb(0.85, 0.84, 0.8)),
             hint: words(1.6, Color::srgba(0.6, 0.6, 0.6, 0.7)),
@@ -357,16 +362,13 @@ pub(crate) struct Active(pub Option<Run>);
 pub(crate) struct Run {
     scene: Cutscene,
     reel: Reel,
+    style: CutsceneStyle,
     /// Every anchor of every shot's last known place, held when the actor is
     /// gone.
     anchors: HashMap<Entity, Vec3>,
     /// The letterbox this scene draws, with its children.
     overlay: Entity,
 }
-
-/// The style the plugin was built with, for the roll and the overlay.
-#[derive(Resource)]
-pub(crate) struct Style(pub CutsceneStyle);
 
 /// Ends the run playing, if any: one [`CutsceneEnded`], the run gone and
 /// [`CutscenePlaying`] removed. The one place a run ends.
@@ -393,7 +395,7 @@ pub(crate) fn end(
 /// cannot play is refused and leaves the one playing as it is.
 fn play(
     mut commands: Commands,
-    style: Res<Style>,
+    style: Res<CutsceneStyle>,
     mut active: ResMut<Active>,
     marks: Query<&GlobalTransform>,
     mut cameras: Query<&mut Transform, With<CutsceneCamera>>,
@@ -406,7 +408,7 @@ fn play(
         } else {
             refusal(scene, |anchor| marks.get(anchor).is_ok())
         };
-        if let Some(reason) = reason {
+        if let Some(reason) = reason.or_else(|| style.validate().err()) {
             warn!("Cutscene: {} refused: {reason}", scene.name);
             ended.write(CutsceneEnded {
                 name: scene.name.clone(),
@@ -429,10 +431,11 @@ fn play(
             .iter()
             .map(|shot| (shot.seconds, shot.card))
             .collect::<Vec<_>>();
-        let overlay = spawn_overlay(&mut commands, &style.0);
+        let overlay = spawn_overlay(&mut commands, &style);
         active.0 = Some(Run {
             scene: scene.clone(),
             reel: Reel::new(&steps),
+            style: style.clone(),
             anchors,
             overlay,
         });
@@ -478,7 +481,7 @@ fn stop(
 /// Rolls the reel on by this frame, moving every marked camera along the shot
 /// on screen, and ends the scene once the reel runs out or a camera is lost.
 fn roll(
-    (time, style, mut playing): (Res<Time>, Res<Style>, Option<ResMut<CutscenePlaying>>),
+    (time, mut playing): (Res<Time>, Option<ResMut<CutscenePlaying>>),
     marks: Query<&GlobalTransform>,
     mut cameras: Query<&mut Transform, With<CutsceneCamera>>,
     (mut started, mut ended): (MessageWriter<ShotStarted>, MessageWriter<CutsceneEnded>),
@@ -488,7 +491,6 @@ fn roll(
         Some(run) => step(
             run,
             time.delta_secs(),
-            style.0.card_rate,
             &marks,
             &mut cameras,
             &mut playing,
@@ -506,7 +508,6 @@ fn roll(
 fn step(
     run: &mut Run,
     dt: f32,
-    card_rate: f32,
     marks: &Query<&GlobalTransform>,
     cameras: &mut Query<&mut Transform, With<CutsceneCamera>>,
     playing: &mut Option<ResMut<CutscenePlaying>>,
@@ -524,7 +525,7 @@ fn step(
         }
     }
     // Every frame adds its time, the first included, as Roadside's did.
-    for shot in run.reel.advance(dt, card_rate) {
+    for shot in run.reel.advance(dt, run.style.card_rate) {
         started.write(ShotStarted {
             name: run.scene.name.clone(),
             shot,
@@ -1980,6 +1981,128 @@ mod tests {
             text_alpha_of(&app, subtitle).abs() < 1e-5,
             "its fade starts"
         );
+    }
+
+    const CARD_SECONDS: f32 = 4.0;
+
+    fn play_card_fixture(app: &mut App) {
+        camera(app);
+        let eye = at(0.0, 10.0, 10.0);
+        let look = at(0.0, 0.0, 0.0);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        play(
+            app,
+            Cutscene {
+                name: "style".into(),
+                shots: vec![
+                    Shot::held(CARD_SECONDS, eye, look).card().saying("Title"),
+                    Shot::held(1.0, eye, look).saying("Caption"),
+                ],
+            },
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+    }
+
+    fn themed_reel_style() -> CutsceneStyle {
+        let words = |font, size, colour| Words {
+            font: TextFont::from_font_size(FontSize::Px(size)).with_font(font),
+            colour,
+        };
+        CutsceneStyle {
+            card_background: Color::srgba(0.3, 0.12, 0.06, 0.6),
+            card_rate: std::f32::consts::LN_2 / STEP,
+            caption_fade: 0.75,
+            caption: words(
+                bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000001"),
+                16.0,
+                Color::srgba(0.3, 0.8, 0.9, 0.7),
+            ),
+            card_text: words(
+                bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000002"),
+                24.0,
+                Color::srgba(0.8, 0.7, 0.1, 0.9),
+            ),
+            hint: words(
+                bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000003"),
+                12.0,
+                Color::srgba(0.7, 0.8, 0.7, 0.5),
+            ),
+            hint_text: "Skip".into(),
+            ..default()
+        }
+    }
+
+    fn reel(app: &App) -> &Reel {
+        &app.world().resource::<Active>().0.as_ref().unwrap().reel
+    }
+
+    fn assert_reel_ink(ink: Color, full: Color, factor: f32) {
+        assert_eq!(ink.with_alpha(1.0), full.with_alpha(1.0));
+        assert!((ink.alpha() - full.alpha() * factor).abs() < 1e-6);
+    }
+
+    fn assert_reel_words(app: &App, entity: Entity, expected: &Words, factor: f32) {
+        let font = app.world().get::<TextFont>(entity).unwrap();
+        assert_eq!(font.font, expected.font.font);
+        assert_eq!(font.font_size, expected.font.font_size);
+        assert_reel_ink(text_colour_of(app, entity), expected.colour, factor);
+    }
+
+    #[test]
+    fn cutscene_style_default_card_starts_transparent_then_fades_black() {
+        let mut app = app();
+        play_card_fixture(&mut app);
+        let card = one::<Card>(&mut app);
+        assert_eq!(background_of(&app, card), Color::BLACK.with_alpha(0.0));
+        // The card approaches full coverage exponentially.
+        run(&mut app, (CARD_SECONDS / STEP) as usize - 1);
+        assert!((reel(&app).card() - 1.0).abs() < 1e-6);
+        assert_reel_ink(background_of(&app, card), Color::BLACK, 1.0);
+
+        let style = themed_reel_style();
+        let seeded = app_with(CutscenePlugin {
+            style: style.clone(),
+        });
+        assert_eq!(
+            seeded.world().resource::<CutsceneStyle>().card_background,
+            style.card_background
+        );
+    }
+
+    #[test]
+    fn cutscene_style_resource_controls_card_and_words() {
+        let mut app = app();
+        let style = themed_reel_style();
+        app.insert_resource(style.clone());
+        play_card_fixture(&mut app);
+        let card = one::<Card>(&mut app);
+        assert_eq!(
+            background_of(&app, card),
+            style.card_background.with_alpha(0.0)
+        );
+
+        app.insert_resource(CutsceneStyle::default());
+        run(&mut app, 1);
+        let factor = reel(&app).card();
+        assert!((factor - 0.5).abs() < 1e-6);
+        assert_reel_ink(background_of(&app, card), style.card_background, factor);
+        let card_text = one::<CardText>(&mut app);
+        let words_factor = crate::fade::caption_alpha(reel(&app).age(), style.caption_fade);
+        assert_eq!(text_of(&app, card_text), "Title");
+        assert_reel_words(&app, card_text, &style.card_text, words_factor);
+        let caption = one::<Subtitle>(&mut app);
+        let bottom = app.world().get::<ChildOf>(caption).unwrap().parent();
+        let hint = children_of(&app, bottom)
+            .into_iter()
+            .find(|&node| text_of(&app, node) == style.hint_text)
+            .unwrap();
+        assert_reel_words(&app, hint, &style.hint, 1.0);
+
+        run(&mut app, (CARD_SECONDS / STEP) as usize);
+        let caption = one::<Subtitle>(&mut app);
+        let words_factor = crate::fade::caption_alpha(reel(&app).age(), style.caption_fade);
+        assert_eq!(text_of(&app, caption), "Caption");
+        assert_reel_words(&app, caption, &style.caption, words_factor);
     }
 
     #[test]
