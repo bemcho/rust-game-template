@@ -15,8 +15,8 @@ no `gt_*` crate depends on another.
 | [`gt_collision`](crates/gt_collision) | Solid footprints and a spatial index, soft separation between many units, "what is near" queries; upright pillars with heights (step over, pass under, climb, stand on); a walker that moves one body over them (walk, run, crouch, crawl, jump, roll, climb) |
 | [`gt_path`](crates/gt_path) | A walk grid for the whole map and group move orders planned off the main thread; and for one mover, a trip searched on a grid the size of the trip and a waypoint order that follows it, with the line it draws on the ground |
 | [`gt_npc`](crates/gt_npc) | Non-player characters: route walks that wait and pass, following a leader's trail at a gap, and noticing and reacting (flee, chase, gather), each ending with a message that says why |
-| [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, and a timed notice line |
-| [`gt_sound`](crates/gt_sound) | One distance law for positional sounds and a voice budget for one-shots: thousands of events play as a few voices |
+| [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, a timed notice line, and a floating panel kept clear of the text nodes marked `KeepClear` |
+| [`gt_sound`](crates/gt_sound) | One distance law for positional sounds (with an optional floor in metres for short reaches) and a voice budget for one-shots: thousands of events play as a few voices |
 | [`gt_map`](crates/gt_map) | A minimap and a full map: background, unit dots, the camera's view, clicks as world positions, and the player's pins, notes and pen strokes |
 | [`gt_cutscene`](crates/gt_cutscene) | Cut scenes: eased camera shots that can follow actors, a letterbox with captions and a card, skip, and one end message |
 | [`gt_ragdoll`](crates/gt_ragdoll) | A physical body for a skinned character, on Avian: a fall from the animated pose with a bounded hit, the solved pose on the skin, measured rest, and an authored get-up fitted to the ground |

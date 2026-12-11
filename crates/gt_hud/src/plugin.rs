@@ -1,6 +1,7 @@
 //! The Bevy side: `WorldInput`, filled in `PreUpdate` from picking and input
-//! focus, and the notices.
+//! focus, the notices, and the keep-clear panel.
 
+mod keep_clear;
 mod notice;
 
 use bevy::ecs::entity::Entities;
@@ -15,6 +16,9 @@ use bevy::window::PrimaryWindow;
 
 use crate::stack::pointer_is_worlds;
 
+pub use keep_clear::{
+    Floating, KeepClear, KeepClearPlugin, KeepClearSystems, clear_of, text_bounds,
+};
 pub use notice::Notice;
 
 /// Keeps [`WorldInput`] up to date and times the [`Notice`]s. It needs Bevy's

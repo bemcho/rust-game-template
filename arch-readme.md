@@ -1082,7 +1082,8 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | Plugin | `HudPlugin` |
 | Read | `WorldInput { pointer, keys }` |
 | Hooks | `pointer_on_world()`, `keys_on_world()`, `HudSystems::{Input, Notices}` |
-| Components | `Notice { hold, fade }` (3 s and 0.5 s) |
+| Components | `Notice { hold, fade }` (3 s and 0.5 s), `KeepClear`, `Floating` |
+| Opt-in | `KeepClearPlugin { gap }` (8 logical px), `KeepClearSystems`, `clear_of`, `text_bounds` |
 | Flags | none |
 
 - **The rule** ([UI layers and input](#ui-layers-and-input)): the top-most area
@@ -1107,6 +1108,24 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   (`text.0 = ..`; `set_if_neq` does not show the same text again), fades and
   hides, at the alpha its `TextColor` was spawned with. It lets the pointer
   through. Empty text hides it at once.
+- **Keep-clear** (`KeepClearPlugin { gap }`, not part of `HudPlugin`, so an app
+  that does not float a panel gains no system): put `KeepClear` on the text
+  nodes a panel must stay off (the text node itself: its rendered glyph bounds,
+  shadow included, count, not its flex slot) and `Floating` on the one panel.
+  Each frame, in `PostUpdate`, `UiSystems::PostLayout`, after
+  `VisibilitySystems::VisibilityPropagate`, `UiSystems::Layout` and `text_system`
+  and before `update_clipping_system` (`KeepClearSystems`), the panel and its
+  `Children` move to the nearest place clear of every visible `KeepClear` node,
+  `gap` (logical, times the window's scale factor) away when there is room. Only
+  the global transforms move, never a `Node`: the correction is not fed back into
+  the next layout. A panel with no clear place, or larger than the screen, has
+  its `InheritedVisibility` hidden for the frame and its `Visibility` marked
+  changed, so the next frame's propagation restores it and it tries again. Gate
+  it with `configure_sets(PostUpdate, KeepClearSystems.run_if(..))` (a game's
+  full map, say). Without exactly one `Floating` panel and a primary window it
+  does nothing. `clear_of(panel, occupied, screen, gap)` and
+  `text_bounds(node, at, layout, shadow)` are the pure parts, public for a game's
+  own tests.
 
 ### `gt_sound`: one distance law and a voice budget
 
@@ -1117,7 +1136,7 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | Components | `Voice` (on every voice the crate spawns), `Loudness` |
 | Read | `SoundStats` |
 | Hooks | the `SoundSystems` set (`Update`), `ears(gap)` |
-| Also | `gain(distance, reach)` |
+| Also | `gain(distance, reach)`, `gain_with_floor(distance, reach, min_floor)` |
 | Flags | none |
 
 - **The law** of every positional sound: full volume inside reach / 8, inverse
@@ -1126,6 +1145,9 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   `gain(0.99 r, r)` < 0.01). Each positional voice gets a `SpatialScale` of
   1 / reach, which keeps rodio's own falloff at 1 inside the reach: rodio only
   pans. The loudness is fixed when the voice starts.
+  `gain_with_floor` keeps a floor in metres for short reaches (`reach / 8` is
+  under 1 m for a reach under 8 m): the full-volume zone is at least `min_floor`;
+  with 0 it is `gain` bit for bit, so `gain` and every starter are unchanged.
 - **The budget**, each frame: cull what is out of reach or malformed; merge
   the same clip in the same 16 m cell (flat sounds: the same clip) into the
   loudest, or into a voice of theirs started within the 100 ms window; sort by
