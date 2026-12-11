@@ -1548,7 +1548,8 @@ whose types do not mix.
 | Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
 | Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
 | Unseen rigs | `UnseenRigPlugin`, `UnseenRigSystems::{Note, Freeze}`, `SeenRigs` (`is_seen`, `mark_seen`, `is_known`), `UnseenRig` (`graph`), the systems `note_seen_rigs` and `freeze_unseen_rigs` |
-| Plugin | `UnseenRigPlugin` |
+| Overlay | `RolePose` (`STILL`, `role`), `OverlayRig` (`new`), `RoleBone` (`role`, `body`, `is_held`), `tag_role_bones` with `OverlayTree`, `OverlayPlugin`, `OverlaySystems::{Capture, Lay}`, the systems `capture_held`, `lay_roots`, `lay_bones`, and the maths `posed_root`, `posed_bone` |
+| Plugin | `UnseenRigPlugin`, `OverlayPlugin` |
 | Flags | none |
 
 - **Roles.** `BoneRole` is the 14 bones every human rig has, in an order a table
@@ -1585,6 +1586,29 @@ whose types do not mix.
   seen while the copy is, in a system `.after(Note).before(Freeze)`. Clips hold
   still while a rig is frozen, so no gameplay may wait on a frozen clip's
   progress.
+- **How the pose overlay runs.** Put an `OverlayRig::new(names)` on a body's model (its
+  child) and call `tag_role_bones(commands, model, &tree)` from your scene-ready observer:
+  each descendant named like a role gets a `RoleBone`. While the body has a `RolePose`,
+  `Capture` holds the model's transform and each role bone's turn as they were when the
+  pose first appeared, and `Lay` poses the model (`posed_root`) and each bone
+  (`posed_bone`) over that held pose every frame, after the clips have written theirs.
+  When the `RolePose` goes (removed, or the body is no longer there), `Lay` gives the held
+  transforms back that frame and the clip takes over. A pose replaced within one frame is
+  not held twice; a model with no `OverlayRig`, and a bone tagged after the pose began (it
+  is held from the next `Capture`), are handled; a bone whose body is gone gets its held
+  turn back.
+- **Order.** The game's writer of `RolePose`, then `Capture`, then `Lay`, in `PostUpdate`
+  before transform propagation; `OverlayPlugin` only puts `Capture` before `Lay`, the game
+  orders them against its own systems, with a sync point between its writer and `Capture`
+  (a `RolePose` inserted in a frame is held in that frame). The three systems are public,
+  so a headless game test can chain them without the plugin.
+- **Overlay, part 1: the maths.** `RolePose` is a body's pose by role: the turn of each
+  `BoneRole` (in the model's axes), and the model root's `offset`, `turn` and `scale` in
+  the axes of `frame` (the pose's own heading, in the body's space). `posed_root` lays it
+  over the model's transform as the pose found it, and `posed_bone` over a bone's turn;
+  `keeps_lie` makes a model already lying only scale, not topple twice. The component's
+  presence is the trigger: the game writes it each frame and the crate says nothing of
+  what the pose is for.
 - **What the game supplies:** each rig's `RoleNames`; its gaits mapped to
   `FootCycle`s, with the stances and cycle lengths of its own clips.
 
