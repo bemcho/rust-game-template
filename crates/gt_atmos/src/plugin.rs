@@ -4,12 +4,14 @@
 
 mod bend;
 mod feed;
+mod fog;
 mod fog_component;
 #[cfg(test)]
 mod glam_order;
 
 pub use bend::{WindBend, WindBuffer, bend_wind, prepare_wind_buffer};
 pub use feed::feed_ground_fog;
+pub use fog::{FogRenderPlugin, layout_entries as fog_layout_entries};
 pub use fog_component::{
     DenseFog, FogField, FogFragment, FogOverlay, FogPass, GroundFog, ViewGround, clear_ground_fog,
 };
@@ -198,8 +200,11 @@ impl Plugin for AtmosPlugin {
                     .chain()
                     .in_set(AtmosSystems::Sky),
             );
-        if self.fog.is_some() {
+        if let Some(pass) = self.fog {
             load_fog_library(app);
+            app.add_plugins(FogRenderPlugin {
+                fragment: pass.fragment,
+            });
             app.init_resource::<DenseFog>()
                 .init_resource::<ViewGround>()
                 .configure_sets(

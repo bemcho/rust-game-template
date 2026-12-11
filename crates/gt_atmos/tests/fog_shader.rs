@@ -16,8 +16,8 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::{env, fs};
 
-use bevy::render::render_resource::ShaderType;
-use gt_atmos::{DEFAULT_FRAGMENT, GroundFog, SHADER_MODULES};
+use bevy::render::render_resource::{ShaderType, TextureSampleType};
+use gt_atmos::{DEFAULT_FRAGMENT, GroundFog, SHADER_MODULES, fog_layout_entries};
 use wesl::error::ResolveError;
 use wesl::syntax::{ModulePath, PathOrigin};
 use wesl::{CompileOptions, Mangler, Resolver};
@@ -385,4 +385,92 @@ fn the_uniform_matches_the_rust_struct() {
     }
     assert_eq!(u64::from(span), <GroundFog as ShaderType>::min_size().get());
     assert_eq!(span, 272);
+}
+
+/// What the pass binds in group 1 and what the shader declares there agree, binding by binding,
+/// in kind: the uniform, the depth buffer (multisampled or not), the field and the overlay with
+/// their samplers. `tests/fog_library.wesl` reads all six, which the default fragment does not.
+#[test]
+#[ignore = "resolves Bevy's shaders from the cargo registry"]
+fn the_pass_binds_what_the_shader_declares() {
+    use bevy::render::render_resource::{BindingType, BufferBindingType, SamplerBindingType};
+
+    for multisampled in [false, true] {
+        let (_, module) = passes(
+            &test_shader("fog_library"),
+            &pass_flags(multisampled, false),
+        );
+        let mut declared: Vec<(u32, &str)> = module
+            .global_variables
+            .iter()
+            .filter_map(|(_, global)| {
+                let binding = global
+                    .binding
+                    .as_ref()
+                    .filter(|binding| binding.group == 1)?;
+                let kind = match (&global.space, &module.types[global.ty].inner) {
+                    (naga::AddressSpace::Uniform, _) => "uniform",
+                    (
+                        _,
+                        naga::TypeInner::Image {
+                            class: naga::ImageClass::Depth { multi: true },
+                            ..
+                        },
+                    ) => "depth_multisampled",
+                    (
+                        _,
+                        naga::TypeInner::Image {
+                            class: naga::ImageClass::Depth { multi: false },
+                            ..
+                        },
+                    ) => "depth",
+                    (
+                        _,
+                        naga::TypeInner::Image {
+                            class:
+                                naga::ImageClass::Sampled {
+                                    kind: naga::ScalarKind::Float,
+                                    multi: false,
+                                },
+                            ..
+                        },
+                    ) => "texture",
+                    (_, naga::TypeInner::Sampler { comparison: false }) => "sampler",
+                    _ => "other",
+                };
+                Some((binding.binding, kind))
+            })
+            .collect();
+        declared.sort_unstable();
+
+        let bound: Vec<(u32, &str)> = fog_layout_entries(multisampled)
+            .iter()
+            .map(|entry| {
+                let kind = match entry.ty {
+                    BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        ..
+                    } => "uniform",
+                    BindingType::Texture {
+                        sample_type: TextureSampleType::Depth,
+                        multisampled: true,
+                        ..
+                    } => "depth_multisampled",
+                    BindingType::Texture {
+                        sample_type: TextureSampleType::Depth,
+                        multisampled: false,
+                        ..
+                    } => "depth",
+                    BindingType::Texture {
+                        sample_type: TextureSampleType::Float { .. },
+                        ..
+                    } => "texture",
+                    BindingType::Sampler(SamplerBindingType::Filtering) => "sampler",
+                    _ => "other",
+                };
+                (entry.binding, kind)
+            })
+            .collect();
+        assert_eq!(declared, bound, "multisampled: {multisampled}");
+    }
 }
