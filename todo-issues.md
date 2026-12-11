@@ -165,3 +165,10 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Suggested fix:** report it upstream (`play_queued_audio_system`: `Player::new`, the appends, then `Mixer::add`), or
   `[patch]` `bevy_audio` with that order. The spatial branch needs the same reorder (build the `SpatialPlayer`'s `Player`
   first; investigation §5). Then delete `primed` and the primes, and re-record Roadside's one-shot clip rows.
+
+## gt_settings: the settings screen has no rows for a game's own switches
+
+- **What is wrong:** `gt_settings` stores game values (`SetGameValue`, `Settings::game_value`, `crates/gt_settings/src/plugin.rs` L80, L186) but its screen has four fixed tabs and no way for a game to add a row, so a game switch cannot appear in Settings.
+- **How it shows:** Aetherfall's science news digest (plan M22, `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m22-news-digest.md`) needs "Science news from the web: On/Off" in Settings; the plan puts the switch on the game's own panel instead.
+- **Found:** 2026-12-11, while planning Aetherfall's home slice (owner call M22-A5).
+- **Suggested fix:** let a game register rows (label, key, kind: toggle/choice) in a fifth "Game" tab, read and written through the existing game values.
