@@ -11,6 +11,7 @@
 
 mod climate;
 mod clock;
+mod fog;
 mod light;
 mod noise;
 mod plugin;
@@ -20,6 +21,7 @@ mod wind;
 
 pub use climate::{Climate, Conditions, GroundWater, Sky, WEEK};
 pub use clock::Clock;
+pub use fog::{FOG_EXTRA, FOG_SOURCES, FogLaw, FogLook};
 pub use light::{SkyLight, SkyLook};
 pub use plugin::{
     Atmos, AtmosPlugin, AtmosSystems, ClockRate, SkyCamera, SkyMoon, SkySun, Weather, Wind,

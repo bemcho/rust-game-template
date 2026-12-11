@@ -12,6 +12,7 @@ use bevy::prelude::*;
 
 use crate::climate::{Climate, Conditions, GroundWater, Sky};
 use crate::clock::Clock;
+use crate::fog::FogLaw;
 use crate::light::SkyLight;
 use crate::sun::SunPath;
 use crate::wind::{gust, strength, velocity};
@@ -31,6 +32,8 @@ pub struct Atmos {
     pub climate: Climate,
     /// The light the sky gives.
     pub light: SkyLight,
+    /// The ground fog's law: when it gathers, how it is lit and how it drifts.
+    pub fog: FogLaw,
 }
 
 impl Default for Atmos {
@@ -41,6 +44,7 @@ impl Default for Atmos {
             sun: SunPath::default(),
             climate: Climate::default(),
             light: SkyLight::default(),
+            fog: FogLaw::DEFAULT,
         }
     }
 }
@@ -96,7 +100,10 @@ impl Atmos {
         not_below_zero("light.moon_lux", self.light.moon_lux)?;
         finite("light.day_ev", self.light.day_ev)?;
         finite("light.night_ev", self.light.night_ev)?;
-        above_zero("light.density", self.light.density)
+        above_zero("light.density", self.light.density)?;
+        self.fog
+            .validate()
+            .map_err(|error| format!("Atmos.{error}"))
     }
 }
 
@@ -479,6 +486,19 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn the_default_atmos_carries_the_default_fog_law() {
+        assert_eq!(Atmos::default().fog, FogLaw::DEFAULT);
+    }
+
+    #[test]
+    fn atmos_validate_reaches_the_fog_law() {
+        let mut atmos = Atmos::default();
+        atmos.fog.churn = 0.0;
+        let error = atmos.validate().expect_err("a bad churn");
+        assert!(error.starts_with("Atmos.fog.churn must be"), "{error}");
     }
 
     #[test]

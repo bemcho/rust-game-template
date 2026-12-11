@@ -1551,7 +1551,7 @@ whose types do not mix.
 
 | | |
 |---|---|
-| Logic | `Clock`, `SunPath`, `Climate`, `Sky`, `Conditions`, `GroundWater`, `Ramp`, `level`, `SkyLight`, `SkyLook`, `gust`, `wind_velocity`, `wind_strength`, `GUST_SLOT`, `FULL_BEND`, `WEEK` |
+| Logic | `Clock`, `SunPath`, `Climate`, `Sky`, `Conditions`, `GroundWater`, `Ramp`, `level`, `SkyLight`, `SkyLook`, `gust`, `wind_velocity`, `wind_strength`, `GUST_SLOT`, `FULL_BEND`, `WEEK`, `FogLaw` (`DEFAULT`, `night_fog`, `tendency`, `cloud_cover`, `overview_fade`, `sky_light`, `drift`, `extinction`, `validate`), `FogLook` (`shape`, `settled`, `validate`), `FOG_SOURCES`, `FOG_EXTRA` |
 | Plugin | `AtmosPlugin::new(Atmos)`; no flags |
 | Resources | `Atmos` (the numbers), `WorldClock`, `Weather`, `Wind`, `ClockRate` |
 | Components | `SkySun`, `SkyMoon`, `SkyCamera` |
@@ -1582,6 +1582,14 @@ whose types do not mix.
   whichever is up and sets the exposure and the distance fog's colours of every
   camera marked `SkyCamera`. Take the marker off a camera to fix its exposure and
   fog (an interior); give it back when it leaves.
+- **The ground fog's law.** `Atmos::fog` is a `FogLaw`: when the fog gathers at night and
+  lifts after dawn (`night_fog`, `tendency`), the cloud cover of the weather's cloudiness
+  (`cloud_cover`), the fade of the fog as a camera climbs (`overview_fade`), the sky light
+  the fog is lit by (`sky_light`) and how the banks drift and churn (`drift`); `FogLaw::DEFAULT`
+  holds the numbers it was tuned with. A `FogLook` is the shape of the layers a camera sees (the
+  tops and visibilities, in metres, and the three numbers a world owns: the clear box and the
+  fog field's corner and side); its `shape` and `settled` make the uniform's lanes.
+  `validate` names the field it refuses; `Atmos::validate` reaches the law.
 - **Exact numbers.** The blends and the veer follow glam's order of operations, the
   gust's length and peak the monotonic one; a test compares the glam-order helpers
   and the sky's light law with glam's own, bit for bit.
