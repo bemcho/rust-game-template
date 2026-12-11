@@ -42,6 +42,14 @@ pub fn strength(speed: f32) -> f32 {
     (speed / FULL_BEND).min(1.5)
 }
 
+/// How far, and which way, wind of `strength` (see [`strength`]) bends a plant at a 1 m
+/// tip: its `direction` (a unit vector on the ground plane) times `calm` plus
+/// `per_strength` for each unit of strength.
+pub fn bend(direction: [f32; 2], strength: f32, calm: f32, per_strength: f32) -> [f32; 2] {
+    let amount = calm + per_strength * strength;
+    [direction[0] * amount, direction[1] * amount]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +114,27 @@ mod tests {
         assert_eq!(strength(3.0), 0.5);
         assert_eq!(strength(FULL_BEND), 1.0);
         assert_eq!(strength(100.0), 1.5);
+    }
+
+    #[test]
+    fn the_bend_is_the_direction_times_calm_plus_strength() {
+        assert_eq!(bend([1.0, 0.0], 0.0, 0.05, 0.18), [0.05, 0.0]);
+        assert_eq!(
+            bend([1.0, 0.0], 1.0, 0.05, 0.18)[0].to_bits(),
+            (0.05_f32 + 0.18).to_bits()
+        );
+        // Variables, so nothing is folded at compile time: each is the inline product.
+        for (direction, strength) in [
+            ([0.6_f32, 0.8_f32], 0.3_f32),
+            ([-1.0, 0.0], 1.5),
+            ([0.0, 1.0], 0.07),
+            ([-0.28, 0.96], 0.5),
+            ([0.8, -0.6], 1.0),
+        ] {
+            let [x, z] = bend(direction, strength, 0.05, 0.18);
+            let amount = 0.05_f32 + 0.18 * strength;
+            assert_eq!(x.to_bits(), (direction[0] * amount).to_bits());
+            assert_eq!(z.to_bits(), (direction[1] * amount).to_bits());
+        }
     }
 }
