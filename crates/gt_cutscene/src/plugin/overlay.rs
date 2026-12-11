@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use crate::fade::caption_alpha;
 
-use super::{Active, CutsceneStyle, Style, Words};
+use super::{Active, CutsceneStyle, Words};
 
 /// The root of the letterbox the plugin draws over a playing scene. If picking
 /// must see through it, the game adds `Pickable::IGNORE` to the root and to
@@ -19,7 +19,7 @@ pub struct CutsceneOverlay;
 #[derive(Component)]
 pub(crate) struct Subtitle;
 
-/// The black card over the view.
+/// The card over the view.
 #[derive(Component)]
 pub(crate) struct Card;
 
@@ -73,7 +73,7 @@ pub(crate) fn spawn_overlay(commands: &mut Commands, style: &CutsceneStyle) -> E
                         padding: UiRect::horizontal(Val::Percent(18.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::NONE),
+                    BackgroundColor(style.card_background.with_alpha(0.0)),
                     ZIndex(1),
                 ))
                 .with_child((CardText, words("", &style.card_text)));
@@ -101,13 +101,12 @@ pub(crate) fn spawn_overlay(commands: &mut Commands, style: &CutsceneStyle) -> E
 /// The words and colour of one of the overlay's two captions.
 type Captions<'w, 's, A, B> = Query<'w, 's, (&'static mut Text, &'static mut TextColor), (A, B)>;
 
-/// Draws the overlay for the shot on screen: how black the card is, and the two
+/// Draws the overlay for the shot on screen: the card's fade and the two
 /// captions, fading in with their shot. Runs in
 /// [`CutsceneSystems::Roll`](super::CutsceneSystems::Roll) after the pose, and
 /// leaves an overlay the game despawned alone, as the queries find nothing.
 pub(crate) fn show_overlay(
     active: Res<Active>,
-    style: Res<Style>,
     mut cards: Query<&mut BackgroundColor, With<Card>>,
     mut subtitles: Captions<With<Subtitle>, Without<CardText>>,
     mut card_texts: Captions<With<CardText>, Without<Subtitle>>,
@@ -122,10 +121,13 @@ pub(crate) fn show_overlay(
     else {
         return;
     };
-    let style = &style.0;
+    let style = &run.style;
     let shown = caption_alpha(run.reel.age(), style.caption_fade);
     for mut card in &mut cards {
-        card.set_if_neq(BackgroundColor(Color::BLACK.with_alpha(run.reel.card())));
+        card.set_if_neq(BackgroundColor(faded(
+            style.card_background,
+            run.reel.card(),
+        )));
     }
     let (on_card, under) = if shot.card {
         (shot.caption.as_str(), "")

@@ -19,7 +19,7 @@ use crate::stack::pointer_is_worlds;
 pub use keep_clear::{
     Floating, KeepClear, KeepClearPlugin, KeepClearSystems, clear_of, text_bounds,
 };
-pub use notice::Notice;
+pub use notice::{Notice, NoticeStyle};
 
 /// Keeps [`WorldInput`] up to date and times the [`Notice`]s. It needs Bevy's
 /// picking, with window picking, for the pointer and input focus for the keys;
@@ -31,6 +31,7 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WorldInput>()
+            .init_resource::<NoticeStyle>()
             .add_plugins(notice::plugin)
             .add_systems(
                 PreUpdate,
