@@ -306,7 +306,7 @@ faster per query, and the two can differ in the last bit on the same function
 |---|---|
 | Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `ScreenStyle` resource and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved` |
@@ -366,6 +366,17 @@ faster per query, and the two can differ in the last bit on the same function
 - **What a preset means.** The crate stores the choice (by its label; `Auto` is
   always first, at index 0) and sends `PresetChanged`. In dataviz a named preset
   caps `gt_gpu`'s `QualityCeiling` and `Auto` lifts it.
+- **Game choices.** With the `screen` feature, take `ResMut<GameRows>` in a
+  startup system and call `register_game_row(GameRow { key, label, choices, default })`.
+  Give each row a unique settings-file key without the `game.` prefix, nonblank
+  labels and at least one `GameChoice { value, label }`. Choice values must be
+  unique, survive a settings file round trip and include the default. Rows
+  appear in registration order in the Game tab, which appears when there is
+  at least one row. Set `ScreenTexts::game` to change the tab label. The screen
+  shows the default when the stored value is absent or unrecognized. Apply
+  sends `SetGameValue` for each changed choice and saves it under `game.<key>`.
+  Read the saved choice through `Settings::game_value(key)`. Back and Esc
+  discard pending choices.
 - **The first window.** Give it in `.defaults(..)` and pass `main`'s window
   through `startup_window`. With no settings file the first frame applies
   `.defaults()` over that base window's mode, size and vsync. `startup_window`
@@ -451,13 +462,12 @@ faster per query, and the two can differ in the last bit on the same function
   nothing; a mute of the game's own gates `MenuSoundSystems` (`Update`). One cue
   at a time (a new one cuts the old), the last move of a frame wins, and nothing
   plays from before the plugin's first frame or without `MenuSounds`.
-- The Controls tab is listed only when the game declares an action: with
-  `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
-  Its panel is capped to the window's height: the tabs, Apply, Back and the
-  note keep their room, and only the action groups and Reset all can scroll.
-  Wheel or trackpad turns over the list move it; keyboard navigation reveals
-  the selected row. A list that fits retains its original height and spacing
-  with no scroll gutter. Other tabs retain their original layout.
+- The Controls tab appears when the game declares an action. The Controls and
+  Game tabs cap the panel to the window's height. The tabs, Apply, Back and the
+  note keep their room while the action groups and Reset all, or the game
+  choices, scroll. Wheel or trackpad turns over the list move it, and keyboard
+  navigation reveals the selected row. A list that fits keeps its natural
+  height and spacing with no scroll gutter.
 - A click is the primary button (or a touch) pressed and released on the same
   part of a button (its text, or its bare area), and acts on the release. The
   screen blocks the pointer from what is behind it.

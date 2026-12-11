@@ -18,13 +18,15 @@ use super::dialog::DialogSystems;
 use super::display::window_monitor;
 use super::hover::{self, HoverSystems};
 use super::{
-    ApplyBindings, Binding, Bindings, Capture, CaptureStart, HoverItem, Hoverable, KeepDisplay,
-    MenuMoved, OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay, SetPreset,
-    SetVolume, Settings, SettingsClosed, SettingsOpen, display_choices, display_name, menu_keys,
+    ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, HoverItem, Hoverable,
+    KeepDisplay, MenuMoved, OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay,
+    SetGameValue, SetPreset, SetVolume, Settings, SettingsClosed, SettingsOpen, display_choices,
+    display_name, menu_keys,
 };
 use crate::dialog::{MenuKey, MenuMove};
 use crate::menu::{
-    DisplayChoices, Effect, Focus, Menu, MenuInput, MenuTexts, Row, RowKind, Tab, moved,
+    DisplayChoices, Effect, Focus, Menu, MenuChoices, MenuInput, MenuTexts, Row, RowKind, Tab,
+    moved,
 };
 use crate::values::PixelSize;
 
@@ -42,6 +44,8 @@ pub struct ScreenTexts {
     pub audio: String,
     pub graphics: String,
     pub controls: String,
+    /// The tab for registered game choices.
+    pub game: String,
     pub mode: String,
     pub resolution: String,
     pub vsync: String,
@@ -77,6 +81,7 @@ impl Default for ScreenTexts {
             audio: "Audio".into(),
             graphics: "Graphics".into(),
             controls: "Controls".into(),
+            game: "Game".into(),
             mode: "Mode".into(),
             resolution: "Resolution".into(),
             vsync: "VSync".into(),
@@ -131,6 +136,7 @@ impl ScreenTexts {
             Tab::Audio => &self.audio,
             Tab::Graphics => &self.graphics,
             Tab::Controls => &self.controls,
+            Tab::Game => &self.game,
         }
     }
 }
@@ -225,8 +231,8 @@ struct Screen<A: Send + Sync + 'static> {
     /// The line under the rows.
     note: Entity,
     drawn_note: Option<Note>,
-    /// The Controls viewport, whose offset survives a redraw of the rows.
-    viewport: Option<Entity>,
+    /// The active tab's scrolling viewport, whose offset survives redraws.
+    viewport: Option<(Tab, Entity)>,
     /// A keyboard input (not mouse hover or wheel) wants its row in view.
     reveal_selected: bool,
     /// Set in the frame the screen opens: the press that opened it is not for it.
@@ -249,6 +255,7 @@ struct Outbox<'w, A: Send + Sync + 'static> {
     volume: MessageWriter<'w, SetVolume>,
     display: MessageWriter<'w, SetDisplay>,
     preset: MessageWriter<'w, SetPreset>,
+    game_value: MessageWriter<'w, SetGameValue>,
     rebind: MessageWriter<'w, Rebind<A>>,
     bindings: MessageWriter<'w, ApplyBindings<A>>,
     keep: MessageWriter<'w, KeepDisplay>,
@@ -284,6 +291,9 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
             }
             Effect::SetPreset(preset) => {
                 self.preset.write(SetPreset(preset));
+            }
+            Effect::SetGameValue { key, value } => {
+                self.game_value.write(SetGameValue { key, value });
             }
             Effect::Rebind(action, binding) => {
                 self.rebind.write(Rebind { action, binding });
@@ -334,7 +344,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     mut requests: MessageReader<OpenSettings>,
     screen: Option<Res<Screen<A>>>,
     (settings, pending): (Res<Settings>, Option<Res<PendingDisplay>>),
-    (bindings, style): (Res<Bindings<A>>, Res<ScreenStyle>),
+    (bindings, style, game_rows): (Res<Bindings<A>>, Res<ScreenStyle>, Res<GameRows>),
     monitor: WindowMonitor,
     mut focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
@@ -349,10 +359,13 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     presets[0].clone_from(&texts.auto);
     let mut menu = Menu::open(
         &settings.values,
-        settings.channels(),
-        &presets,
         &bindings.table,
-        choices,
+        MenuChoices {
+            channels: settings.channels(),
+            presets: &presets,
+            display: choices,
+            game_rows: &game_rows.0,
+        },
         |binding: &Binding| display_name(*binding),
         texts.menu_texts(),
     );
@@ -743,22 +756,22 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         return;
     }
     let menu = &screen.menu;
-    let controls = menu.tab() == Tab::Controls && !screen.confirming;
-    // Only Controls is capped to the window. The body and then the list
-    // shrink to the available height, leaving padding, tabs, note and the
-    // two closing buttons their natural sizes.
+    let tab = menu.tab();
+    let scrollable = matches!(tab, Tab::Controls | Tab::Game) && !screen.confirming;
+    // Let the list shrink to the available height while the tabs, note and
+    // closing buttons keep their natural sizes.
     if let Ok(mut panel) = nodes.get_mut(screen.panel) {
-        panel.max_height = if controls { percent(100) } else { Val::Auto };
+        panel.max_height = if scrollable { percent(100) } else { Val::Auto };
     }
     if let Ok(mut body) = nodes.get_mut(screen.body) {
-        body.min_height = if controls { px(0) } else { Val::Auto };
+        body.min_height = if scrollable { px(0) } else { Val::Auto };
     }
     if let Ok(mut note) = nodes.get_mut(screen.note) {
-        note.flex_shrink = if controls { 0.0 } else { 1.0 };
+        note.flex_shrink = if scrollable { 0.0 } else { 1.0 };
     }
-    let offset = screen
-        .viewport
-        .and_then(|viewport| scrolls.get(viewport).ok())
+    let previous_viewport = screen.viewport.filter(|&(previous, _)| previous == tab);
+    let offset = previous_viewport
+        .and_then(|(_, viewport)| scrolls.get(viewport).ok())
         .cloned()
         .unwrap_or_default();
     let mut viewport = None;
@@ -766,18 +779,19 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         .entity(screen.body)
         .despawn_children()
         .with_children(|body| {
-            spawn_tabs(body, &menu.tabs(), menu.tab(), &style, hover, controls);
+            spawn_tabs(body, &menu.tabs(), tab, &style, hover, scrollable);
             let selected = menu.selected();
             let rows = menu.rows();
-            if controls {
-                viewport = Some(spawn_controls(body, rows, selected, &style, hover, offset));
+            if scrollable {
+                let list = spawn_scrollable_rows(body, rows, selected, &style, hover, offset);
+                viewport = Some((tab, list));
             } else {
                 for (index, row) in rows.into_iter().enumerate() {
                     spawn_row(body, index, row, index == selected, &style, hover);
                 }
             }
         });
-    screen.reveal_selected |= viewport.is_some() && screen.viewport.is_none();
+    screen.reveal_selected |= viewport.is_some() && previous_viewport.is_none();
     screen.viewport = viewport;
 }
 
@@ -1019,10 +1033,10 @@ fn spawn_tabs(
     });
 }
 
-/// The controls, including Reset all, scroll at their natural height. The
-/// last two rows (Apply and Back) stay outside the viewport. Keeping the same
-/// row gap inside and between these columns preserves the short-list layout.
-fn spawn_controls(
+/// List rows scroll at their natural height. Apply and Back stay outside
+/// the viewport. The same row gap inside and between these columns
+/// preserves the short-list layout.
+fn spawn_scrollable_rows(
     body: &mut ChildSpawnerCommands,
     rows: Vec<Row>,
     selected: usize,
@@ -1046,7 +1060,7 @@ fn spawn_controls(
     let mut rows = rows.into_iter().enumerate();
     let viewport = body
         .spawn((viewport, offset, Pickable::default()))
-        .observe(scroll_controls)
+        .observe(scroll_rows)
         .with_children(|viewport| {
             viewport.spawn(column.clone()).with_children(|list| {
                 for (index, row) in rows.by_ref().take(list_len) {
@@ -1065,7 +1079,7 @@ fn spawn_controls(
 
 /// Wheel and trackpad events bubble from the row under the pointer to the
 /// viewport, not from the tabs or footer. Bevy lays out the scroll in pixels.
-fn scroll_controls(
+fn scroll_rows(
     mut event: On<PointerScroll>,
     mut viewports: Query<(&ComputedNode, &mut ScrollPosition)>,
     conversion: Res<MouseScrollPixelsPerLine>,
@@ -1097,7 +1111,7 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
         return;
     };
     let reveal = std::mem::take(&mut screen.reveal_selected);
-    let Some(viewport) = screen.viewport else {
+    let Some((_, viewport)) = screen.viewport else {
         return;
     };
     let Ok((node, transform, mut scroll)) = viewports.get_mut(viewport) else {
@@ -1202,7 +1216,7 @@ fn spawn_row(
     node.with_children(|line| {
         line.spawn(label(row.label, color, style, font));
         match row.kind {
-            RowKind::Value | RowKind::Number => {
+            RowKind::Value | RowKind::Number | RowKind::GameChoice => {
                 let font = if row.kind == RowKind::Number {
                     style.mono_font.as_ref()
                 } else {
@@ -1292,6 +1306,7 @@ mod tests {
     use super::*;
     use crate::dialog::MenuMove;
     use crate::values::{DisplayMode, DisplaySettings};
+    use crate::{GameChoice, GameRow};
 
     /// The app after its first frame, with the screen, counting `SettingsClosed`.
     fn screen_app(scratch: &Scratch) -> App {
@@ -1321,6 +1336,321 @@ mod tests {
     /// What the screen said moved, and forgets it.
     fn moves(app: &mut App) -> Vec<MenuMove> {
         std::mem::take(&mut app.world_mut().resource_mut::<Moves>().0)
+    }
+
+    #[derive(Resource, Default)]
+    struct GameValueMessages(Vec<(String, String)>);
+
+    fn collect_game_values(app: &mut App) {
+        app.init_resource::<GameValueMessages>().add_systems(
+            Update,
+            (|mut seen: ResMut<GameValueMessages>, mut values: MessageReader<SetGameValue>| {
+                seen.0.extend(
+                    values
+                        .read()
+                        .map(|value| (value.key.clone(), value.value.clone())),
+                );
+            })
+            .after(run_screen::<TestAction>),
+        );
+    }
+
+    fn game_value_messages(app: &mut App) -> Vec<(String, String)> {
+        std::mem::take(&mut app.world_mut().resource_mut::<GameValueMessages>().0)
+    }
+
+    fn game_row() -> GameRow {
+        GameRow {
+            key: "mode".into(),
+            label: "News sources".into(),
+            choices: [("world", "World"), ("europe", "Europe")]
+                .into_iter()
+                .map(|(value, label)| GameChoice {
+                    value: value.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: "world".into(),
+        }
+    }
+
+    fn register_test_game_row(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<GameRows>()
+            .register_game_row(game_row())
+            .unwrap();
+    }
+
+    fn register_mode_and_reports(app: &mut App) {
+        register_test_game_row(app);
+        app.world_mut()
+            .resource_mut::<GameRows>()
+            .register_game_row(GameRow {
+                key: "reports".into(),
+                label: "Reports".into(),
+                choices: vec![
+                    GameChoice {
+                        value: "on".into(),
+                        label: "On".into(),
+                    },
+                    GameChoice {
+                        value: "off".into(),
+                        label: "Off".into(),
+                    },
+                ],
+                default: "on".into(),
+            })
+            .unwrap();
+    }
+
+    fn screen_without_bindings(scratch: &Scratch) -> App {
+        screen_app_with(SettingsPlugin::new("test-game").file(scratch.file()))
+    }
+
+    fn tab_labels(app: &App) -> Vec<String> {
+        let world = app.world();
+        let body = world.resource::<Screen<TestAction>>().body;
+        let tabs = world.get::<Children>(body).unwrap()[0];
+        world
+            .get::<Children>(tabs)
+            .unwrap()
+            .iter()
+            .filter_map(|tab| match world.get::<Target>(tab) {
+                Some(Target::Tab(_)) => Some(child_text(world, tab, 0).0.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn child_text(world: &World, parent: Entity, index: usize) -> &Text {
+        let child = world.get::<Children>(parent).unwrap()[index];
+        world.get::<Text>(child).unwrap()
+    }
+
+    fn row_label(app: &mut App, index: usize) -> String {
+        let row = button(app, Target::Row(index));
+        child_text(app.world(), row, 0).0.clone()
+    }
+
+    fn row_text(app: &mut App, index: usize) -> (String, Handle<Font>) {
+        let row = button(app, Target::Row(index));
+        let world = app.world();
+        let controls = world.get::<Children>(row).unwrap()[1];
+        let value = world.get::<Children>(controls).unwrap()[1];
+        (
+            world.get::<Text>(value).unwrap().0.clone(),
+            font_handle(world, value),
+        )
+    }
+
+    fn selected_tab(app: &App) -> Tab {
+        app.world().resource::<Screen<TestAction>>().menu.tab()
+    }
+
+    fn keyboard_game_tab(app: &mut App) {
+        // Opening starts at Display. Pass each built-in visible tab.
+        for _ in 1..tab_labels(app).len() {
+            tap(app, KeyCode::Tab);
+        }
+        assert_eq!(selected_tab(app), Tab::Game);
+    }
+
+    // Expected baseline PASS: the stock screen already hides Controls without bindings.
+    #[test]
+    fn game_rows_empty_retains_builtin_tabs() {
+        let scratch = Scratch::new("game-rows-empty");
+        let mut with_bindings = screen_app(&scratch);
+        open(&mut with_bindings);
+        assert_eq!(
+            tab_labels(&with_bindings),
+            ["Display", "Audio", "Graphics", "Controls"]
+        );
+        let mut without_bindings = screen_without_bindings(&scratch);
+        open(&mut without_bindings);
+        assert_eq!(
+            tab_labels(&without_bindings),
+            ["Display", "Audio", "Graphics"]
+        );
+    }
+
+    // Expected RED: no Game tab or themed choice row, and Apply sends no game value.
+    #[test]
+    fn game_rows_keyboard_renders_theme_and_applies() {
+        let scratch = Scratch::new("game-rows-keyboard");
+        let style = distinctive_screen_style();
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style.clone()));
+        collect_game_values(&mut app);
+        register_test_game_row(&mut app);
+        open(&mut app);
+        assert_eq!(
+            tab_labels(&app),
+            ["Display", "Audio", "Graphics", "Controls", "Game"]
+        );
+        keyboard_game_tab(&mut app);
+        assert_eq!(row_label(&mut app, 0), "News sources");
+        assert_eq!(
+            row_text(&mut app, 0),
+            ("World".into(), style.font.clone().unwrap())
+        );
+        let panel = app.world().resource::<Screen<TestAction>>().panel;
+        assert_eq!(
+            app.world().get::<BackgroundColor>(panel).unwrap().0,
+            style.panel
+        );
+        let apply = button(&mut app, Target::Row(1));
+        assert_eq!(
+            app.world().get::<BackgroundColor>(apply).unwrap().0,
+            style.button_background.unwrap()
+        );
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(row_text(&mut app, 0).0, "Europe");
+        assert_eq!(app.world().resource::<Settings>().game_value("mode"), None);
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(
+            game_value_messages(&mut app),
+            [("mode".to_owned(), "europe".to_owned())]
+        );
+        assert_eq!(
+            app.world().resource::<Settings>().game_value("mode"),
+            Some("europe")
+        );
+    }
+
+    // Expected RED: there are no Game click targets, Apply message, or draft to reload.
+    #[test]
+    fn game_rows_pointer_applies_and_reloads() {
+        let scratch = Scratch::new("game-rows-pointer");
+        scratch.put("game.mode = retired\n");
+        let mut app = pointer_app(&scratch);
+        register_mode_and_reports(&mut app);
+        collect_game_values(&mut app);
+        open(&mut app);
+        let game_tab = centre(&mut app, Target::Tab(Tab::Game));
+        press_and_release(&mut app, game_tab);
+        assert_eq!(row_text(&mut app, 0).0, "World");
+        for target in [
+            Target::Step {
+                row: 1,
+                forward: true,
+            },
+            Target::Row(2),
+        ] {
+            let at = centre(&mut app, target);
+            press_and_release(&mut app, at);
+        }
+        app.update();
+        assert_eq!(
+            game_value_messages(&mut app),
+            [("reports".to_owned(), "off".to_owned())]
+        );
+        drop(app);
+        let mut reloaded = screen_app(&scratch);
+        register_mode_and_reports(&mut reloaded);
+        collect_game_values(&mut reloaded);
+        let settings = reloaded.world().resource::<Settings>();
+        assert_eq!(
+            settings.game_value("mode"),
+            Some("retired"),
+            "applying Reports must preserve the unknown saved mode"
+        );
+        assert_eq!(settings.game_value("reports"), Some("off"));
+        open(&mut reloaded);
+        keyboard_game_tab(&mut reloaded);
+        assert_eq!(row_text(&mut reloaded, 0).0, "World");
+        assert_eq!(row_text(&mut reloaded, 1).0, "Off");
+        tap(&mut reloaded, KeyCode::ArrowDown);
+        tap(&mut reloaded, KeyCode::ArrowLeft);
+        assert_eq!(row_text(&mut reloaded, 1).0, "On");
+        tap(&mut reloaded, KeyCode::Escape);
+        open(&mut reloaded);
+        keyboard_game_tab(&mut reloaded);
+        assert_eq!(row_text(&mut reloaded, 0).0, "World");
+        assert_eq!(row_text(&mut reloaded, 1).0, "Off");
+        assert!(game_value_messages(&mut reloaded).is_empty());
+    }
+
+    // Expected RED: there is no Game tab, and stepping assumes only the final tab can be absent.
+    #[test]
+    fn game_rows_tab_wraps_when_controls_is_absent() {
+        let scratch = Scratch::new("game-rows-wrap");
+        let mut app = screen_without_bindings(&scratch);
+        register_test_game_row(&mut app);
+        open(&mut app);
+        assert_eq!(tab_labels(&app), ["Display", "Audio", "Graphics", "Game"]);
+        keyboard_game_tab(&mut app);
+        assert_eq!(row_label(&mut app, 0), "News sources");
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(selected_tab(&app), Tab::Display);
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+        assert_eq!(selected_tab(&app), Tab::Game);
+    }
+
+    // Expected RED: the registry and its descriptor validation do not exist.
+    #[test]
+    fn game_rows_registry_rejects_bad_descriptors() {
+        let mut rows = GameRows::default();
+        let mut invalid = game_row();
+        invalid.default = "missing".into();
+        assert!(rows.register_game_row(invalid).is_err());
+        rows.register_game_row(game_row()).unwrap();
+        assert!(rows.register_game_row(game_row()).is_err());
+        let mut invalid = game_row();
+        invalid.key = "other".into();
+        invalid.choices.push(GameChoice {
+            value: "world".into(),
+            label: "Duplicate".into(),
+        });
+        assert!(rows.register_game_row(invalid).is_err());
+        let mut invalid = game_row();
+        invalid.key = "other".into();
+        invalid.label.clear();
+        assert!(rows.register_game_row(invalid).is_err());
+        let mut invalid = game_row();
+        invalid.key = "other".into();
+        invalid.choices[0].label.clear();
+        assert!(rows.register_game_row(invalid).is_err());
+        let mut invalid = game_row();
+        invalid.key = "other".into();
+        invalid.choices.clear();
+        assert!(rows.register_game_row(invalid).is_err());
+    }
+
+    #[test]
+    fn game_rows_registry_names_forbidden_key_characters() {
+        let mut rows = GameRows::default();
+        for key in ["", "two words", "a=b", "a#b", "a\tb"] {
+            let mut invalid = game_row();
+            invalid.key = key.into();
+            assert_eq!(
+                rows.register_game_row(invalid).unwrap_err(),
+                format!(
+                    "game settings key {key:?} must be nonempty and contain no `=`, `#` or whitespace"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn game_rows_registry_distinguishes_choice_codec_rules() {
+        let mut rows = GameRows::default();
+        let errors = ["a#b", "two\nlines", " leading", "trailing "].map(|value| {
+            let mut invalid = game_row();
+            invalid.choices[1].value = value.into();
+            rows.register_game_row(invalid).unwrap_err()
+        });
+        assert_eq!(
+            errors,
+            [
+                "game settings row \"mode\" choice \"a#b\" must not contain `#` or a newline",
+                "game settings row \"mode\" choice \"two\\nlines\" must not contain `#` or a newline",
+                "game settings row \"mode\" choice \" leading\" must not have surrounding whitespace",
+                "game settings row \"mode\" choice \"trailing \" must not have surrounding whitespace",
+            ]
+        );
     }
 
     #[derive(Resource, Default)]
@@ -1550,18 +1880,80 @@ mod tests {
         bounds(app, entity)
     }
 
-    fn controls_viewport(app: &mut App) -> Entity {
+    fn list_viewport(app: &mut App) -> Entity {
         let world = app.world_mut();
         let mut nodes = world.query::<(Entity, &Node)>();
         nodes
             .iter(world)
             .find_map(|(entity, node)| (node.overflow == Overflow::scroll_y()).then_some(entity))
-            .expect("scrolling controls list")
+            .expect("scrolling settings list")
     }
 
     fn scroll_y(app: &mut App) -> f32 {
-        let viewport = controls_viewport(app);
+        let viewport = list_viewport(app);
         app.world().get::<ScrollPosition>(viewport).unwrap().y
+    }
+
+    #[test]
+    fn long_game_list_keeps_chrome_and_keyboard_selection_visible() {
+        const ROW_COUNT: usize = 24;
+        let scratch = Scratch::new("long-game-list");
+        let size = uvec2(640, 360);
+        let plugin = plugin_for_test(&scratch).screen(ScreenStyle::default());
+        let mut app = pointer_app_with(plugin, size);
+        let mut game_rows = app.world_mut().resource_mut::<GameRows>();
+        for index in 0..ROW_COUNT {
+            let mut row = game_row();
+            row.key = format!("mode.{index}");
+            row.label = format!("Game option {index}");
+            game_rows.register_game_row(row).unwrap();
+        }
+        open(&mut app);
+        keyboard_game_tab(&mut app);
+
+        let apply = Target::Row(ROW_COUNT);
+        let back = Target::Row(ROW_COUNT + 1);
+        let tabs = app.world().resource::<Screen<TestAction>>().menu.tabs();
+        for target in [apply, back]
+            .into_iter()
+            .chain(tabs.into_iter().map(Target::Tab))
+        {
+            let rect = button_bounds(&mut app, target);
+            assert!(
+                rect.min.cmpge(Vec2::ZERO).all() && rect.max.cmple(size.as_vec2()).all(),
+                "{target:?} is outside the window: {rect:?}"
+            );
+        }
+        let viewport = list_viewport(&mut app);
+        let view = bounds(&app, viewport);
+        let tab = button_bounds(&mut app, Target::Tab(Tab::Game));
+        let apply_bounds = button_bounds(&mut app, apply);
+        assert!(tab.max.y <= view.min.y && view.max.y <= apply_bounds.min.y);
+
+        for index in 0..ROW_COUNT {
+            assert_eq!(
+                app.world().resource::<Screen<TestAction>>().menu.selected(),
+                index
+            );
+            let row = button_bounds(&mut app, Target::Row(index));
+            assert!(
+                row.min.y >= view.min.y - 1.0 && row.max.y <= view.max.y + 1.0,
+                "selected row {index}: {row:?} is outside {view:?}"
+            );
+            if index + 1 < ROW_COUNT {
+                tap(&mut app, KeyCode::ArrowDown);
+            }
+        }
+        tap(&mut app, KeyCode::ArrowRight);
+        press_and_release(&mut app, apply_bounds.center());
+        app.update();
+        assert_eq!(
+            app.world().resource::<Settings>().game_value("mode.23"),
+            Some("europe")
+        );
+        let back_at = centre(&mut app, back);
+        press_and_release(&mut app, back_at);
+        assert!(!is_open(&mut app));
     }
 
     #[test]
@@ -1569,7 +1961,8 @@ mod tests {
         for size in [uvec2(1280, 720), uvec2(640, 360)] {
             let scratch = Scratch::new(&format!("long_controls_keeps_fixed_parts_inside_{size}"));
             let mut app = long_controls(&scratch, size);
-            for target in Tab::ALL
+            let tabs = app.world().resource::<Screen<usize>>().menu.tabs();
+            for target in tabs
                 .into_iter()
                 .map(Target::Tab)
                 .chain([Target::Row(31), Target::Row(32)])
@@ -1584,7 +1977,7 @@ mod tests {
             let panel = app.world().get::<ChildOf>(panel).unwrap().parent();
             let rect = bounds(&app, panel);
             assert!(rect.min.cmpge(Vec2::ZERO).all() && rect.max.cmple(size.as_vec2()).all());
-            let viewport = controls_viewport(&mut app);
+            let viewport = list_viewport(&mut app);
             let view = bounds(&app, viewport);
             let tabs = button_bounds(&mut app, Target::Tab(Tab::Controls));
             let apply = button_bounds(&mut app, Target::Row(31));
@@ -1618,7 +2011,7 @@ mod tests {
         if selected >= 31 {
             return;
         }
-        let viewport = controls_viewport(app);
+        let viewport = list_viewport(app);
         let view = bounds(app, viewport);
         let row = button_bounds(app, Target::Row(selected));
         assert!(
@@ -1677,7 +2070,7 @@ mod tests {
             assert_eq!(button_bounds(&mut app, Target::Tab(Tab::Controls)), tabs);
             assert_eq!(button_bounds(&mut app, Target::Row(31)), apply);
             // Moving the pointer selects another row and rebuilds the contents.
-            let viewport = controls_viewport(&mut app);
+            let viewport = list_viewport(&mut app);
             let view = bounds(&app, viewport);
             move_to(&mut app, view.center());
             assert_eq!(scroll_y(&mut app), offset);
@@ -1701,7 +2094,7 @@ mod tests {
         let first = button_bounds(&mut app, Target::Row(0));
         let last = button_bounds(&mut app, Target::Row(4)); // Reset all
         let apply = button_bounds(&mut app, Target::Row(5));
-        let viewport = controls_viewport(&mut app);
+        let viewport = list_viewport(&mut app);
         let view = bounds(&app, viewport);
         assert_eq!(view.min.y, first.min.y);
         assert_eq!(view.max.y, last.max.y);

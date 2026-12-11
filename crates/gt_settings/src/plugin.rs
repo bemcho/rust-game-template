@@ -27,6 +27,8 @@ use crate::bindings::{ActionDef, BindingTable, RebindError, Reservation};
 use crate::dialog::MenuMove;
 use crate::file;
 use crate::folder::data_folder;
+#[cfg(feature = "screen")]
+use crate::menu::GameRow;
 use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key};
 
 use actions::read_actions;
@@ -80,6 +82,68 @@ pub struct SetPreset(pub usize);
 pub struct SetGameValue {
     pub key: String,
     pub value: String,
+}
+
+/// The game's Settings rows, in registration order. Added by [`SettingsPlugin`].
+#[cfg(feature = "screen")]
+#[derive(Resource, Default)]
+pub struct GameRows(Vec<GameRow>);
+
+#[cfg(feature = "screen")]
+impl GameRows {
+    /// Add a row before opening Settings, typically in a startup system.
+    ///
+    /// A row needs a unique settings-file key, nonblank labels, and at least
+    /// one choice. The choice values must be unique and survive saving and
+    /// loading unchanged. The default must be one of those values.
+    pub fn register_game_row(&mut self, row: GameRow) -> Result<(), String> {
+        let key = &row.key;
+        if !is_file_key(key) {
+            return Err(format!(
+                "game settings key {key:?} must be nonempty and contain no `=`, `#` or whitespace"
+            ));
+        }
+        if self.0.iter().any(|known| known.key == *key) {
+            return Err(format!("game settings row {key:?} is already registered"));
+        }
+        if row.label.trim().is_empty() || row.choices.is_empty() {
+            return Err(format!(
+                "game settings row {key:?} needs a label and choices"
+            ));
+        }
+        let mut values = std::collections::HashSet::new();
+        for choice in &row.choices {
+            let value = choice.value.as_str();
+            if choice.label.trim().is_empty() {
+                return Err(format!(
+                    "game settings row {key:?} has a choice without a label"
+                ));
+            }
+            if value.contains(['#', '\n']) {
+                return Err(format!(
+                    "game settings row {key:?} choice {value:?} must not contain `#` or a newline"
+                ));
+            }
+            if value.trim() != value {
+                return Err(format!(
+                    "game settings row {key:?} choice {value:?} must not have surrounding whitespace"
+                ));
+            }
+            if !values.insert(value) {
+                return Err(format!(
+                    "game settings row {key:?} repeats choice {value:?}"
+                ));
+            }
+        }
+        if !values.contains(row.default.as_str()) {
+            return Err(format!(
+                "game settings row {key:?} has an unknown default {:?}",
+                row.default
+            ));
+        }
+        self.0.push(row);
+        Ok(())
+    }
 }
 
 /// The graphics preset now in use. Also sent once at startup.
@@ -659,8 +723,11 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
                 read_actions::<A>.in_set(SettingsSystems::Actions),
             );
         #[cfg(feature = "screen")]
-        if let Some(style) = &self.screen {
-            screen::add::<A>(app, style.clone());
+        {
+            app.init_resource::<GameRows>();
+            if let Some(style) = &self.screen {
+                screen::add::<A>(app, style.clone());
+            }
         }
     }
 }
