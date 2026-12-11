@@ -304,12 +304,13 @@ faster per query, and the two can differ in the last bit on the same function
 
 | | |
 |---|---|
-| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `reserve`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
+| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
 | Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; `ScreenStyle` and its `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved` |
+| Controls layout | The list scrolls with the wheel and follows keyboard selection; the tab bar, Apply/Back and the note remain fixed inside the window. Short lists keep their natural height. |
 | Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
@@ -318,13 +319,27 @@ faster per query, and the two can differ in the last bit on the same function
 
 - **Actions** with a name (their key in the file) and a default binding. Read
   `Actions<A>` instead of `ButtonInput`. Bindings live in `Bindings<A>`, not
-  inside `Settings`. They clash only within a group (`action_in`), and taking
-  another action's key swaps the two.
+  inside `Settings`. The display group (`action_in`) is also a conflict scope.
+- **Overlapping scopes.** `.also_conflicts_with("action.name", &["Other group"])`
+  adds scopes to an already declared action without changing its display group.
+  Actions clash if they share any scope. A unique conflicting holder swaps
+  keys if both resulting bindings are valid; multiple holders or a conflicting
+  or reserved swapped-out key cause the rebind (or single reset) to be refused.
+  Reset all always restores the defaults. Stored clashes reset the shared scope
+  with a warning, repeating if a reset causes a clash in another scope.
+  The screen applies a valid draft together if replaying individual rebinds
+  would require an invalid intermediate swap; in that case `Rebound` reports
+  each changed action without a swap partner.
 - **Reserved keys.** `.reserve(&[Binding::Key(..)])` names the keys the game's
   own menus read raw (Esc, Enter, the arrows, say), on top of F12. No action may
   have one: the screen refuses it, a stored one falls back to the default with a
   warning, and a declared default among them panics when the plugin is built.
   Calls add up.
+- **Per-action reservation exceptions.** `.reserve_except(binding, &[Action::Foo])`
+  reserves a key for every other action; the listed actions may keep it as a
+  default, load it or rebind to it. Every reservation of that key must permit
+  the action: neither `reserve` nor the crate's F12 reservation can be overridden.
+  Swaps check the reservation of both resulting keys.
 - **A press that one reader takes.** `Actions` are read once in `PreUpdate`, so
   `ButtonInput::clear_just_pressed` no longer hides a press from the readers
   after it. The one that acts takes `ResMut<Actions<A>>` and calls
@@ -426,6 +441,11 @@ faster per query, and the two can differ in the last bit on the same function
   plays from before the plugin's first frame or without `MenuSounds`.
 - The Controls tab is listed only when the game declares an action: with
   `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
+  Its panel is capped to the window's height: the tabs, Apply, Back and the
+  note keep their room, and only the action groups and Reset all can scroll.
+  Wheel or trackpad turns over the list move it; keyboard navigation reveals
+  the selected row. A list that fits retains its original height and spacing
+  with no scroll gutter. Other tabs retain their original layout.
 - A click is the primary button (or a touch) pressed and released on the same
   part of a button (its text, or its bare area), and acts on the release. The
   screen blocks the pointer from what is behind it.

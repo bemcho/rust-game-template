@@ -23,7 +23,7 @@ use bevy::transform::TransformSystems;
 use bevy::window::WindowResized;
 
 use crate::args::flag_value;
-use crate::bindings::{ActionDef, BindingTable, RebindError};
+use crate::bindings::{ActionDef, BindingTable, RebindError, Reservation};
 use crate::dialog::MenuMove;
 use crate::file;
 use crate::folder::data_folder;
@@ -90,9 +90,9 @@ pub struct PresetChanged(pub usize);
 #[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingsChanged;
 
-/// Bind `binding` to `action`. The action of the same group that had it takes
-/// `action`'s old binding. F12, and a binding that has no name in the file, are
-/// refused.
+/// Bind `binding` to `action`. A unique conflicting holder takes `action`'s old
+/// binding if the swap is valid. A reserved or unnamed binding, or a swap
+/// that would violate a reservation or any conflict scope, is refused.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rebind<A> {
     pub action: A,
@@ -100,15 +100,21 @@ pub struct Rebind<A> {
 }
 
 /// Give one action its default binding again, swapping as [`Rebind`] does, or
-/// all of them (`None`).
+/// all of them (`None`). An invalid single-action swap is refused; resetting
+/// all always succeeds.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResetBindings<A>(pub Option<A>);
 
-/// A [`Rebind`] was applied.
+/// The screen's staged edits when they cannot be replayed as single rebinds.
+#[derive(Message)]
+struct ApplyBindings<A>(Vec<(A, Binding)>);
+
+/// A [`Rebind`] or a staged binding change was applied.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rebound<A> {
     pub action: A,
-    /// The action that took `action`'s old binding.
+    /// The action that took `action`'s old binding in a single swap.
+    /// An atomic staged change reports each changed action without a swap partner.
     pub swapped_with: Option<A>,
 }
 
@@ -270,7 +276,7 @@ pub struct SettingsPlugin<A> {
     file: Option<PathBuf>,
     actions: Vec<ActionDef<A, Binding>>,
     /// The game's own reserved bindings, besides the crate's.
-    reserved: Vec<Binding>,
+    reserved: Vec<Reservation<A, Binding>>,
     /// Name and label of each volume channel besides master.
     channels: Vec<(String, String)>,
     /// The game's preset labels; the crate puts `Auto` first.
@@ -318,7 +324,22 @@ impl<A> SettingsPlugin<A> {
     /// warning, and a declared default among them panics in `build`. Calls add
     /// up.
     pub fn reserve(mut self, keys: &[Binding]) -> Self {
-        self.reserved.extend_from_slice(keys);
+        self.reserved
+            .extend(keys.iter().copied().map(Reservation::all));
+        self
+    }
+
+    /// Reserves a key for everyone except the given actions. Calls add up:
+    /// an action must be exempt from every reservation of the key, including
+    /// `reserve` and the crate's unconditional F12 reservation.
+    pub fn reserve_except(mut self, key: Binding, actions: &[A]) -> Self
+    where
+        A: Clone,
+    {
+        self.reserved.push(Reservation {
+            key,
+            except: actions.to_vec(),
+        });
         self
     }
 
@@ -328,15 +349,29 @@ impl<A> SettingsPlugin<A> {
         self.action_in("", name, action, binding)
     }
 
-    /// An action in `group`: bindings clash only within a group.
+    /// An action under the screen heading `group`, also its first conflict scope.
     pub fn action_in(mut self, group: &str, name: &str, action: A, binding: Binding) -> Self {
         self.actions.push(ActionDef {
             action,
             name: name.into(),
             label: name.into(),
             group: group.into(),
+            extra_scopes: Vec::new(),
             default: binding,
         });
+        self
+    }
+
+    /// Adds conflict scopes to the already declared action named `name`,
+    /// without changing its screen heading. Two actions clash if they share
+    /// any scope, including their display group. Calls add up.
+    pub fn also_conflicts_with(mut self, name: &str, scopes: &[&str]) -> Self {
+        let def = self.actions.iter_mut().find(|def| def.name == name);
+        let def = def.unwrap_or_else(|| {
+            panic!("gt_settings: no action named {name:?} to add conflict scopes to")
+        });
+        def.extra_scopes
+            .extend(scopes.iter().map(|&scope| scope.to_owned()));
         self
     }
 
@@ -414,7 +449,12 @@ impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
     /// [`Self::load`] from this file, or with why there is none.
     fn load_from(&self, path: Result<PathBuf, String>) -> Loaded<A> {
         self.check_names();
-        let reserved = RESERVED.iter().chain(&self.reserved).copied().collect();
+        let reserved = RESERVED
+            .iter()
+            .copied()
+            .map(Reservation::all)
+            .chain(self.reserved.iter().cloned())
+            .collect();
         let mut table = BindingTable::new(self.actions.clone(), reserved)
             .unwrap_or_else(|error| panic!("gt_settings: {error}"));
         let schema = self.schema();
@@ -564,6 +604,7 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             .add_message::<PresetChanged>()
             .add_message::<SettingsChanged>()
             .add_message::<Rebind<A>>()
+            .add_message::<ApplyBindings<A>>()
             .add_message::<ResetBindings<A>>()
             .add_message::<Rebound<A>>()
             .add_message::<OpenSettings>()
@@ -682,13 +723,19 @@ fn apply_reset_bindings<A: Copy + Eq + Send + Sync + 'static>(
             warn!("settings: a reset of an action that was never declared; ignored");
             continue;
         }
-        bindings.table.reset(action);
-        dirty.0 = true;
+        if bindings.table.reset(action) {
+            dirty.0 = true;
+        } else {
+            warn!(
+                "settings: resetting this binding would produce a conflict or reserved binding; ignored"
+            );
+        }
     }
 }
 
 fn apply_rebind<A: Copy + Eq + Send + Sync + 'static>(
     mut requests: MessageReader<Rebind<A>>,
+    mut staged: MessageReader<ApplyBindings<A>>,
     mut bindings: ResMut<Bindings<A>>,
     mut dirty: ResMut<Dirty>,
     mut rebound: MessageWriter<Rebound<A>>,
@@ -710,12 +757,34 @@ fn apply_rebind<A: Copy + Eq + Send + Sync + 'static>(
                 });
             }
             Err(RebindError::Reserved) => warn!(
-                "settings: {} can never be bound; ignored",
+                "settings: binding {} would violate a reservation; ignored",
+                display_name(binding)
+            ),
+            Err(RebindError::Conflict) => warn!(
+                "settings: binding {} would create a conflict; ignored",
                 display_name(binding)
             ),
             Err(RebindError::UnknownAction) => {
                 warn!("settings: a rebind of an action that was never declared; ignored")
             }
+        }
+    }
+    for ApplyBindings(targets) in staged.read() {
+        if targets.iter().any(|&(_, key)| binding_name(key).is_none()) {
+            warn!("settings: staged bindings include an unnamed key; ignored");
+            continue;
+        }
+        match bindings.table.set_bindings(targets) {
+            Ok(()) => {
+                dirty.0 = true;
+                for &(action, _) in targets {
+                    rebound.write(Rebound {
+                        action,
+                        swapped_with: None,
+                    });
+                }
+            }
+            Err(error) => warn!("settings: staged bindings refused: {error:?}"),
         }
     }
 }
@@ -1060,6 +1129,140 @@ mod tests {
         assert_eq!(file(&["game", "--new"]), None);
         assert_eq!(file(&["game", "--settings"]), None);
         assert_eq!(file(&["game", "--settings", "--new"]), None);
+    }
+
+    fn scoped_plugin(scratch: &Scratch) -> SettingsPlugin<TestAction> {
+        SettingsPlugin::new("test-game")
+            .file(scratch.file())
+            .action_in("View", "jump", Jump, SPACE)
+            .also_conflicts_with("jump", &["On foot", "Driving"])
+            .action_in("On foot", "crouch", Crouch, Binding::Key(KeyCode::KeyW))
+            .action_in(
+                "Driving",
+                "drive.forward",
+                Drive,
+                Binding::Key(KeyCode::KeyW),
+            )
+            .no_screen()
+    }
+
+    #[test]
+    fn scoped_rebind_messages_and_atomic_apply_preserve_valid_bindings() {
+        let scratch =
+            Scratch::new("scoped_rebind_messages_and_atomic_apply_preserve_valid_bindings");
+        let mut app = app(scoped_plugin(&scratch));
+        let w = Binding::Key(KeyCode::KeyW);
+        let c = Binding::Key(KeyCode::KeyC);
+        let d = Binding::Key(KeyCode::KeyD);
+        send(
+            &mut app,
+            Rebind {
+                action: Jump,
+                binding: w,
+            },
+        );
+        assert_eq!(bindings(&app).binding(Jump), SPACE);
+        assert_eq!(seen(&app).changes, 0);
+        send(&mut app, ApplyBindings(vec![(Jump, w)]));
+        assert_eq!(bindings(&app).binding(Jump), SPACE);
+        assert_eq!(seen(&app).changes, 0);
+        send(
+            &mut app,
+            ApplyBindings(vec![(Jump, w), (Crouch, c), (Drive, d)]),
+        );
+        assert_eq!(bindings(&app).binding(Jump), w);
+        assert_eq!(bindings(&app).binding(Crouch), c);
+        assert_eq!(bindings(&app).binding(Drive), d);
+        assert_eq!(seen(&app).changes, 1);
+        let loaded = scoped_plugin(&scratch).load();
+        assert!(loaded.warnings.is_empty());
+        assert_eq!(loaded.bindings.binding(Jump), w);
+        assert_eq!(loaded.bindings.iter().next().unwrap().group, "View");
+    }
+
+    #[test]
+    fn a_stored_scope_conflict_reverts_to_the_defaults() {
+        let scratch = Scratch::new("a_stored_scope_conflict_reverts_to_the_defaults");
+        scratch.put("keys.jump = KeyW\nkeys.crouch = KeyW\nkeys.drive.forward = KeyW\n");
+        let loaded = scoped_plugin(&scratch).load();
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(loaded.bindings.binding(Jump), SPACE);
+        assert_eq!(loaded.bindings.binding(Crouch), Binding::Key(KeyCode::KeyW));
+        assert_eq!(loaded.bindings.binding(Drive), Binding::Key(KeyCode::KeyW));
+    }
+
+    #[test]
+    #[should_panic(expected = "both default to the same key in group")]
+    fn a_duplicate_default_in_an_extra_scope_panics_in_build() {
+        let scratch = Scratch::new("a_duplicate_default_in_an_extra_scope_panics_in_build");
+        let _ = app(SettingsPlugin::new("test-game")
+            .file(scratch.file())
+            .action_in("View", "jump", Jump, SPACE)
+            .also_conflicts_with("jump", &["Driving"])
+            .action_in("Driving", "drive.forward", Drive, SPACE)
+            .no_screen());
+    }
+
+    #[test]
+    fn action_reservations_keep_exempt_stored_defaults_and_refuse_other_actions() {
+        let scratch = Scratch::new(
+            "action_reservations_keep_exempt_stored_defaults_and_refuse_other_actions",
+        );
+        scratch.put("keys.jump = Digit2\nkeys.crouch = Digit2\nkeys.drive.forward = Digit3\n");
+        let digit2 = Binding::Key(KeyCode::Digit2);
+        let digit3 = Binding::Key(KeyCode::Digit3);
+        let plugin = SettingsPlugin::new("test-game")
+            .file(scratch.file())
+            .action("jump", Jump, SPACE)
+            .action("crouch", Crouch, digit2)
+            .action_in("drive", "drive.forward", Drive, digit3)
+            .reserve_except(digit2, &[Crouch])
+            .reserve_except(digit3, &[Drive])
+            .no_screen();
+        assert_eq!(plugin.load().warnings.len(), 1);
+        let mut app = app(plugin);
+        assert_eq!(bindings(&app).binding(Jump), SPACE);
+        assert_eq!(bindings(&app).binding(Crouch), digit2);
+        assert_eq!(bindings(&app).binding(Drive), digit3);
+        send(
+            &mut app,
+            Rebind {
+                action: Jump,
+                binding: digit2,
+            },
+        );
+        send(
+            &mut app,
+            Rebind {
+                action: Crouch,
+                binding: SPACE,
+            },
+        );
+        assert_eq!(bindings(&app).binding(Jump), SPACE);
+        assert_eq!(bindings(&app).binding(Crouch), digit2);
+        assert_eq!(seen(&app).changes, 0);
+        send(
+            &mut app,
+            Rebind {
+                action: Crouch,
+                binding: Binding::Key(KeyCode::KeyC),
+            },
+        );
+        send(&mut app, ResetBindings(Some(Crouch)));
+        assert_eq!(bindings(&app).binding(Crouch), digit2);
+        assert_eq!(seen(&app).changes, 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: action jump defaults to a reserved key")]
+    fn f12_cannot_be_exempted() {
+        let scratch = Scratch::new("f12_cannot_be_exempted");
+        let f12 = Binding::Key(KeyCode::F12);
+        let _ = app(SettingsPlugin::new("test-game")
+            .file(scratch.file())
+            .action("jump", Jump, f12)
+            .reserve_except(f12, &[Jump])
+            .no_screen());
     }
 
     #[test]
