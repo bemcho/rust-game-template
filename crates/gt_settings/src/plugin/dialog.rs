@@ -4,6 +4,9 @@
 
 mod draw;
 
+use std::sync::{Arc, LazyLock};
+
+use bevy::asset::StrongHandle;
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::schedule::common_conditions::any_with_component;
@@ -96,7 +99,7 @@ pub enum DialogSystems {
 /// opened it would pick its first row: spawn it from a system that runs after
 /// [`DialogSystems::Keys`], or a frame after the press.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
-#[require(Node, DialogCursor, DialogStyle = DialogStyle::required())]
+#[require(ImplicitDialogStyle, Node, DialogCursor, DialogStyle = DialogStyle::required())]
 pub struct Dialog {
     pub title: String,
     /// Shown under the title or under the list, as [`DialogStyle::hint_under_title`]
@@ -135,7 +138,6 @@ pub struct TextLook {
 
 /// How a dialog looks. The defaults are neutral, as the settings screen's.
 #[derive(Component, Clone, Debug)]
-#[component(on_add = resolve_dialog_defaults)]
 pub struct DialogStyle {
     /// The dialog with the highest `z` has the keys and the pointer: give
     /// dialogs that may be open together different values.
@@ -179,40 +181,54 @@ pub struct DialogStyle {
     pub button_border: Color,
     pub button_background: Color,
     pub button_text: TextLook,
-    // Public to keep external struct update syntax available.
-    #[doc(hidden)]
-    pub source: DialogStyleSource,
 }
 
-#[doc(hidden)]
-#[derive(Clone, Debug)]
-pub struct DialogStyleSource {
-    implicit: bool,
-}
+#[derive(Component, Default)]
+#[component(on_add = resolve_dialog_defaults)]
+struct ImplicitDialogStyle;
+
+// Bevy skips the style constructor if a style was supplied or already exists.
+// Use a private handle's allocation to identify the constructed value. Other
+// font handles can share its asset ID, so compare allocation identity instead.
+static IMPLICIT_STYLE_TAG: LazyLock<Arc<StrongHandle>> = LazyLock::new(|| {
+    let Handle::Strong(tag) = Assets::<Font>::default().reserve_handle() else {
+        unreachable!("reserving a handle returns a strong handle");
+    };
+    tag
+});
 
 impl DialogStyle {
     fn required() -> Self {
         Self {
-            source: DialogStyleSource { implicit: true },
+            mono_font: Some(Handle::Strong(Arc::clone(&IMPLICIT_STYLE_TAG))),
             ..default()
         }
     }
 }
 
 fn resolve_dialog_defaults(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
-    if !world.get::<DialogStyle>(entity).unwrap().source.implicit {
+    // Drop the marker so a later dialog insertion can resolve a new style.
+    world
+        .commands()
+        .entity(entity)
+        .try_remove::<ImplicitDialogStyle>();
+    let style = world.get::<DialogStyle>(entity).unwrap();
+    let Some(Handle::Strong(font)) = &style.mono_font else {
+        return;
+    };
+    if !Arc::ptr_eq(font, &IMPLICIT_STYLE_TAG) {
         return;
     }
     let defaults = world
         .get_resource::<DialogDefaults>()
         .map(|defaults| defaults.0.clone());
-    // Required components are already present here, and Add/Insert observers run
-    // after the add hooks. Resolve the implicit style before they read it.
+    // The style is already present, and Add/Insert observers run after add hooks.
     let mut style = world.get_mut::<DialogStyle>(entity).unwrap();
     if let Some(defaults) = defaults {
         *style = defaults;
+    } else {
+        style.mono_font = None;
     }
-    style.source.implicit = false;
 }
 
 impl Default for DialogStyle {
@@ -275,7 +291,6 @@ impl Default for DialogStyle {
             button_border: dim,
             button_background: Color::NONE,
             button_text: look(20.0, text),
-            source: DialogStyleSource { implicit: false },
         }
     }
 }
