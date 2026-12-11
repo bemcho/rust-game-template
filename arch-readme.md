@@ -893,7 +893,7 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | | |
 |---|---|
 | Plugin | `NpcPlugin { cell, sense_every }`: `new()` (16 m cells, a look around every 0.25 s), `validate()`; `build` panics naming the field the config is refused for |
-| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `keep_to_trail`, `hold`, `is_held`, `mark_ahead`, `leader`, `trail`), `TrailMark(u32)` on a leader, `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
+| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`, `ignores` 0, `way_height` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `keep_to_trail`, `hold`, `is_held`, `mark_ahead`, `leader`, `trail`), `TrailMark(u32)` on a leader, `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
 | Send | `Notice { npc, what }` |
 | Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `RouteBlocked { npc, index, then }` (`WaitOn`, `TurnBack`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
 | Resources | `BodyIndex` (`near(at, reach)`: entity, position, radius, tags), `NpcStats { npcs, reacting, ms }` |
@@ -954,7 +954,9 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   both radii plus `stop_gap` ahead and both radii beside. Of two NPCs meeting
   head-on, the lower `Entity` passes 45 degrees to its right and the other
   waits. `stop_gap` 0 means it never waits (`Stuck` still applies), which is
-  what a bridged `gt_path` leg sets.
+  what a bridged `gt_path` leg sets. It does not wait for a body whose tags it
+  `ignores`, nor for one at least `way_height` above or below it (a flyer);
+  neither is a head-on pass either.
 - Each leg has its own clocks: `Blocked` after `wait_s` of waiting without a
   break, checked first; `Stuck` after `stuck_s` without getting nearer its point
   than ever by `max(0.1 radius, 0.05 m)`. Both remove the `WalkRoute`; a `Loop`
@@ -1042,7 +1044,7 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 - Bad data is skipped, with one warning naming the entity and the field, and
   only the behaviour it belongs to is left out: an `Npc` with a speed, `wait_s`
   or `stuck_s` not finite or not above 0 (`run` below `walk` included), a
-  `stop_gap` not finite or below 0, an `arrival` not finite or not above 0, no
+  `stop_gap` not finite or below 0, an `arrival` or `way_height` not finite or not above 0, no
   `Body` or `GlobalTransform`, a `Body` radius outside (0, 100] or a position
   that is not finite stands the NPC, and ends a reaction it had under way
   (`Gone`); a `Follow` with a bad `gap` or `max_trail` stands a follower that

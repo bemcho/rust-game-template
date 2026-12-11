@@ -132,11 +132,18 @@ pub struct Npc {
     /// How near a point of its route counts as reached, metres: finite and
     /// above 0. `None` is its [`Body::radius`], or 0.5 m when that is more.
     pub arrival: Option<f32>,
+    /// Never waits for, nor passes, a body with any of these tags. 0 ignores
+    /// none: a body with no tags is still waited for.
+    pub ignores: u32,
+    /// A body this far above or below it, or farther, is not in its way,
+    /// metres: finite and above 0. `None` puts every body in the way, at any
+    /// height.
+    pub way_height: Option<f32>,
 }
 
 impl Npc {
-    /// A `stop_gap` of 1.2 m, a `wait_s` of 10, a `stuck_s` of 15 and no
-    /// `arrival` of its own.
+    /// A `stop_gap` of 1.2 m, a `wait_s` of 10, a `stuck_s` of 15, no
+    /// `arrival` of its own, `ignores` nothing and no `way_height`.
     pub fn new(walk: f32, run: f32) -> Self {
         Npc {
             walk,
@@ -145,6 +152,8 @@ impl Npc {
             wait_s: 10.0,
             stuck_s: 15.0,
             arrival: None,
+            ignores: 0,
+            way_height: None,
         }
     }
 
@@ -161,6 +170,7 @@ impl Npc {
             ("Npc.wait_s", above_zero(self.wait_s)),
             ("Npc.stuck_s", above_zero(self.stuck_s)),
             ("Npc.arrival", self.arrival.is_none_or(above_zero)),
+            ("Npc.way_height", self.way_height.is_none_or(above_zero)),
         ]
         .into_iter()
         .find_map(|(field, good)| (!good).then_some(field))
@@ -532,6 +542,7 @@ fn index_bodies(mut index: ResMut<BodyIndex>, bodies: Query<FiledBody>) {
             Some(Entry {
                 id: entity.to_bits(),
                 at: at.to_array(),
+                y: transform.translation().y,
                 radius: body.radius,
                 tags: body.tags,
                 heading: heading.map(|heading| heading.to_array()),

@@ -114,7 +114,7 @@ impl WalkRoute {
 
     /// One frame of `dt` seconds for the walker `me`: it rests, or takes the
     /// next point when it has reached one (at most one a frame), or walks.
-    fn step(&mut self, me: &Mover, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
+    fn step(&mut self, me: &Mover, y: f32, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
         // The frame that outlasts a rest stands out the rest, and walks from
         // the next: the time spent resting is no time on the way.
         if self.rest_left > 0.0 {
@@ -150,13 +150,13 @@ impl WalkRoute {
         }
         Step {
             reached,
-            ..self.walk_on(me, npc, bodies, dt)
+            ..self.walk_on(me, y, npc, bodies, dt)
         }
     }
 
     /// A frame on the way to the next point: wait, pass or walk on, and give up
     /// or go on another way when the leg's clocks say so.
-    fn walk_on(&mut self, me: &Mover, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
+    fn walk_on(&mut self, me: &Mover, y: f32, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
         let point = self.target();
         let offset = point - Vec2::from_array(me.at);
         let distance = offset.length();
@@ -165,13 +165,17 @@ impl WalkRoute {
         // A body in the corridor is at most both radii and the gap ahead and
         // both radii beside, so none is farther off than this.
         let reach = 2.0 * me.radius + me.gap + bodies.widest();
-        let others = bodies.near(me.at, reach).map(|body| Mover {
-            id: body.id,
-            at: body.at,
-            radius: body.radius,
-            heading: body.heading,
-            gap: body.gap,
-        });
+        let others = bodies
+            .near(me.at, reach)
+            .filter(|body| body.tags & npc.ignores == 0)
+            .filter(|body| npc.way_height.is_none_or(|band| (body.y - y).abs() < band))
+            .map(|body| Mover {
+                id: body.id,
+                at: body.at,
+                radius: body.radius,
+                heading: body.heading,
+                gap: body.gap,
+            });
         let (doing, along) = match way(me, heading.to_array(), others) {
             Way::Clear => (Doing::Walking, heading),
             Way::PassRight => {
@@ -302,7 +306,7 @@ pub(super) fn steer_routes(
                 heading: None,
                 gap: npc.stop_gap,
             };
-            let step = walk.step(&me, npc, &index.0, dt);
+            let step = walk.step(&me, transform.translation().y, npc, &index.0, dt);
             *wanted = step.wanted;
             state.set_if_neq(step.state);
             if step.reached.is_none() && step.end.is_none() && step.blocked.is_none() {

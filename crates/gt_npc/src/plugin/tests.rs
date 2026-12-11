@@ -173,6 +173,13 @@ impl Run {
             .id()
     }
 
+    /// A body that is not an NPC, `y` metres above the ground plane.
+    pub fn parked_at_height(&mut self, at: Vec2, y: f32, radius: f32) -> Entity {
+        let transform = Transform::from_xyz(at.x, y, at.y);
+        let placed = (transform, GlobalTransform::from(transform));
+        self.app.world_mut().spawn((body(radius), placed)).id()
+    }
+
     /// An NPC of radius 0.5 m at `at` that reacts as `reacts` says.
     pub fn reacter(&mut self, npc: Npc, at: Vec2, reacts: Reacts) -> Entity {
         self.app
@@ -1129,6 +1136,213 @@ fn a_zero_stop_gap_is_valid_and_never_waits() {
         "{runs:?}"
     );
     assert_eq!(run.ended, [(npc, RouteEnd::Finished)]);
+}
+
+/// A walker that sets out for the far end of a line along x, with a body
+/// parked on it at x = 10.05: both radii and the 1.2 m gap reach it from
+/// x = 7.85 on, which is 79 frames of 0.1 m.
+const AT_THE_BODY: u32 = 90;
+
+/// The frames of a walk along x that no body stopped: it never waited.
+fn walked_through(run: &mut Run, npc: Entity) {
+    let runs = run.state_runs(npc, 400);
+    assert!(
+        runs.iter().all(|&(state, _)| state != NpcState::Waiting),
+        "{runs:?}"
+    );
+    assert_eq!(run.ended, [(npc, RouteEnd::Finished)]);
+}
+
+#[test]
+fn a_walker_does_not_wait_for_a_body_it_ignores() {
+    let mut run = Run::new();
+    let blind = Npc {
+        ignores: 0b10,
+        ..walker()
+    };
+    let npc = run.walker(blind, Vec2::ZERO, to_x(20.0));
+    run.tagged(Vec2::new(10.05, 0.0), 0.5, 0b10);
+
+    walked_through(&mut run, npc);
+    assert!(run.blocked.is_empty());
+}
+
+#[test]
+fn it_still_waits_for_a_body_with_other_tags_or_none() {
+    for tags in [0b01, 0] {
+        let mut run = Run::new();
+        let blind = Npc {
+            ignores: 0b10,
+            ..walker()
+        };
+        let npc = run.walker(blind, Vec2::ZERO, to_x(20.0));
+        run.tagged(Vec2::new(10.05, 0.0), 0.5, tags);
+
+        run.frames(AT_THE_BODY);
+        assert_eq!(run.state(npc), NpcState::Waiting, "tags {tags:#b}");
+
+        // 10 s of waiting end the route.
+        run.frames_to_an_end(400);
+        assert_eq!(run.ended, [(npc, RouteEnd::Blocked)], "tags {tags:#b}");
+    }
+}
+
+#[test]
+fn two_walkers_that_ignore_each_other_walk_through_each_other() {
+    let mut run = Run::new();
+    let blind = Npc {
+        ignores: 0b1,
+        ..walker()
+    };
+    let tagged = Body {
+        radius: 0.5,
+        tags: 0b1,
+    };
+    let from = |run: &mut Run, at: Vec2, to: f32| {
+        let walk = (blind.clone(), tagged, place(at), WalkRoute::new(to_x(to)));
+        run.app.world_mut().spawn(walk).id()
+    };
+    let a = from(&mut run, Vec2::ZERO, 20.0);
+    let b = from(&mut run, Vec2::new(20.0, 0.0), 0.0);
+
+    for _ in 0..400 {
+        run.frame();
+        for npc in [a, b] {
+            // Neither waits, nor steps round the other.
+            assert_ne!(run.state(npc), NpcState::Waiting);
+            assert_eq!(run.at(npc).y, 0.0);
+        }
+    }
+
+    assert_eq!(run.ended.len(), 2, "{:?}", run.ended);
+    for npc in [a, b] {
+        assert!(run.ended.contains(&(npc, RouteEnd::Finished)));
+    }
+}
+
+#[test]
+fn a_body_above_the_band_is_not_in_the_way() {
+    let mut run = Run::new();
+    let band = Npc {
+        way_height: Some(3.0),
+        ..walker()
+    };
+    let npc = run.walker(band, Vec2::ZERO, to_x(20.0));
+    run.parked_at_height(Vec2::new(10.05, 0.0), 20.0, 0.5);
+
+    walked_through(&mut run, npc);
+}
+
+#[test]
+fn a_body_inside_the_band_is_in_the_way() {
+    let mut run = Run::new();
+    let band = Npc {
+        way_height: Some(3.0),
+        ..walker()
+    };
+    let npc = run.walker(band, Vec2::ZERO, to_x(20.0));
+    run.parked_at_height(Vec2::new(10.05, 0.0), 2.9, 0.5);
+
+    run.frames(AT_THE_BODY);
+
+    assert_eq!(run.state(npc), NpcState::Waiting);
+}
+
+#[test]
+fn a_body_below_the_band_is_not_in_the_way_either() {
+    let mut run = Run::new();
+    let band = Npc {
+        way_height: Some(3.0),
+        ..walker()
+    };
+    let npc = run.walker(band, Vec2::ZERO, to_x(20.0));
+    run.parked_at_height(Vec2::new(10.05, 0.0), -20.0, 0.5);
+
+    walked_through(&mut run, npc);
+}
+
+#[test]
+fn a_body_exactly_the_band_away_is_not_in_the_way() {
+    let mut run = Run::new();
+    let band = Npc {
+        way_height: Some(3.0),
+        ..walker()
+    };
+    let npc = run.walker(band, Vec2::ZERO, to_x(20.0));
+    // The band is strict: a body 3 m up is not in it.
+    run.parked_at_height(Vec2::new(10.05, 0.0), 3.0, 0.5);
+
+    walked_through(&mut run, npc);
+}
+
+#[test]
+fn the_band_is_measured_from_the_walker() {
+    let mut run = Run::new();
+    let band = Npc {
+        way_height: Some(3.0),
+        ..walker()
+    };
+    // Both 10 m up: a body at the walker's own height is in its way.
+    let transform = Transform::from_xyz(0.0, 10.0, 0.0);
+    let placed = (transform, GlobalTransform::from(transform));
+    let npc = run
+        .app
+        .world_mut()
+        .spawn((band, body(0.5), placed, WalkRoute::new(to_x(20.0))))
+        .id();
+    run.parked_at_height(Vec2::new(10.05, 0.0), 10.0, 0.5);
+
+    run.frames(AT_THE_BODY);
+
+    assert_eq!(run.state(npc), NpcState::Waiting);
+}
+
+#[test]
+fn the_defaults_wait_for_every_body_at_any_height() {
+    for (y, tags) in [(20.0, 0), (0.0, 0xFFFF_FFFF)] {
+        let mut run = Run::new();
+        let npc = run.walker(walker(), Vec2::ZERO, to_x(20.0));
+        let transform = Transform::from_xyz(10.05, y, 0.0);
+        let placed = (transform, GlobalTransform::from(transform));
+        run.app
+            .world_mut()
+            .spawn((Body { radius: 0.5, tags }, placed));
+
+        run.frames(AT_THE_BODY);
+
+        assert_eq!(run.state(npc), NpcState::Waiting, "y {y}, tags {tags:#x}");
+    }
+}
+
+#[test]
+fn a_bad_way_height_leaves_the_npc_out_with_one_warning() {
+    let mut run = Run::new();
+    let bad: Vec<Entity> = [0.0, -1.0, f32::NAN, f32::INFINITY]
+        .into_iter()
+        .enumerate()
+        .map(|(line, way_height)| {
+            let npc = Npc {
+                way_height: Some(way_height),
+                ..walker()
+            };
+            let (_, transform) = place(Vec2::ZERO);
+            assert_eq!(
+                usable(&npc, Some(&body(0.5)), Some(&transform)),
+                Err("Npc.way_height")
+            );
+            // Each on a line of its own.
+            run.walker(npc, Vec2::new(0.0, 10.0 * line as f32), to_x(20.0))
+        })
+        .collect();
+
+    run.frames(20);
+
+    for npc in bad {
+        assert_eq!(run.velocity(npc), Vec2::ZERO, "{npc}");
+        assert_eq!(run.state(npc), NpcState::Idle, "{npc}");
+        assert!(run.app.world().get::<Warned>(npc).is_some(), "{npc}");
+    }
+    assert_eq!(run.npcs(), 0);
 }
 
 #[test]
