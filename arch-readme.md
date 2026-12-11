@@ -893,7 +893,7 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | | |
 |---|---|
 | Plugin | `NpcPlugin { cell, sense_every }`: `new()` (16 m cells, a look around every 0.25 s), `validate()`; `build` panics naming the field the config is refused for |
-| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`, `ignores` 0, `way_height` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `keep_to_trail`, `hold`, `is_held`, `mark_ahead`, `leader`, `trail`), `TrailMark(u32)` on a leader, `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
+| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`, `ignores` 0, `way_height` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `hold`, `is_held`, `turn_back`, `last_left`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `keep_to_trail`, `hold`, `is_held`, `mark_ahead`, `leader`, `trail`), `TrailMark(u32)` on a leader, `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
 | Send | `Notice { npc, what }` |
 | Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `RouteBlocked { npc, index, then }` (`WaitOn`, `TurnBack`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
 | Resources | `BodyIndex` (`near(at, reach)`: entity, position, radius, tags), `NpcStats { npcs, reacting, ms }` |
@@ -967,7 +967,18 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   there (a `Stop` route then finishes at its first point), or waits on when it
   has left none. The walk goes on with a `RouteBlocked { npc, index, then }`,
   `index` being the point it was heading for. `Stuck` ends any walk.
-- `Resting` covers a `pause` and a point's rest, and no clock runs.
+- `hold(true)` is how the game says "not now" (a crossing it is not safe to
+  cross): the walker stands (`Resting`) and takes no point, no clock runs, and
+  the leg's clocks start afresh on release (`hold(false)`; `is_held()` reads
+  it). A rest already under way runs out first, and a held walker is no
+  oncoming traffic, as a resting one is none.
+- `turn_back()` turns the walk round now, as a `TurnBack` wait that ran out
+  does: it heads for the point it last left and goes on the other way round
+  from there, and does nothing when it has left none. `last_left()` is that
+  point: `None` for a walk made by `new`; one made by `part_way` on a route of
+  two or more points has left the point before the one it heads for; an arrival
+  sets it, and a turn back sets it to the point it was heading for.
+- `Resting` covers a `pause`, a point's rest and a hold, and no clock runs.
   The frame that outlasts a rest stands out the rest, charged nothing for the
   time rested, and walks from the next. A pause sent in answer to `PointReached`
   starts one step late: the frame that reaches the point has walked on past it

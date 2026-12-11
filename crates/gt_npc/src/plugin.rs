@@ -223,7 +223,7 @@ pub enum NpcState {
     Walking,
     /// On a route, the way ahead taken.
     Waiting,
-    /// On a route, paused at a point; or a follower that is held.
+    /// On a route, paused at a point or held; or a follower that is held.
     Resting,
     /// Walking its leader's trail.
     Following,

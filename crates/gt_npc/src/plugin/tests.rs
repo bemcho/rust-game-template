@@ -1345,6 +1345,197 @@ fn a_bad_way_height_leaves_the_npc_out_with_one_warning() {
     assert_eq!(run.npcs(), 0);
 }
 
+/// A walker on a route that the game holds from the first frame.
+fn held_walker(run: &mut Run, route: Route) -> Entity {
+    let mut walk = WalkRoute::new(route);
+    walk.hold(true);
+    run.on(walk, Vec2::ZERO)
+}
+
+#[test]
+fn a_held_walk_stands_resting_and_takes_no_point() {
+    let mut run = Run::new();
+    let npc = held_walker(&mut run, to_x(20.0));
+
+    run.frames(600);
+
+    assert_eq!(run.state(npc), NpcState::Resting);
+    assert_eq!(run.velocity(npc), Vec2::ZERO);
+    assert_eq!(run.get::<NpcMove>(npc).toward, None);
+    assert_eq!(run.at(npc), Vec2::ZERO);
+    assert_eq!(run.reached, []);
+    assert!(run.get::<WalkRoute>(npc).is_held());
+}
+
+#[test]
+fn a_held_walk_runs_no_clock() {
+    let mut run = Run::new();
+    let npc = held_walker(&mut run, to_x(20.0));
+
+    // 60 s, with a wait of 10 s and a stuck of 15 s.
+    run.frames(1_200);
+
+    assert_eq!(run.ended, []);
+    assert_eq!(run.blocked, []);
+    assert!(run.walking_a_route(npc));
+}
+
+#[test]
+fn releasing_the_hold_walks_on_with_fresh_clocks() {
+    let mut run = Run::new();
+    let walk = WalkRoute::new(to_x(20.0)).when_blocked(WhenBlocked::WaitOn);
+    let npc = run.on(walk, Vec2::ZERO);
+    run.parked(Vec2::new(5.0, 0.0), 0.5);
+    // It waits for the body 9 s of its 10.
+    while run.state(npc) != NpcState::Waiting {
+        run.frame();
+    }
+    run.frames(180);
+    assert_eq!(run.blocked, []);
+
+    // Held 14 s: no clock runs.
+    run.change::<WalkRoute>(npc, |walk| walk.hold(true));
+    run.frames(280);
+    assert_eq!(run.state(npc), NpcState::Resting);
+    run.change::<WalkRoute>(npc, |walk| walk.hold(false));
+
+    // Another 9 s of waiting is no more than 10 s: the wait began afresh.
+    run.frames(180);
+    assert_eq!(run.blocked, []);
+    assert_eq!(run.state(npc), NpcState::Waiting);
+    run.frames(40);
+    assert_eq!(run.blocked, [(npc, 0, WhenBlocked::WaitOn)]);
+}
+
+#[test]
+fn a_rest_runs_out_while_held() {
+    let mut run = Run::new();
+    let npc = run.walker(walker(), Vec2::ZERO, to_x(20.0));
+    run.change::<WalkRoute>(npc, |walk| {
+        walk.pause(1.0);
+        walk.hold(true);
+    });
+
+    // The pause is spent (20 frames of 50 ms) and it still stands.
+    run.frames(30);
+    assert_eq!(run.state(npc), NpcState::Resting);
+    assert_eq!(run.at(npc), Vec2::ZERO);
+
+    // Released, it walks at once: there is no second rest.
+    run.change::<WalkRoute>(npc, |walk| walk.hold(false));
+    run.frame();
+    assert_eq!(run.state(npc), NpcState::Walking);
+    assert_full_pace_along_x(run.velocity(npc));
+}
+
+#[test]
+fn a_held_walk_is_no_oncoming_traffic() {
+    let mut run = Run::new();
+    let east = run.walker(walker(), Vec2::new(7.9, 0.0), to_x(20.0));
+    let west = route(&[[0.0, 0.0], [20.0, 0.0]], Ends::BackAndForth);
+    let held = run.walker(walker(), Vec2::new(10.0, 0.0), west);
+    run.change::<WalkRoute>(held, |walk| walk.hold(true));
+
+    run.frames(2);
+
+    // Held, it has no heading, as a resting walker has: the other waits
+    // rather than stepping round it.
+    assert_eq!(run.state(held), NpcState::Resting);
+    assert_eq!(run.state(east), NpcState::Waiting);
+    assert_eq!(run.velocity(east), Vec2::ZERO);
+}
+
+#[test]
+fn turn_back_sends_a_part_way_walk_down_a_back_and_forth_route() {
+    let mut run = Run::new();
+    // 14 m along: 4 m up the second leg, heading for point 2.
+    let (walk, spot) = WalkRoute::part_way(route(&BENT, Ends::BackAndForth), 0.35);
+    let npc = run.on(walk, Vec2::from_array(spot));
+    assert_eq!(run.get::<WalkRoute>(npc).next_point(), 2);
+
+    run.change::<WalkRoute>(npc, WalkRoute::turn_back);
+    assert_eq!(run.get::<WalkRoute>(npc).next_point(), 1);
+
+    for _ in 0..400 {
+        run.frame();
+        if run.reached.len() == 2 {
+            break;
+        }
+    }
+
+    // Point 1, then down to point 0, where it turns and goes up again.
+    assert_eq!(run.reached, [(npc, 1), (npc, 0)]);
+    assert_eq!(run.get::<WalkRoute>(npc).next_point(), 1);
+    assert_eq!(run.ended, []);
+}
+
+#[test]
+fn turn_back_walks_a_loop_the_other_way() {
+    let mut run = Run::new();
+    let walk = WalkRoute::new(route(&SQUARE, Ends::Loop));
+    let npc = run.on(walk, Vec2::ZERO);
+    // Reaches point 0, and sets out for point 1.
+    run.frames(10);
+    assert_eq!(run.reached, [(npc, 0)]);
+    assert_eq!(run.get::<WalkRoute>(npc).next_point(), 1);
+
+    run.change::<WalkRoute>(npc, WalkRoute::turn_back);
+    for _ in 0..400 {
+        run.frame();
+        if run.reached.len() == 4 {
+            break;
+        }
+    }
+
+    // Point 0 again, then down the points.
+    assert_eq!(run.reached, [0, 0, 3, 2].map(|index| (npc, index)));
+    assert_eq!(run.ended, []);
+}
+
+#[test]
+fn turn_back_before_leaving_a_point_does_nothing() {
+    let mut walk = WalkRoute::new(to_x(20.0));
+    walk.turn_back();
+    assert_eq!(walk.next_point(), 0);
+    assert_eq!(walk.last_left(), None);
+
+    // The walk still heads for point 0 and finishes there.
+    let mut run = Run::new();
+    let npc = run.on(walk, Vec2::new(-5.0, 0.0));
+    run.change::<WalkRoute>(npc, WalkRoute::turn_back);
+    run.frames_to_an_end(400);
+    assert_eq!(run.reached, [(npc, 0)]);
+    assert_eq!(run.ended, [(npc, RouteEnd::Finished)]);
+}
+
+#[test]
+fn last_left_names_the_point_it_last_left() {
+    // A walk made by `new` has left none; one part way along a route has left
+    // the point before the one it heads for; a route of one point has no leg.
+    assert_eq!(WalkRoute::new(route(&SQUARE, Ends::Loop)).last_left(), None);
+    let (part_way, _) = WalkRoute::part_way(route(&BENT, Ends::Stop), 0.6);
+    assert_eq!((part_way.last_left(), part_way.next_point()), (Some(1), 2));
+    let (one, _) = WalkRoute::part_way(to_x(5.0), 0.5);
+    assert_eq!(one.last_left(), None);
+
+    // Each arrival sets it.
+    let mut run = Run::new();
+    let walk = WalkRoute::new(route(&SQUARE, Ends::Loop));
+    let npc = run.on(walk, Vec2::ZERO);
+    assert_eq!(run.get::<WalkRoute>(npc).last_left(), None);
+    run.frame();
+    assert_eq!(run.get::<WalkRoute>(npc).last_left(), Some(0));
+    while run.reached.len() < 2 {
+        run.frame();
+    }
+    assert_eq!(run.get::<WalkRoute>(npc).last_left(), Some(1));
+
+    // A turn back sets it to the point it was heading for.
+    run.change::<WalkRoute>(npc, WalkRoute::turn_back);
+    let walk = run.get::<WalkRoute>(npc);
+    assert_eq!((walk.last_left(), walk.next_point()), (Some(2), 1));
+}
+
 #[test]
 fn bad_config_panics() {
     let panic_of = |plugin: NpcPlugin| {
