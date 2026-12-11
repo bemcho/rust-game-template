@@ -16,12 +16,12 @@ use bevy::window::{Monitor, OnMonitor, PrimaryMonitor, PrimaryWindow};
 
 use super::dialog::DialogSystems;
 use super::display::window_monitor;
-use super::hover::{self, HoverSystems};
+use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
 use super::{
     ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, HoverItem, Hoverable,
     KeepDisplay, MenuMoved, OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay,
-    SetGameValue, SetPreset, SetVolume, Settings, SettingsClosed, SettingsOpen, display_choices,
-    display_name, menu_keys,
+    SetGameValue, SetPreset, SetVolume, Settings, SettingsClosed, SettingsOpen, WidgetMoved,
+    WidgetSystems, display_choices, display_name, menu_keys,
 };
 use crate::dialog::{MenuKey, MenuMove};
 use crate::menu::{
@@ -241,9 +241,9 @@ struct Screen<A: Send + Sync + 'static> {
     has_keys: bool,
     capture: Option<CaptureStart>,
     /// The buttons clicked since the screen last ran.
-    clicked: Vec<Target>,
+    clicked: Vec<(Target, bool)>,
     /// The buttons the pointer moved over since the screen last ran.
-    hovered: Vec<Target>,
+    hovered: Vec<(Target, Option<Entity>)>,
     /// Whether the menu shows Keep and Revert.
     confirming: bool,
     redraw: bool,
@@ -261,14 +261,22 @@ struct Outbox<'w, A: Send + Sync + 'static> {
     keep: MessageWriter<'w, KeepDisplay>,
     revert: MessageWriter<'w, RevertDisplay>,
     focus: MessageWriter<'w, MenuMoved>,
+    widgets: MessageWriter<'w, WidgetMoved>,
 }
 
 impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
     /// Says what an input moved, if it moved anything.
-    fn focus_moved(&mut self, before: Focus, after: Focus) {
+    fn focus_moved(&mut self, before: Focus, after: Focus, widget: Option<Entity>) {
         if let Some(kind) = moved(before, after) {
             self.focus.write(MenuMoved { kind });
+            if let Some(widget) = widget {
+                self.widget_move(widget, kind);
+            }
         }
+    }
+
+    fn widget_move(&mut self, widget: Entity, kind: MenuMove) {
+        self.widgets.write(WidgetMoved { widget, kind });
     }
 
     /// The same for the pointer: a row it lit is a hover, not a step.
@@ -332,7 +340,11 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: Sc
                 open_screen::<A>
                     .after(HoverSystems::Track)
                     .before(DialogSystems::Input),
-                (run_screen::<A>, draw_screen::<A>, light_hover::<A>)
+                (
+                    run_screen::<A>.in_set(WidgetSystems::Moved),
+                    draw_screen::<A>,
+                    light_hover::<A>,
+                )
                     .chain()
                     .after(open_screen::<A>),
             ),
@@ -424,17 +436,19 @@ impl WindowMonitor<'_, '_> {
 /// button, and stops there.
 fn note_click<A: Send + Sync + 'static>(
     mut click: On<PointerClick>,
-    targets: Query<&Target>,
+    targets: Query<(&Target, Option<&Hoverable>)>,
     screen: Option<ResMut<Screen<A>>>,
 ) {
-    let Ok(&target) = targets.get(click.entity) else {
+    let Ok((&target, hoverable)) = targets.get(click.entity) else {
         return;
     };
     click.propagate(false);
     if click.button == PointerButton::Primary
         && let Some(mut screen) = screen
     {
-        screen.clicked.push(target);
+        screen
+            .clicked
+            .push((target, hoverable.is_none_or(|item| item.live)));
     }
 }
 
@@ -446,11 +460,14 @@ fn note_hover<A: Send + Sync + 'static>(
     event: On<PointerMove>,
     targets: Query<&Target>,
     screen: Option<ResMut<Screen<A>>>,
+    widgets: WidgetHover,
+    mut hover: ResMut<HoverItem>,
 ) {
     if let Ok(&target) = targets.get(event.entity)
         && let Some(mut screen) = screen
     {
-        screen.hovered.push(target);
+        let entry = matches!(target, Target::Row(_)) && widgets.entered(&event, &mut hover);
+        screen.hovered.push((target, entry.then_some(event.entity)));
     }
 }
 
@@ -510,7 +527,10 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         }
         let binding = match capture.read(&keys, &mouse) {
             Capture::Got(binding) => Some(binding),
-            Capture::Cancelled => None,
+            Capture::Cancelled => {
+                outbox.widget_move(screen.root, MenuMove::Back);
+                None
+            }
             Capture::Waiting | Capture::Refused => return,
         };
         screen.capture = None;
@@ -523,13 +543,19 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
     // The pointer first: it lights the row it is over, and a key or click of
     // this frame then goes on from there. A tab and a small button say their
     // own tick (they are `Hoverable`), so the row they sit in stays silent.
-    let own_tick = hovered.iter().any(|target| target.has_own_tick());
-    for row in hovered.into_iter().filter_map(Target::row) {
+    let own_tick = hovered.iter().any(|(target, _)| target.has_own_tick());
+    for (target, entry) in hovered {
+        let Some(row) = target.row() else {
+            continue;
+        };
         let before = screen.menu.focus();
         screen.menu.input(MenuInput::Select(row));
         let after = screen.menu.focus();
         if !own_tick {
             outbox.hover_moved(before, after);
+        }
+        if let Some(widget) = entry {
+            outbox.widget_move(widget, MenuMove::Hover);
         }
         screen.redraw |= before != after;
     }
@@ -539,16 +565,42 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         Vec::new()
     };
     screen.reveal_selected |= !typed.is_empty();
-    let inputs = typed
-        .into_iter()
-        .chain(clicked.into_iter().flat_map(Target::inputs));
-    for input in inputs {
-        screen.redraw = true;
-        screen.reveal_selected |= matches!(input, MenuInput::Tab(_) | MenuInput::Row(_));
-        let before = screen.menu.focus();
-        let effects = screen.menu.input(input);
-        outbox.focus_moved(before, screen.menu.focus());
-        if !carry_out(screen, effects, &mut outbox, &mut commands) {
+    let keyboard = typed.into_iter().map(|input| {
+        let cue = match input {
+            MenuInput::Enter => Some(MenuMove::Confirm),
+            MenuInput::Back => Some(MenuMove::Back),
+            _ => None,
+        };
+        (input, None, true, cue)
+    });
+    let pointer = clicked.into_iter().map(|(target, live)| {
+        let (first, next) = target.inputs();
+        (first, next, live, live.then_some(MenuMove::Confirm))
+    });
+    for (first, next, live, cue) in keyboard.chain(pointer) {
+        let mut accepted = false;
+        let mut go_on = true;
+        for input in [Some(first), next].into_iter().flatten() {
+            screen.redraw = true;
+            screen.reveal_selected |= matches!(input, MenuInput::Tab(_) | MenuInput::Row(_));
+            let before = screen.menu.focus();
+            let (effects, changed) = if cue == Some(MenuMove::Confirm) {
+                screen.menu.activate(input)
+            } else {
+                (screen.menu.input(input), false)
+            };
+            let after = screen.menu.focus();
+            accepted |= changed || before != after || !effects.is_empty();
+            outbox.focus_moved(before, after, live.then_some(screen.root));
+            go_on = carry_out(screen, effects, &mut outbox, &mut commands);
+            if !go_on {
+                break;
+            }
+        }
+        if accepted && let Some(kind) = cue {
+            outbox.widget_move(screen.root, kind);
+        }
+        if !go_on {
             return;
         }
     }
@@ -592,7 +644,7 @@ impl Target {
 
     /// Which item of the screen a button is, for the hover: a different number
     /// for each. The tabs take the first slots, the rows' buttons follow.
-    /// (A row is never hoverable: its lit look is the selection.)
+    /// A cursor row uses its slot to track entry without changing its lit look.
     fn slot(self) -> u32 {
         let tabs = Tab::ALL.len() as u32;
         match self {
@@ -603,19 +655,19 @@ impl Target {
         }
     }
 
-    fn inputs(self) -> Vec<MenuInput> {
+    fn inputs(self) -> (MenuInput, Option<MenuInput>) {
         match self {
-            Target::Tab(tab) => vec![MenuInput::Tab(tab)],
-            Target::Row(row) => vec![MenuInput::Row(row)],
+            Target::Tab(tab) => (MenuInput::Tab(tab), None),
+            Target::Row(row) => (MenuInput::Row(row), None),
             Target::Step { row, forward } => {
                 let step = if forward {
                     MenuInput::Right
                 } else {
                     MenuInput::Left
                 };
-                vec![MenuInput::Select(row), step]
+                (MenuInput::Select(row), Some(step))
             }
-            Target::Reset(row) => vec![MenuInput::Select(row), MenuInput::Delete],
+            Target::Reset(row) => (MenuInput::Select(row), Some(MenuInput::Delete)),
         }
     }
 }
@@ -742,6 +794,8 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     let hover = Hovering {
         root: screen.root,
         live: screen.capture.is_none(),
+        tab: screen.menu.tab(),
+        confirming: screen.confirming,
     };
     let note = note(&screen, &style, pending.as_deref());
     if style.is_changed() || screen.drawn_note.as_ref() != Some(&note) {
@@ -943,6 +997,8 @@ pub(super) fn stop_pointer_events(root: &mut EntityCommands) {
 struct Hovering {
     root: Entity,
     live: bool,
+    tab: Tab,
+    confirming: bool,
 }
 
 impl Hovering {
@@ -1204,7 +1260,16 @@ fn spawn_row(
         };
         click_target(target, arrow, style, hover)
     };
-    let mut node = body.spawn((Target::Row(index), line, BackgroundColor(band)));
+    let target = Target::Row(index);
+    // The row at the same index on another tab or on the confirmation page
+    // is a different widget. Small buttons keep their stock slots.
+    let page = if hover.confirming {
+        Tab::ALL.len()
+    } else {
+        hover.tab as usize
+    };
+    let item = CursorHover(hover.item(Target::Row(index * (Tab::ALL.len() + 1) + page)));
+    let mut node = body.spawn((target, item, line, BackgroundColor(band)));
     if primary_fill.is_some() && selected {
         node.insert(Outline::new(px(1), px(1), style.selected));
     }
@@ -1298,7 +1363,9 @@ mod tests {
     use bevy::ui::{UiGlobalTransform, UiPlugin};
     use bevy::window::{ExitCondition, WindowEvent};
 
-    use super::super::tests::{Scratch, TestAction, app, key, plugin_for_test, send};
+    use super::super::tests::{
+        Scratch, TestAction, app, key, plugin_for_test, send, watch_widgets, widget_moves,
+    };
     use super::super::{
         Bindings, OpenSettings, PendingDisplay, SetDisplay, SettingsClosed, SettingsOpen,
         SettingsPlugin,
@@ -2336,6 +2403,268 @@ mod tests {
         click(&mut app, Target::Tab(Tab::Graphics));
         assert_eq!(moves(&mut app), [MenuMove::Tab]);
         click(&mut app, Target::Tab(Tab::Graphics));
+        assert!(moves(&mut app).is_empty());
+    }
+
+    fn screen_actions(app: &mut App) {
+        open(app);
+        tap(app, KeyCode::ArrowDown);
+        tap(app, KeyCode::Tab);
+        tap(app, KeyCode::Enter); // A value row ignores Enter.
+        tap(app, KeyCode::ArrowUp); // Wrap from the first audio row to Back.
+        tap(app, KeyCode::Enter);
+        open(app);
+        tap(app, KeyCode::Escape);
+    }
+
+    #[test]
+    fn widget_moved_follows_the_screen_actions() {
+        let scratch = Scratch::new("widget_moved_follows_the_screen_actions");
+        let mut app = focus_app(&scratch);
+        watch_widgets(&mut app);
+        open(&mut app);
+        let screen = root(&mut app);
+        let expected = |kind| {
+            [WidgetMoved {
+                widget: screen,
+                kind,
+            }]
+        };
+        assert!(widget_moves(&mut app).is_empty());
+        tap(&mut app, KeyCode::Space);
+        assert!(widget_moves(&mut app).is_empty());
+        click(
+            &mut app,
+            Target::Step {
+                row: 0,
+                forward: true,
+            },
+        );
+        assert_eq!(widget_moves(&mut app), expected(MenuMove::Confirm));
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(widget_moves(&mut app), expected(MenuMove::Step));
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(widget_moves(&mut app), expected(MenuMove::Tab));
+        tap(&mut app, KeyCode::Enter);
+        assert!(widget_moves(&mut app).is_empty());
+        tap(&mut app, KeyCode::ArrowUp);
+        assert_eq!(widget_moves(&mut app), expected(MenuMove::Step));
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(widget_moves(&mut app), expected(MenuMove::Confirm));
+        open(&mut app);
+        let screen = root(&mut app);
+        let layer = app.world_mut().spawn_empty().id();
+        focus_on(&mut app, layer);
+        tap(&mut app, KeyCode::Escape);
+        assert!(widget_moves(&mut app).is_empty());
+        focus_on(&mut app, screen);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            widget_moves(&mut app),
+            [WidgetMoved {
+                widget: screen,
+                kind: MenuMove::Back
+            }]
+        );
+    }
+
+    #[test]
+    fn widget_moved_leaves_menu_moved_alone() {
+        let scratch = Scratch::new("widget_moved_leaves_menu_moved_alone");
+        let mut app = screen_app(&scratch);
+        screen_actions(&mut app);
+        assert_eq!(
+            moves(&mut app),
+            [MenuMove::Step, MenuMove::Tab, MenuMove::Step]
+        );
+    }
+
+    #[test]
+    fn widget_moved_reaches_a_reader_in_the_same_frame() {
+        use super::super::dialog::tests::{drawn_row, spawn_dialog};
+        use crate::{DialogPlugin, DialogRow};
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+        use bevy::ecs::schedule::common_conditions::run_once;
+        use bevy::input::InputPlugin;
+
+        let scratch = Scratch::new("widget_moved_reaches_a_reader_in_the_same_frame");
+        let mut app = App::new();
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        // Make the writers reachable from the first system in the graph so
+        // insertion order cannot accidentally give the reader a late slot.
+        app.add_systems(Update, (|| {}).before(WidgetSystems::Moved));
+        watch_widgets(&mut app);
+        app.add_plugins((
+            MinimalPlugins,
+            InputPlugin,
+            plugin_for_test(&scratch).screen(ScreenStyle::default()),
+            DialogPlugin,
+        ));
+        app.update();
+        open(&mut app);
+        let screen = root(&mut app);
+        let cue = |widget, kind| WidgetMoved { widget, kind };
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+        app.update();
+        assert_eq!(widget_moves(&mut app), [cue(screen, MenuMove::Step)]);
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
+        app.update();
+        let tab = button(&mut app, Target::Tab(Tab::Audio));
+        app.add_systems(
+            PreUpdate,
+            (move |mut commands: Commands| {
+                let location = Location {
+                    target: NormalizedRenderTarget::None {
+                        width: 0,
+                        height: 0,
+                    },
+                    position: Vec2::ZERO,
+                };
+                commands.trigger(PointerMove {
+                    entity: tab,
+                    pointer: Pointer::new(PointerId::Mouse, location),
+                    hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+                    delta: Vec2::ONE,
+                });
+            })
+            .run_if(run_once),
+        );
+        app.update();
+        assert_eq!(widget_moves(&mut app), [cue(tab, MenuMove::Hover)]);
+        let row = button(&mut app, Target::Row(1));
+        hover(&mut app, Target::Row(1));
+        assert_eq!(widget_moves(&mut app), [cue(row, MenuMove::Hover)]);
+        click(&mut app, Target::Tab(Tab::Audio));
+        assert_eq!(
+            widget_moves(&mut app),
+            [cue(screen, MenuMove::Tab), cue(screen, MenuMove::Confirm)]
+        );
+        tap(&mut app, KeyCode::Escape);
+        widget_moves(&mut app);
+        let dialog = spawn_dialog(
+            &mut app,
+            20,
+            vec![DialogRow::new("One"), DialogRow::new("Two")],
+        );
+        app.update();
+        let row = drawn_row(&mut app, dialog, 0);
+        move_over(&mut app, row);
+        app.update();
+        assert_eq!(widget_moves(&mut app), [cue(row, MenuMove::Hover)]);
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+        app.update();
+        assert_eq!(widget_moves(&mut app), [cue(dialog, MenuMove::Step)]);
+        super::super::dialog::tests::click(&mut app, row);
+        app.update();
+        assert_eq!(widget_moves(&mut app), [cue(dialog, MenuMove::Confirm)]);
+    }
+
+    #[test]
+    fn settings_screen_hover_ticks_once_per_entry() {
+        let scratch = Scratch::new("settings_screen_hover_ticks_once_per_entry");
+        let mut app = screen_app(&scratch);
+        watch_widgets(&mut app);
+        open(&mut app);
+        for target in [
+            Target::Row(0),
+            Target::Row(1),
+            Target::Row(0),
+            Target::Tab(Tab::Audio),
+            Target::Step {
+                row: 0,
+                forward: true,
+            },
+            Target::Row(3), // Apply.
+        ] {
+            let widget = button(&mut app, target);
+            move_over(&mut app, widget);
+            rest_on(&mut app, Some(target));
+            assert_eq!(
+                widget_moves(&mut app),
+                [WidgetMoved {
+                    widget,
+                    kind: MenuMove::Hover
+                }]
+            );
+            for _ in 0..10 {
+                let redrawn = button(&mut app, target);
+                move_over(&mut app, redrawn);
+                rest_on(&mut app, Some(target));
+            }
+            assert!(widget_moves(&mut app).is_empty());
+            if target == Target::Row(1) {
+                rest_on(&mut app, None);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_screen_hover_then_key_moves_in_order() {
+        let scratch = Scratch::new("settings_screen_hover_then_key_moves_in_order");
+        let mut app = screen_app(&scratch);
+        watch_widgets(&mut app);
+        open(&mut app);
+        let screen = root(&mut app);
+        let first = button(&mut app, Target::Row(0));
+        hover(&mut app, Target::Row(0));
+        assert_eq!(banded(&mut app), [0]);
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(banded(&mut app), [1]);
+        let last = button(&mut app, Target::Row(2));
+        hover(&mut app, Target::Row(2));
+        assert_eq!(banded(&mut app), [2]);
+        assert_eq!(
+            widget_moves(&mut app),
+            [
+                WidgetMoved {
+                    widget: first,
+                    kind: MenuMove::Hover
+                },
+                WidgetMoved {
+                    widget: screen,
+                    kind: MenuMove::Step
+                },
+                WidgetMoved {
+                    widget: last,
+                    kind: MenuMove::Hover
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn inactive_and_disabled_screen_items_send_neither_message() {
+        let scratch = Scratch::new("inactive_and_disabled_screen_items_send_neither_message");
+        let mut app = screen_app(&scratch);
+        watch_widgets(&mut app);
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+        open(&mut app);
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
+        hover(&mut app, Target::Tab(Tab::Display));
+        click(&mut app, Target::Tab(Tab::Display));
+        assert!(moves(&mut app).is_empty());
+        assert!(widget_moves(&mut app).is_empty());
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Tab);
+        }
+        tap(&mut app, KeyCode::Enter);
+        moves(&mut app);
+        widget_moves(&mut app);
+        hover(&mut app, Target::Row(1));
+        click(&mut app, Target::Row(1));
+        assert!(moves(&mut app).is_empty());
+        assert!(widget_moves(&mut app).is_empty());
+        tap(&mut app, KeyCode::Escape);
+        let screen = root(&mut app);
+        assert_eq!(
+            widget_moves(&mut app),
+            [WidgetMoved {
+                widget: screen,
+                kind: MenuMove::Back
+            }]
+        );
         assert!(moves(&mut app).is_empty());
     }
 

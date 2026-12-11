@@ -309,7 +309,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
-| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved` |
+| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved`, `WidgetMoved` |
 | Controls layout | The list scrolls with the wheel and follows keyboard selection; the tab bar, Apply/Back and the note remain fixed inside the window. Short lists keep their natural height. |
 | Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
@@ -433,6 +433,12 @@ faster per query, and the two can differ in the last bit on the same function
   the tab really changed (a wrapping list moves, the end of a row of buttons
   does not), and never in the frame a menu opens or for a dialog under the top
   one. Nothing here plays.
+- **Opt-in widget cues via `WidgetMoved { widget, kind }`.** Run your reader in
+  `Update` with `.after(WidgetSystems::Moved)` to receive the frame's cues.
+  `Hover` carries the entered node, including an already lit row or answer.
+  Navigation and accepted activations carry the menu root. The Settings screen
+  also sends `Confirm` for accepted Enter or clicks and `Back` for
+  accepted Escape. `MenuSoundPlugin` continues to read `MenuMoved`.
 - **Hover: the pointer lights and ticks every clickable item.** Rows and
   answers that a cursor lights (a dialog's rows and its two answers, the
   settings screen's rows) move that cursor when the pointer *moves* onto them

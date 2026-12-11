@@ -202,6 +202,22 @@ pub struct MenuMoved {
     pub kind: MenuMove,
 }
 
+/// One accepted action or pointer entry of a widget. The template does not
+/// play a cue for it.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WidgetMoved {
+    /// The hovered node for `Hover`, or the menu root for other moves.
+    pub widget: Entity,
+    pub kind: MenuMove,
+}
+
+/// The widget move writers in `Update`. Read [`WidgetMoved`] in a system
+/// ordered `.after(WidgetSystems::Moved)` to receive this frame's moves.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WidgetSystems {
+    Moved,
+}
+
 /// In `PreUpdate`: `Apply` after Bevy's input, then `Actions`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsSystems {
@@ -674,6 +690,7 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             .add_message::<OpenSettings>()
             .add_message::<SettingsClosed>()
             .add_message::<MenuMoved>()
+            .add_message::<WidgetMoved>()
             .init_resource::<Actions<A>>()
             .configure_sets(
                 PreUpdate,
@@ -895,6 +912,25 @@ mod tests {
     use bevy::input::{ButtonState, InputPlugin};
 
     use super::*;
+
+    #[derive(Resource, Default)]
+    struct WidgetMoves(Vec<WidgetMoved>);
+
+    fn collect_widget_moves(
+        mut moves: ResMut<WidgetMoves>,
+        mut messages: MessageReader<WidgetMoved>,
+    ) {
+        moves.0.extend(messages.read().copied());
+    }
+
+    pub(super) fn watch_widgets(app: &mut App) {
+        app.init_resource::<WidgetMoves>()
+            .add_systems(Update, collect_widget_moves.after(WidgetSystems::Moved));
+    }
+
+    pub(super) fn widget_moves(app: &mut App) -> Vec<WidgetMoved> {
+        std::mem::take(&mut app.world_mut().resource_mut::<WidgetMoves>().0)
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub(super) enum TestAction {
