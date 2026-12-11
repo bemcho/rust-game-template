@@ -78,6 +78,13 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Actions<A> {
         }
     }
 
+    /// Forgets every action but those `keep` names, press, hold and release
+    /// alike: a scene that takes the controls keeps the one it must still
+    /// hear (a mute) and drops the rest, before the readers that run after.
+    pub fn retain(&mut self, keep: impl Fn(A) -> bool) {
+        self.states.retain(|action, _| keep(*action));
+    }
+
     fn state(&self, action: A) -> State {
         self.states.get(&action).copied().unwrap_or_default()
     }
@@ -134,6 +141,34 @@ mod tests {
             actions.just_pressed(action),
             actions.just_released(action),
         )
+    }
+
+    #[test]
+    fn retain_keeps_only_the_named_actions_press_hold_and_release() {
+        let mut actions = Actions::<TestAction>::default();
+        actions.states.insert(
+            Jump,
+            State {
+                pressed: true,
+                just_pressed: true,
+                just_released: false,
+            },
+        );
+        actions.states.insert(
+            Crouch,
+            State {
+                pressed: true,
+                just_pressed: true,
+                just_released: true,
+            },
+        );
+        actions.retain(|action| action == Jump);
+        assert!(actions.pressed(Jump) && actions.just_pressed(Jump));
+        assert!(
+            !actions.pressed(Crouch)
+                && !actions.just_pressed(Crouch)
+                && !actions.just_released(Crouch)
+        );
     }
 
     const UP: (bool, bool, bool) = (false, false, false);
