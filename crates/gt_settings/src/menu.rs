@@ -70,6 +70,7 @@ pub(crate) enum Effect<A, K> {
     SetDisplay(DisplaySettings),
     SetPreset(usize),
     Rebind(A, K),
+    SetBindings(Vec<(A, K)>),
     /// Read the next press and hand it to `captured`.
     StartCapture,
     Keep,
@@ -592,7 +593,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
 
     /// Stages `key` for `action`, and says so if another action gave it up.
     fn bind(&mut self, action: A, key: K) {
-        // A reserved key is refused, which leaves the binding as it was.
+        // A reserved key or invalid swap is refused, leaving bindings as they were.
         let Ok(Some(other)) = self.staged.table.rebind(action, key) else {
             return;
         };
@@ -618,10 +619,34 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         if self.staged.preset != self.applied.preset {
             effects.push(Effect::SetPreset(self.staged.preset));
         }
-        // In declaration order, these rebinds and their swaps end at the staged table.
-        for ((def, key), (_, old)) in self.staged.table.bound().zip(self.applied.table.bound()) {
-            if key != old {
-                effects.push(Effect::Rebind(def.action, key));
+        let targets: Vec<_> = self
+            .staged
+            .table
+            .bound()
+            .zip(self.applied.table.bound())
+            .filter_map(|((def, key), (_, old))| (key != old).then_some((def.action, key)))
+            .collect();
+        if !targets.is_empty() {
+            // Preserve the usual single-rebind messages when they reproduce the
+            // draft. With overlapping scopes this order may require an invalid
+            // intermediate swap, even though the final draft is valid.
+            let mut replay = self.applied.table.clone();
+            let replayed = targets
+                .iter()
+                .all(|&(action, key)| replay.rebind(action, key).is_ok())
+                && replay.bound().map(|(_, key)| key).eq(self
+                    .staged
+                    .table
+                    .bound()
+                    .map(|(_, key)| key));
+            if replayed {
+                effects.extend(
+                    targets
+                        .into_iter()
+                        .map(|(action, key)| Effect::Rebind(action, key)),
+                );
+            } else {
+                effects.push(Effect::SetBindings(targets));
             }
         }
         self.applied = self.staged.clone();

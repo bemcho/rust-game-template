@@ -1,5 +1,5 @@
 use super::*;
-use crate::bindings::ActionDef;
+use crate::bindings::{ActionDef, Reservation};
 
 const JUMP: u8 = 0;
 const CROUCH: u8 = 1;
@@ -18,6 +18,7 @@ fn table() -> BindingTable<u8, char> {
         name: label.to_lowercase(),
         label: label.into(),
         group: group.into(),
+        extra_scopes: vec![],
         default,
     };
     let defs = vec![
@@ -27,7 +28,7 @@ fn table() -> BindingTable<u8, char> {
         def(USE, "Use", "", 'e'),
         def(BRAKE, "Brake", "Driving", 's'),
     ];
-    BindingTable::new(defs, vec!['!']).unwrap()
+    BindingTable::new(defs, vec![Reservation::all('!')]).unwrap()
 }
 
 fn values() -> Values {
@@ -214,7 +215,10 @@ fn a_tab_or_a_row_moves_the_focus_and_a_changed_value_does_not() {
         Some(MenuMove::Tab)
     );
     // A tab that is not offered is not shown.
-    let mut bare = open_with(&values(), &BindingTable::new(vec![], vec!['!']).unwrap());
+    let mut bare = open_with(
+        &values(),
+        &BindingTable::new(vec![], vec![Reservation::all('!')]).unwrap(),
+    );
     assert_eq!(moved_by(&mut bare, MenuInput::Tab(Tab::Controls)), None);
 }
 
@@ -245,7 +249,7 @@ fn tab_keys_cycle_tabs_and_reset_the_row() {
 
 #[test]
 fn without_actions_there_is_no_controls_tab() {
-    let no_actions = BindingTable::new(vec![], vec!['!']).unwrap();
+    let no_actions = BindingTable::new(vec![], vec![Reservation::all('!')]).unwrap();
     let mut menu = open_with(&values(), &no_actions);
     assert_eq!(menu.tabs(), [Tab::Display, Tab::Audio, Tab::Graphics]);
 
@@ -266,6 +270,7 @@ fn a_tab_that_starts_with_a_header_selects_the_row_below_it() {
         name: "throttle".into(),
         label: "Throttle".into(),
         group: "Driving".into(),
+        extra_scopes: vec![],
         default: 'w',
     }];
     let mut menu = open_with(&values(), &BindingTable::new(defs, vec![]).unwrap());
@@ -561,6 +566,100 @@ fn apply_rebinds_reproduce_the_staged_table() {
     let mut reopened = open_with(&values(), &applied);
     reopened.input(MenuInput::Tab(Tab::Controls));
     assert_eq!(rows_as_text(&reopened), staged);
+}
+
+fn scoped_menu_table() -> BindingTable<u8, char> {
+    let def = |action, label: &str, group: &str, default| ActionDef {
+        action,
+        name: label.to_lowercase(),
+        label: label.into(),
+        group: group.into(),
+        extra_scopes: vec![],
+        default,
+    };
+    let mut use_action = def(USE, "Use", "On foot", 'e');
+    use_action.extra_scopes.push("Driving".into());
+    BindingTable::new(
+        vec![
+            use_action,
+            def(JUMP, "Jump", "On foot", 'w'),
+            def(DRIVE, "Throttle", "Driving", 'w'),
+            def(BRAKE, "Brake", "Driving", '2'),
+        ],
+        vec![crate::bindings::Reservation {
+            key: '2',
+            except: vec![BRAKE],
+        }],
+    )
+    .unwrap()
+}
+
+#[test]
+fn staged_rebinds_obey_scopes_and_reservation_exemptions() {
+    let original = scoped_menu_table();
+    let mut menu = open_with(&values(), &original);
+    capture(&mut menu, "Use", 'w');
+    assert_eq!(value_of(&menu, "Use"), "<e>");
+    capture(&mut menu, "Jump", 'e');
+    assert_eq!(value_of(&menu, "Jump"), "<w>");
+    capture(&mut menu, "Use", '2');
+    assert_eq!(value_of(&menu, "Use"), "<e>");
+    capture(&mut menu, "Brake", 'e');
+    assert_eq!(value_of(&menu, "Brake"), "<2>");
+    assert_eq!(apply(&mut menu), []);
+    capture(&mut menu, "Throttle", 'd');
+    capture(&mut menu, "Use", 'w');
+    assert_eq!(menu.note(), Some("Swapped with Jump"));
+    assert_eq!(value_of(&menu, "Jump"), "<e>");
+    capture(&mut menu, "Jump", 'w');
+    assert_eq!(menu.note(), Some("Swapped with Use"));
+    assert_eq!(value_of(&menu, "Use"), "<e>");
+    capture(&mut menu, "Brake", 'b');
+    menu.input(MenuInput::Delete);
+    assert_eq!(value_of(&menu, "Brake"), "<2>");
+}
+
+#[test]
+fn staged_apply_handles_targets_that_cannot_be_replayed_in_declaration_order() {
+    let original = scoped_menu_table();
+    let mut menu = open_with(&values(), &original);
+    capture(&mut menu, "Jump", 'j');
+    capture(&mut menu, "Throttle", 'd');
+    capture(&mut menu, "Use", 'w');
+    let staged = rows_as_text(&menu);
+    let mut applied = original.clone();
+    let effects = apply(&mut menu);
+    assert_eq!(
+        effects,
+        [Effect::SetBindings(vec![
+            (USE, 'w'),
+            (JUMP, 'j'),
+            (DRIVE, 'd')
+        ])]
+    );
+    let Effect::SetBindings(targets) = &effects[0] else {
+        panic!("expected atomic apply")
+    };
+    applied.set_bindings(targets).unwrap();
+    let mut reopened = open_with(&values(), &applied);
+    reopened.input(MenuInput::Tab(Tab::Controls));
+    assert_eq!(rows_as_text(&reopened), staged);
+    // Reset all is also allowed when individual swaps would be unsafe.
+    select(&mut menu, "Reset all");
+    menu.input(MenuInput::Enter);
+    for effect in apply(&mut menu) {
+        match effect {
+            Effect::Rebind(action, key) => {
+                applied.rebind(action, key).unwrap();
+            }
+            Effect::SetBindings(targets) => applied.set_bindings(&targets).unwrap(),
+            _ => panic!("{effect:?}"),
+        }
+    }
+    assert_eq!(
+        applied.bound().map(|(_, key)| key).collect::<Vec<_>>(),
+        ['e', 'w', 'w', '2']
+    );
 }
 
 #[test]
