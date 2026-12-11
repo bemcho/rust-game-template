@@ -1758,6 +1758,50 @@ whose types do not mix.
   gate it on the running state); `clear_blasts` where its world goes; the sound, for example
   `gt_synth::boom` on its own `Blast` reader.
 
+### `gt_drive`: a wheeled body
+
+| | |
+|---|---|
+| Rules (data) | `DriveRules` (`STOCK`), `Chassis`, `Build`, each with `validate` |
+| Tyre fit (no plugin) | `sample`, `Contact`, `heading` |
+| Body | `Wheeled`, `DriveInput`, `Ground`, `Wheeled::{step, advance, controls}` |
+| Autopilot | `Leg`, `autopilot`, `bend_limit`, `AutopilotRules` |
+| Hull test | `PosedPillar`, `hull_blocked` |
+| Seat | `Seat`, `exit_position` |
+| Wheels | `pose_wheel` |
+
+- **No plugin.** There is no system: the game calls the step each frame and keeps the keys, the
+  driver, the camera and the solids.
+- **Numbers.** `DriveRules::STOCK` is a 16 m/s all-terrain car (24 on a road); `Chassis` is the
+  model's measurement (scale, wheelbase, hull, tyre points, wheel travel) and has no default.
+  `validate` names the field it refuses.
+- **The tyre fit.** `sample` stands a hull on a height function: it pitches and banks to the four
+  tyres, rides high enough to clear the crests between the axles, and leaves each wheel the
+  suspension travel the hull's height does not use (`Contact::suspension`).
+- **The step.** One sub-step is a pure function of the state (`Wheeled`), the pose, the ground,
+  the input and `collides`: it reads no clock and no random number. It applies traction (the
+  throttle, the ford's slower top speed, the road's faster one, the steering by wheelbase), no
+  climbing a bank steeper than `max_grip_grade` and a slide down it, then the move, the free fall
+  and the landing. `advance` is the loop a frame needs: it sizes the sub-steps so the hull never
+  carries further than `max_step_travel` in one, and returns the turn they added up to.
+- **The ground.** A `Ground` is closures the game owns: the height, the water's depth, the road
+  mask (0 to 1) and the world's half width. The car's centre stays `half_size - |half_extents|`
+  inside the map. `collides` gets the posed hull and says whether it would stand in a solid; a
+  turn that alone hits is dropped, and the step is retried straight.
+- **Autopilot.** It reads a leg as numbers (the direction to the next waypoint, whether the car
+  is backing off, the distance left, the waypoints ahead), so it works with any order follower
+  (`gt_path`'s `WaypointOrder` is one: call its `steer` first, since it may end the order, then
+  fill the `Leg`). The car eases off in a sharp corner, slows to the bend speed by each bend
+  within the lookahead at the braking rate, and brakes in time to stop at the target.
+- **The hull test.** A box on the ground plane against posed pillars: it rides over what is
+  lower than `step` above its underside, passes under what is higher than `height`, measured
+  along the hull's own up. The game builds the posts, so it decides which solids count (a lighter
+  one is walked through).
+- **The seat.** `Seat` is a component (its footprint, its height and `open`, which is the game's);
+  a rider reaches it from beside, or standing on its roof. `exit_position` tries the left, right,
+  back and front door spots in that order, then the roof the game passes, then the spot nearest the
+  hull's height, so a stuck car never traps its driver.
+
 ### `gt_surface`: procedural surfaces
 
 | | |
