@@ -30,7 +30,7 @@ pub use plugin::{
     WindBuffer, WorldClock, advance_clock, bend_wind, blow_wind, clear_ground_fog, feed_ground_fog,
     light_the_sky, moon_light, prepare_wind_buffer, sky_atmosphere, start_clock, sun_light,
 };
-pub use shaders::{SHADER_MODULES, ShaderModule};
+pub use shaders::{DEFAULT_FRAGMENT, SHADER_MODULES, ShaderModule};
 pub use sun::SunPath;
 pub use wetness::{Ramp, level};
 pub use wind::{
