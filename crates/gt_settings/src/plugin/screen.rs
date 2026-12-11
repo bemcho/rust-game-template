@@ -717,7 +717,7 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     screen: Option<ResMut<Screen<A>>>,
     style: Res<ScreenStyle>,
     pending: Option<Res<PendingDisplay>>,
-    mut texts: Query<&mut Text>,
+    mut texts: Query<(&mut Text, &mut TextFont, &mut TextColor)>,
     mut nodes: Query<&mut Node>,
     scrolls: Query<&ScrollPosition>,
     mut commands: Commands,
@@ -731,8 +731,10 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         live: screen.capture.is_none(),
     };
     let note = note(&screen, &style, pending.as_deref());
-    if screen.drawn_note.as_ref() != Some(&note) {
-        if let Ok(mut text) = texts.get_mut(screen.note) {
+    if style.is_changed() || screen.drawn_note.as_ref() != Some(&note) {
+        if let Ok((mut text, mut font, mut color)) = texts.get_mut(screen.note) {
+            font.set_if_neq(text_font(&style, None));
+            color.set_if_neq(TextColor(style.text));
             draw_note(&mut commands, screen.note, &mut text, &note, &style);
         }
         screen.drawn_note = Some(note);
@@ -1277,7 +1279,7 @@ mod tests {
     use bevy::picking::events::Pointer;
     use bevy::picking::hover::HoverMap;
     use bevy::picking::pointer::{Location, PointerId};
-    use bevy::text::TextPlugin;
+    use bevy::text::{FontSize, TextPlugin};
     use bevy::time::TimeUpdateStrategy;
     use bevy::ui::{UiGlobalTransform, UiPlugin};
     use bevy::window::{ExitCondition, WindowEvent};
@@ -2250,6 +2252,48 @@ mod tests {
             &mut app,
             &format!("Reverting in {} seconds", seconds - 1)
         ));
+    }
+
+    #[test]
+    fn screen_style_countdown_refreshes_at_zero_delta() {
+        let scratch = Scratch::new("screen_style_countdown_refreshes_at_zero_delta");
+        let mut style = distinctive_screen_style();
+        style.texts.confirm = "Reverting in {n} seconds".into();
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style.clone()));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        open(&mut app);
+        apply_borderless(&mut app);
+        let seconds = app.world().resource::<PendingDisplay>().seconds_left();
+        assert!(shows(&mut app, &format!("Reverting in {seconds} seconds")));
+
+        let body = bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000005");
+        let mono = bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000006");
+        style.font = Some(body.clone());
+        style.mono_font = Some(mono.clone());
+        style.font_size = 27.0;
+        style.text = Color::srgb(0.3, 0.6, 0.9);
+        style.texts.confirm = "You have {n} seconds left".into();
+        let ink = style.text;
+        let size = FontSize::Px(style.font_size);
+        app.insert_resource(style);
+        app.update();
+
+        let world = app.world();
+        assert_eq!(world.resource::<PendingDisplay>().seconds_left(), seconds);
+        let note = world.resource::<Screen<TestAction>>().note;
+        let spans = world.get::<Children>(note).unwrap();
+        assert_eq!(world.get::<Text>(note).unwrap().0, "You have ");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(
+            world.get::<TextSpan>(spans[0]).unwrap().0,
+            seconds.to_string()
+        );
+        assert_eq!(world.get::<TextSpan>(spans[1]).unwrap().0, " seconds left");
+        for (entity, font) in [(note, &body), (spans[0], &mono), (spans[1], &body)] {
+            assert_eq!(font_handle(world, entity), *font);
+            assert_eq!(world.get::<TextFont>(entity).unwrap().font_size, size);
+            assert_eq!(world.get::<TextColor>(entity).unwrap().0, ink);
+        }
     }
 
     #[test]

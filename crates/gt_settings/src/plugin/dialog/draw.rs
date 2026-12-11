@@ -655,6 +655,45 @@ mod tests {
     }
 
     #[test]
+    fn dialog_style_is_resolved_for_spawn_observers() {
+        #[derive(Resource, Default)]
+        struct SeenStyles {
+            added: Vec<(Entity, Color)>,
+            inserted: Vec<(Entity, Color)>,
+        }
+
+        let mut app = dialog_app();
+        let themed = themed_style();
+        let explicit = DialogStyle::default();
+        let themed_fill = themed.panel_background;
+        let explicit_fill = explicit.panel_background;
+        app.insert_resource(DialogDefaults(themed))
+            .init_resource::<SeenStyles>()
+            .add_observer(
+                |event: On<Add<Dialog>>,
+                 styles: Query<&DialogStyle>,
+                 mut seen: ResMut<SeenStyles>| {
+                    let style = styles.get(event.entity).expect("style in Add observer");
+                    seen.added.push((event.entity, style.panel_background));
+                },
+            )
+            .add_observer(
+                |event: On<Insert<Dialog>>,
+                 styles: Query<&DialogStyle>,
+                 mut seen: ResMut<SeenStyles>| {
+                    let style = styles.get(event.entity).expect("style in Insert observer");
+                    seen.inserted.push((event.entity, style.panel_background));
+                },
+            );
+        let implicit = app.world_mut().spawn(style_dialog()).id();
+        let explicit = app.world_mut().spawn((style_dialog(), explicit)).id();
+        let expected = [(implicit, themed_fill), (explicit, explicit_fill)];
+        let seen = app.world().resource::<SeenStyles>();
+        assert_eq!(seen.added, expected);
+        assert_eq!(seen.inserted, expected);
+    }
+
+    #[test]
     fn dialog_style_spawn_after_input_draws_themed_first_frame() {
         let mut app = dialog_app();
         let style = themed_style();

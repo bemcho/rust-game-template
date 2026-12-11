@@ -86,6 +86,8 @@ pub enum DialogSystems {
 
 /// A dialog: a list of rows and the questions they ask. Spawn it to open the
 /// dialog, despawn it to close it; put your own markers on the same entity.
+/// Its required [`DialogStyle`] picks up [`DialogDefaults`] before spawn
+/// observers run. A style supplied with the dialog takes precedence.
 /// The root's `Node`, `GlobalZIndex` and `BackgroundColor` are the crate's, and
 /// so are its children: they are built again whenever the dialog changes, and
 /// any child of your own is despawned with them.
@@ -94,8 +96,7 @@ pub enum DialogSystems {
 /// opened it would pick its first row: spawn it from a system that runs after
 /// [`DialogSystems::Keys`], or a frame after the press.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
-#[require(Node, DialogCursor)]
-#[component(on_add = default_dialog_style)]
+#[require(Node, DialogCursor, DialogStyle = DialogStyle::required())]
 pub struct Dialog {
     pub title: String,
     /// Shown under the title or under the list, as [`DialogStyle::hint_under_title`]
@@ -106,17 +107,6 @@ pub struct Dialog {
     /// The word of the button that deletes the lit row, drawn while a row may be
     /// deleted. `None`: no button row of its own (the Delete key still asks).
     pub delete_button: Option<String>,
-}
-
-fn default_dialog_style(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
-    if world.get::<DialogStyle>(entity).is_some() {
-        return;
-    }
-    let style = world
-        .get_resource::<DialogDefaults>()
-        .map_or_else(DialogStyle::default, |defaults| defaults.0.clone());
-    // Apply after the spawn bundle, so an explicit style always takes precedence.
-    world.commands().entity(entity).try_insert_if_new(style);
 }
 
 /// Style copied when a dialog opens without its own style component.
@@ -145,6 +135,7 @@ pub struct TextLook {
 
 /// How a dialog looks. The defaults are neutral, as the settings screen's.
 #[derive(Component, Clone, Debug)]
+#[component(on_add = resolve_dialog_defaults)]
 pub struct DialogStyle {
     /// The dialog with the highest `z` has the keys and the pointer: give
     /// dialogs that may be open together different values.
@@ -188,6 +179,40 @@ pub struct DialogStyle {
     pub button_border: Color,
     pub button_background: Color,
     pub button_text: TextLook,
+    // Public to keep external struct update syntax available.
+    #[doc(hidden)]
+    pub source: DialogStyleSource,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct DialogStyleSource {
+    implicit: bool,
+}
+
+impl DialogStyle {
+    fn required() -> Self {
+        Self {
+            source: DialogStyleSource { implicit: true },
+            ..default()
+        }
+    }
+}
+
+fn resolve_dialog_defaults(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
+    if !world.get::<DialogStyle>(entity).unwrap().source.implicit {
+        return;
+    }
+    let defaults = world
+        .get_resource::<DialogDefaults>()
+        .map(|defaults| defaults.0.clone());
+    // Required components are already present here, and Add/Insert observers run
+    // after the add hooks. Resolve the implicit style before they read it.
+    let mut style = world.get_mut::<DialogStyle>(entity).unwrap();
+    if let Some(defaults) = defaults {
+        *style = defaults;
+    }
+    style.source.implicit = false;
 }
 
 impl Default for DialogStyle {
@@ -250,6 +275,7 @@ impl Default for DialogStyle {
             button_border: dim,
             button_background: Color::NONE,
             button_text: look(20.0, text),
+            source: DialogStyleSource { implicit: false },
         }
     }
 }
