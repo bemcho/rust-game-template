@@ -1637,6 +1637,8 @@ whose types do not mix.
 | Tyre fit (no plugin) | `sample`, `Contact`, `heading` |
 | Body | `Wheeled`, `DriveInput`, `Ground`, `Wheeled::{step, advance, controls}` |
 | Autopilot | `Leg`, `autopilot`, `bend_limit`, `AutopilotRules` |
+| Hull test | `PosedPillar`, `hull_blocked` |
+| Seat | `Seat`, `exit_position` |
 | Wheels | `pose_wheel` |
 
 - **No plugin.** There is no system: the game calls the step each frame and keeps the keys, the
@@ -1662,6 +1664,14 @@ whose types do not mix.
   (`gt_path`'s `WaypointOrder` is one: call its `steer` first, since it may end the order, then
   fill the `Leg`). The car eases off in a sharp corner, slows to the bend speed by each bend
   within the lookahead at the braking rate, and brakes in time to stop at the target.
+- **The hull test.** A box on the ground plane against posed pillars: it rides over what is
+  lower than `step` above its underside, passes under what is higher than `height`, measured
+  along the hull's own up. The game builds the posts, so it decides which solids count (a lighter
+  one is walked through).
+- **The seat.** `Seat` is a component (its footprint, its height and `open`, which is the game's);
+  a rider reaches it from beside, or standing on its roof. `exit_position` tries the left, right,
+  back and front door spots in that order, then the roof the game passes, then the spot nearest the
+  hull's height, so a stuck car never traps its driver.
 
 ### `gt_surface`: procedural surfaces
 

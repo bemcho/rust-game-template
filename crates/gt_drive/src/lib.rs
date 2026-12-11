@@ -11,6 +11,7 @@ mod rules;
 mod scalar;
 
 pub use plugin::{
-    Contact, DriveInput, Ground, Leg, Wheeled, autopilot, bend_limit, heading, pose_wheel, sample,
+    Contact, DriveInput, Ground, Leg, PosedPillar, Seat, Wheeled, autopilot, bend_limit,
+    exit_position, heading, hull_blocked, pose_wheel, sample,
 };
 pub use rules::{AutopilotRules, Build, Chassis, DriveRules};
