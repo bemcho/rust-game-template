@@ -67,6 +67,17 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Actions<A> {
         self.state(action).just_released
     }
 
+    /// Hides this frame's press and release of `action` from the readers that
+    /// run after: the key is still held, as after
+    /// `ButtonInput::clear_just_pressed`. Next frame reads the input afresh. An
+    /// action nobody declared is left alone.
+    pub fn consume(&mut self, action: A) {
+        if let Some(state) = self.states.get_mut(&action) {
+            state.just_pressed = false;
+            state.just_released = false;
+        }
+    }
+
     fn state(&self, action: A) -> State {
         self.states.get(&action).copied().unwrap_or_default()
     }
@@ -272,6 +283,141 @@ mod tests {
         assert_eq!(rebounds(&app), []);
         assert_eq!(seen(&app).changes, 0);
         assert!(!scratch.file().exists());
+    }
+
+    #[test]
+    fn a_rebind_onto_a_reserved_game_key_is_refused_like_f12() {
+        let scratch = Scratch::new("a_rebind_onto_a_reserved_game_key_is_refused_like_f12");
+        let escape = Binding::Key(KeyCode::Escape);
+        let mut app = rebinding_app(plugin_for_test(&scratch).reserve(&[escape]));
+        rebind(&mut app, Jump, escape);
+        assert_eq!(binding(&app, Jump), SPACE);
+        assert_eq!(rebounds(&app), []);
+        assert_eq!(seen(&app).changes, 0);
+        assert!(!scratch.file().exists());
+
+        // F12 stays reserved, and the reserved keys of several calls add up.
+        let enter = Binding::Key(KeyCode::Enter);
+        let scratch = Scratch::new("a_rebind_onto_a_reserved_game_key_is_refused_like_f12_2");
+        let plugin = plugin_for_test(&scratch)
+            .reserve(&[escape])
+            .reserve(&[enter]);
+        let mut app = rebinding_app(plugin);
+        for refused in [escape, enter, Binding::Key(KeyCode::F12)] {
+            rebind(&mut app, Jump, refused);
+            assert_eq!(binding(&app, Jump), SPACE);
+        }
+        rebind(&mut app, Jump, Binding::Key(KeyCode::KeyJ));
+        assert_eq!(binding(&app, Jump), Binding::Key(KeyCode::KeyJ));
+    }
+
+    /// What the reader after a consumer saw each frame.
+    #[derive(Resource, Default)]
+    struct Later(Vec<(bool, bool, bool)>);
+
+    /// Whether the consumer runs this frame.
+    #[derive(Resource, Default)]
+    struct Consuming(bool);
+
+    /// Two readers of `Jump` in order: the consumer, then the one that records.
+    fn consuming_app(scratch: &Scratch) -> App {
+        let mut app = app(plugin_for_test(scratch));
+        app.init_resource::<Later>().init_resource::<Consuming>();
+        app.add_systems(
+            Update,
+            (
+                (|on: Res<Consuming>, mut actions: ResMut<Actions<TestAction>>| {
+                    if on.0 {
+                        actions.consume(Jump);
+                    }
+                }),
+                (|actions: Res<Actions<TestAction>>, mut later: ResMut<Later>| {
+                    later.0.push((
+                        actions.pressed(Jump),
+                        actions.just_pressed(Jump),
+                        actions.just_released(Jump),
+                    ));
+                }),
+            )
+                .chain(),
+        );
+        app
+    }
+
+    fn consuming(app: &mut App, on: bool) {
+        app.world_mut().resource_mut::<Consuming>().0 = on;
+    }
+
+    fn later(app: &App) -> &[(bool, bool, bool)] {
+        &app.world().resource::<Later>().0
+    }
+
+    #[test]
+    fn consume_hides_a_press_from_later_readers_but_not_the_hold() {
+        let scratch = Scratch::new("consume_hides_a_press_from_later_readers_but_not_the_hold");
+        let mut app = consuming_app(&scratch);
+        let before = later(&app).len();
+
+        consuming(&mut app, true);
+        key(&mut app, KeyCode::Space, ButtonState::Pressed);
+        app.update();
+        // The consumed press: held, but no new press for the reader after.
+        assert_eq!(later(&app)[before..], [HELD]);
+        // The action itself reads as the input had it when the next frame starts.
+        consuming(&mut app, false);
+        app.update();
+        assert_eq!(later(&app)[before + 1], HELD);
+
+        // A release is consumed as well, and the next press is a new one.
+        consuming(&mut app, true);
+        key(&mut app, KeyCode::Space, ButtonState::Released);
+        app.update();
+        assert_eq!(later(&app)[before + 2], UP);
+        consuming(&mut app, false);
+        key(&mut app, KeyCode::Space, ButtonState::Pressed);
+        app.update();
+        assert_eq!(later(&app)[before + 3], HIT);
+    }
+
+    #[test]
+    fn consume_leaves_the_readers_before_it_their_press() {
+        let scratch = Scratch::new("consume_leaves_the_readers_before_it_their_press");
+        let mut app = app(plugin_for_test(&scratch));
+        app.init_resource::<Later>().add_systems(
+            Update,
+            (
+                |actions: Res<Actions<TestAction>>, mut later: ResMut<Later>| {
+                    later.0.push((
+                        actions.pressed(Jump),
+                        actions.just_pressed(Jump),
+                        actions.just_released(Jump),
+                    ));
+                },
+                |mut actions: ResMut<Actions<TestAction>>| actions.consume(Jump),
+            )
+                .chain(),
+        );
+        let before = later(&app).len();
+        key(&mut app, KeyCode::Space, ButtonState::Pressed);
+        app.update();
+        assert_eq!(later(&app)[before..], [HIT]);
+        assert_eq!(read(&app, Jump), HELD);
+    }
+
+    #[test]
+    fn consuming_an_action_nobody_declared_is_a_no_op() {
+        let scratch = Scratch::new("consuming_an_action_nobody_declared_is_a_no_op");
+        let only_jump = SettingsPlugin::new("test-game")
+            .file(scratch.file())
+            .action("jump", Jump, SPACE)
+            .no_screen();
+        let mut app = app(only_jump);
+        key(&mut app, KeyCode::Space, ButtonState::Pressed);
+        app.update();
+        let mut actions = app.world_mut().resource_mut::<Actions<TestAction>>();
+        actions.consume(Crouch);
+        assert_eq!(read(&app, Crouch), UP);
+        assert_eq!(read(&app, Jump), HIT);
     }
 
     #[test]

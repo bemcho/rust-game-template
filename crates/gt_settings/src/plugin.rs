@@ -269,6 +269,8 @@ pub struct SettingsPlugin<A> {
     game_id: String,
     file: Option<PathBuf>,
     actions: Vec<ActionDef<A, Binding>>,
+    /// The game's own reserved bindings, besides the crate's.
+    reserved: Vec<Binding>,
     /// Name and label of each volume channel besides master.
     channels: Vec<(String, String)>,
     /// The game's preset labels; the crate puts `Auto` first.
@@ -286,6 +288,7 @@ impl<A> SettingsPlugin<A> {
             game_id: game_id.into(),
             file: None,
             actions: Vec::new(),
+            reserved: Vec::new(),
             channels: Vec::new(),
             presets: Vec::new(),
             defaults: Defaults::default(),
@@ -307,6 +310,15 @@ impl<A> SettingsPlugin<A> {
     /// Keeps the settings in this file instead of the data folder's.
     pub fn file(mut self, path: impl Into<PathBuf>) -> Self {
         self.file = Some(path.into());
+        self
+    }
+
+    /// Keys no action may have, besides F12: the ones the game's menus read
+    /// as they are. The screen refuses them, a stored one is dropped with a
+    /// warning, and a declared default among them panics in `build`. Calls add
+    /// up.
+    pub fn reserve(mut self, keys: &[Binding]) -> Self {
+        self.reserved.extend_from_slice(keys);
         self
     }
 
@@ -402,7 +414,8 @@ impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
     /// [`Self::load`] from this file, or with why there is none.
     fn load_from(&self, path: Result<PathBuf, String>) -> Loaded<A> {
         self.check_names();
-        let mut table = BindingTable::new(self.actions.clone(), RESERVED.to_vec())
+        let reserved = RESERVED.iter().chain(&self.reserved).copied().collect();
+        let mut table = BindingTable::new(self.actions.clone(), reserved)
             .unwrap_or_else(|error| panic!("gt_settings: {error}"));
         let schema = self.schema();
         let mut warnings = Vec::new();
@@ -1054,6 +1067,25 @@ mod tests {
     fn a_duplicate_default_in_a_group_panics_in_build() {
         let scratch = Scratch::new("a_duplicate_default_in_a_group_panics_in_build");
         let _ = app(plugin_for_test(&scratch).action("leap", Crouch, SPACE));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: action crouch defaults to a reserved key")]
+    fn a_reserved_game_key_is_refused_as_a_default() {
+        let scratch = Scratch::new("a_reserved_game_key_is_refused_as_a_default");
+        let keys = [Binding::Key(KeyCode::KeyC)];
+        let _ = app(plugin_for_test(&scratch).reserve(&keys));
+    }
+
+    #[test]
+    fn a_stored_reserved_game_key_keeps_the_default() {
+        let scratch = Scratch::new("a_stored_reserved_game_key_keeps_the_default");
+        scratch.put("keys.jump = Escape\nkeys.crouch = KeyK\n");
+        let plugin = plugin_for_test(&scratch).reserve(&[Binding::Key(KeyCode::Escape)]);
+        assert_eq!(plugin.load().warnings.len(), 1);
+        let app = app(plugin);
+        assert_eq!(bindings(&app).binding(Jump), SPACE);
+        assert_eq!(bindings(&app).binding(Crouch), Binding::Key(KeyCode::KeyK));
     }
 
     #[test]
