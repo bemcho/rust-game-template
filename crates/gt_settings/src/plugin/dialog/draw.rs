@@ -203,6 +203,13 @@ fn text(content: &str, look: &TextLook, style: &DialogStyle) -> impl Bundle {
     (Text::new(content), font, TextColor(look.color), look.layout)
 }
 
+/// The delete button, which the pointer lights.
+type DeleteButton = (
+    &'static DialogDelete,
+    &'static Hoverable,
+    &'static mut BackgroundColor,
+);
+
 /// Lights the row under the cursor and the lit answer, and the delete button
 /// while the pointer is over it; the others wear their own background. Nothing
 /// is rebuilt, and a background that is right is not written.
@@ -211,10 +218,7 @@ pub(super) fn light_dialogs(
     hover: Res<HoverItem>,
     mut rows: Query<(&DialogRowNode, &mut BackgroundColor)>,
     mut answers: Query<(&DialogAnswer, &mut BackgroundColor), Without<DialogRowNode>>,
-    mut deletes: Query<
-        (&DialogDelete, &Hoverable, &mut BackgroundColor),
-        (Without<DialogRowNode>, Without<DialogAnswer>),
-    >,
+    mut deletes: Query<DeleteButton, (Without<DialogRowNode>, Without<DialogAnswer>)>,
 ) {
     for (delete, item, mut background) in &mut deletes {
         if let Ok((_, style)) = dialogs.get(delete.dialog) {
