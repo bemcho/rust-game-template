@@ -13,6 +13,7 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::window::{Monitor, OnMonitor, PrimaryMonitor, PrimaryWindow};
 
+use super::dialog::DialogSystems;
 use super::display::window_monitor;
 use super::hover::{self, HoverSystems};
 use super::{
@@ -284,13 +285,16 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: Sc
         .add_systems(
             Update,
             (
-                open_screen::<A>,
-                run_screen::<A>,
-                draw_screen::<A>,
-                light_hover::<A>,
-            )
-                .chain()
-                .after(HoverSystems::Track),
+                // A request written by a dialog's choice (`.after(Input)`) is read in
+                // the next frame, always: unordered, the two raced, and the screen
+                // opened in either frame depending on how busy the threads were.
+                open_screen::<A>
+                    .after(HoverSystems::Track)
+                    .before(DialogSystems::Input),
+                (run_screen::<A>, draw_screen::<A>, light_hover::<A>)
+                    .chain()
+                    .after(open_screen::<A>),
+            ),
         );
 }
 
@@ -1214,6 +1218,38 @@ mod tests {
 
     fn closed(app: &App) -> usize {
         app.world().resource::<Closed>().0
+    }
+
+    /// A dialog's choice is acted on `.after(DialogSystems::Input)`: the screen it
+    /// asks for opens in the next frame, whatever the threads' load (`open_screen`
+    /// is ordered before the input; unordered it raced the writer).
+    #[test]
+    fn a_request_a_dialog_choice_writes_opens_the_screen_in_the_next_frame() {
+        let scratch =
+            Scratch::new("a_request_a_dialog_choice_writes_opens_the_screen_in_the_next_frame");
+        for round in 0..40 {
+            let mut app = screen_app(&scratch);
+            app.add_systems(
+                Update,
+                (|mut once: Local<bool>, mut requests: MessageWriter<OpenSettings>| {
+                    if !*once {
+                        *once = true;
+                        requests.write(OpenSettings);
+                    }
+                })
+                .after(DialogSystems::Input),
+            );
+            app.update();
+            assert!(
+                !is_open(&mut app),
+                "round {round}: opened in the same frame"
+            );
+            app.update();
+            assert!(
+                is_open(&mut app),
+                "round {round}: not open in the next frame"
+            );
+        }
     }
 
     #[test]
