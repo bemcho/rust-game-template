@@ -1636,6 +1636,7 @@ whose types do not mix.
 | Rules (data) | `DriveRules` (`STOCK`), `Chassis`, `Build`, each with `validate` |
 | Tyre fit (no plugin) | `sample`, `Contact`, `heading` |
 | Body | `Wheeled`, `DriveInput`, `Ground`, `Wheeled::{step, advance, controls}` |
+| Autopilot | `Leg`, `autopilot`, `bend_limit`, `AutopilotRules` |
 | Wheels | `pose_wheel` |
 
 - **No plugin.** There is no system: the game calls the step each frame and keeps the keys, the
@@ -1656,6 +1657,11 @@ whose types do not mix.
   mask (0 to 1) and the world's half width. The car's centre stays `half_size - |half_extents|`
   inside the map. `collides` gets the posed hull and says whether it would stand in a solid; a
   turn that alone hits is dropped, and the step is retried straight.
+- **Autopilot.** It reads a leg as numbers (the direction to the next waypoint, whether the car
+  is backing off, the distance left, the waypoints ahead), so it works with any order follower
+  (`gt_path`'s `WaypointOrder` is one: call its `steer` first, since it may end the order, then
+  fill the `Leg`). The car eases off in a sharp corner, slows to the bend speed by each bend
+  within the lookahead at the braking rate, and brakes in time to stop at the target.
 
 ### `gt_surface`: procedural surfaces
 

@@ -10,5 +10,7 @@ mod plugin;
 mod rules;
 mod scalar;
 
-pub use plugin::{Contact, DriveInput, Ground, Wheeled, heading, pose_wheel, sample};
-pub use rules::{Build, Chassis, DriveRules};
+pub use plugin::{
+    Contact, DriveInput, Ground, Leg, Wheeled, autopilot, bend_limit, heading, pose_wheel, sample,
+};
+pub use rules::{AutopilotRules, Build, Chassis, DriveRules};

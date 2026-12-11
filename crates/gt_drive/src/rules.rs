@@ -161,6 +161,51 @@ impl Build {
     }
 }
 
+/// How the autopilot drives: its reverse, its braking and the bends it slows for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutopilotRules {
+    /// The throttle it backs away from an obstacle with: full, so the car clears its back-off
+    /// distance in about two seconds.
+    pub reverse: f32,
+    /// The deceleration assumed when planning the stop at the target, or the slowdown for a
+    /// bend, in m/s².
+    pub braking: f32,
+    /// Turns adding up to this much, in radians (0.35 is 20°), within `bend_span` of the route
+    /// make a bend the autopilot slows for.
+    pub bend_turn: f32,
+    /// The length of route over which a bend's turns add up, in metres.
+    pub bend_span: f32,
+    /// How far before a waypoint a vehicle turns onto the next leg: about where the order
+    /// follower passes it, in metres.
+    pub bend_lead: f32,
+}
+
+impl AutopilotRules {
+    /// The stock car's: a full-throttle reverse, 8 m/s² braking, a bend from 20° within 8 m.
+    pub const STOCK: Self = Self {
+        reverse: 1.0,
+        braking: 8.0,
+        bend_turn: 0.35,
+        bend_span: 8.0,
+        bend_lead: 5.0,
+    };
+
+    /// Whether every number makes sense; the error names the field.
+    pub fn validate(&self) -> Result<(), String> {
+        above_zero("autopilot.reverse", self.reverse)?;
+        above_zero("autopilot.braking", self.braking)?;
+        above_zero("autopilot.bend_turn", self.bend_turn)?;
+        above_zero("autopilot.bend_span", self.bend_span)?;
+        not_below_zero("autopilot.bend_lead", self.bend_lead)
+    }
+}
+
+impl Default for AutopilotRules {
+    fn default() -> Self {
+        Self::STOCK
+    }
+}
+
 fn finite(name: &str, value: f32) -> Result<(), String> {
     if value.is_finite() {
         Ok(())
@@ -312,6 +357,39 @@ mod tests {
             chassis
                 .validate()
                 .is_err_and(|e| e.contains("chassis.tires"))
+        );
+    }
+
+    #[test]
+    fn autopilot_stock_is_the_cars_numbers() {
+        let stock = AutopilotRules::STOCK;
+        assert_eq!(stock.reverse, 1.0);
+        assert_eq!(stock.braking, 8.0);
+        assert_eq!(stock.bend_turn, 0.35);
+        assert_eq!(stock.bend_span, 8.0);
+        assert_eq!(stock.bend_lead, 5.0);
+        assert_eq!(AutopilotRules::default(), stock);
+        assert_eq!(stock.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_bad_autopilot_rule_names_its_field() {
+        let rules = AutopilotRules {
+            braking: 0.0,
+            ..AutopilotRules::STOCK
+        };
+        assert_eq!(
+            rules.validate(),
+            Err("autopilot.braking must be above 0, not 0".to_string())
+        );
+        let rules = AutopilotRules {
+            bend_lead: f32::NAN,
+            ..AutopilotRules::STOCK
+        };
+        assert!(
+            rules
+                .validate()
+                .is_err_and(|e| e.contains("autopilot.bend_lead"))
         );
     }
 

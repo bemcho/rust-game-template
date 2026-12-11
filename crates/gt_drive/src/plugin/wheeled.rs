@@ -12,7 +12,7 @@ use crate::rules::{Build, DriveRules};
 use crate::scalar::{freefall, response};
 
 /// The way a hull faces in its own space.
-const FORWARD: Vec3 = Vec3::Z;
+pub(super) const FORWARD: Vec3 = Vec3::Z;
 /// How fast the throttle pedal follows the driver, as a rate per second.
 const THROTTLE_RESPONSE: f32 = 9.0;
 /// How fast the speed follows its target while the driver holds a pedal, as a rate per second.
