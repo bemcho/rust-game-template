@@ -1629,6 +1629,23 @@ whose types do not mix.
   gate it on the running state); `clear_blasts` where its world goes; the sound, for example
   `gt_synth::boom` on its own `Blast` reader.
 
+### `gt_drive`: a wheeled body
+
+| | |
+|---|---|
+| Rules (data) | `DriveRules` (`STOCK`), `Chassis`, `Build`, each with `validate` |
+| Tyre fit (no plugin) | `sample`, `Contact`, `heading` |
+| Wheels | `pose_wheel` |
+
+- **No plugin.** There is no system: the game calls the step each frame and keeps the keys, the
+  driver, the camera and the solids.
+- **Numbers.** `DriveRules::STOCK` is a 16 m/s all-terrain car (24 on a road); `Chassis` is the
+  model's measurement (scale, wheelbase, hull, tyre points, wheel travel) and has no default.
+  `validate` names the field it refuses.
+- **The tyre fit.** `sample` stands a hull on a height function: it pitches and banks to the four
+  tyres, rides high enough to clear the crests between the axles, and leaves each wheel the
+  suspension travel the hull's height does not use (`Contact::suspension`).
+
 ### `gt_surface`: procedural surfaces
 
 | | |
