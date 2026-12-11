@@ -25,9 +25,10 @@ pub use clock::Clock;
 pub use fog::{FOG_EXTRA, FOG_SOURCES, FogLaw, FogLook};
 pub use light::{SkyLight, SkyLook};
 pub use plugin::{
-    Atmos, AtmosPlugin, AtmosSystems, ClockRate, SkyCamera, SkyMoon, SkySun, Weather, Wind,
-    WindBend, WindBuffer, WorldClock, advance_clock, bend_wind, blow_wind, light_the_sky,
-    moon_light, prepare_wind_buffer, sky_atmosphere, start_clock, sun_light,
+    Atmos, AtmosPlugin, AtmosSystems, ClockRate, DenseFog, FogField, FogFragment, FogOverlay,
+    FogPass, GroundFog, SkyCamera, SkyMoon, SkySun, ViewGround, Weather, Wind, WindBend,
+    WindBuffer, WorldClock, advance_clock, bend_wind, blow_wind, clear_ground_fog, feed_ground_fog,
+    light_the_sky, moon_light, prepare_wind_buffer, sky_atmosphere, start_clock, sun_light,
 };
 pub use shaders::{SHADER_MODULES, ShaderModule};
 pub use sun::SunPath;

@@ -3,10 +3,16 @@
 //! that spawn the sky. The logic is in the std modules.
 
 mod bend;
+mod feed;
+mod fog_component;
 #[cfg(test)]
 mod glam_order;
 
 pub use bend::{WindBend, WindBuffer, bend_wind, prepare_wind_buffer};
+pub use feed::feed_ground_fog;
+pub use fog_component::{
+    DenseFog, FogField, FogFragment, FogOverlay, FogPass, GroundFog, ViewGround, clear_ground_fog,
+};
 
 use bevy::camera::Exposure;
 use bevy::light::atmosphere::ScatteringMedium;
@@ -154,6 +160,9 @@ pub struct AtmosPlugin {
     pub atmos: Atmos,
     /// How far the wind bends the plants; `None` (the default) keeps no wind buffer.
     pub plant_wind: Option<WindBend>,
+    /// The ground fog and cloud pass: `None` (the default) keeps none, and the feed does
+    /// not run.
+    pub fog: Option<FogPass>,
 }
 
 impl AtmosPlugin {
@@ -161,6 +170,7 @@ impl AtmosPlugin {
         Self {
             atmos,
             plant_wind: None,
+            fog: None,
         }
     }
 }
@@ -169,6 +179,11 @@ impl Plugin for AtmosPlugin {
     fn build(&self, app: &mut App) {
         if let Err(error) = self.atmos.validate() {
             panic!("{error}");
+        }
+        if let Some(pass) = self.fog
+            && let Err(error) = pass.look.validate()
+        {
+            panic!("AtmosPlugin.fog.{error}");
         }
         app.insert_resource(self.atmos)
             .init_resource::<ClockRate>()
@@ -182,6 +197,17 @@ impl Plugin for AtmosPlugin {
                     .chain()
                     .in_set(AtmosSystems::Sky),
             );
+        if self.fog.is_some() {
+            app.init_resource::<DenseFog>()
+                .init_resource::<ViewGround>()
+                .configure_sets(
+                    Update,
+                    AtmosSystems::Fog
+                        .after(AtmosSystems::Sky)
+                        .run_if(resource_exists::<WorldClock>),
+                )
+                .add_systems(Update, feed_ground_fog.in_set(AtmosSystems::Fog));
+        }
         if let Some(bend) = self.plant_wind {
             load_shader_library!(app, "plugin/fog/bend.wesl");
             app.insert_resource(bend)
@@ -314,6 +340,10 @@ pub enum AtmosSystems {
     /// running while the game is paused, so the plants' motion settles to none; gate it
     /// with your own state if you want it still.
     Bend,
+    /// In `Update`, when `AtmosPlugin::fog` is set: feeds every [`GroundFog`] on a
+    /// [`SkyCamera`] after [`AtmosSystems::Sky`], once [`WorldClock`] exists. Gate it with
+    /// your pause, and order your own feeds of the game's lanes before it.
+    Fog,
 }
 
 /// Starts the clock at [`Atmos::start_hour`] and the weather and the wind with it. Run it
@@ -453,6 +483,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
 
     use super::*;
+    use crate::fog::FogLook;
     use crate::wind::velocity as wind_velocity;
 
     const FRAME: Duration = Duration::from_nanos(16_666_667);
@@ -861,6 +892,69 @@ mod tests {
             shader.import_path,
             ShaderImport::Custom(module.import.into())
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "AtmosPlugin.fog.look")]
+    fn a_bad_fog_look_panics_with_its_name() {
+        let pass = FogPass {
+            fragment: FogFragment::Default,
+            look: FogLook {
+                field_extent: 0.0,
+                ..FogLook::default()
+            },
+        };
+        App::new().add_plugins(AtmosPlugin {
+            fog: Some(pass),
+            ..AtmosPlugin::new(Atmos::default())
+        });
+    }
+
+    #[test]
+    fn the_feed_runs_in_the_fog_set_after_the_sky_only_when_asked() {
+        let pass = FogPass {
+            fragment: FogFragment::Default,
+            look: FogLook::default(),
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
+            .add_plugins(AtmosPlugin {
+                fog: Some(pass),
+                ..AtmosPlugin::new(Atmos::default())
+            });
+        assert!(app.world().get_resource::<DenseFog>().is_some());
+        assert_eq!(*app.world().resource::<ViewGround>(), ViewGround(None));
+        let camera = app
+            .world_mut()
+            .spawn((
+                GroundFog::default(),
+                Transform::from_xyz(0.0, 2.0, 0.0),
+                Exposure { ev100: 13.0 },
+                SkyCamera,
+            ))
+            .id();
+        app.world_mut()
+            .run_system_once(start_clock)
+            .expect("start_clock runs");
+        app.update();
+        let fog = |app: &App| *app.world().get::<GroundFog>(camera).expect("a fog");
+        assert_eq!(fog(&app), GroundFog::default(), "no view ground: nothing");
+
+        app.insert_resource(ViewGround(Some(0.0)));
+        app.update();
+        let weather = *app.world().resource::<Weather>();
+        let clock = *app.world().resource::<WorldClock>();
+        let expected = Atmos::default().fog.tendency(weather.fog, clock.hour());
+        assert_eq!(fog(&app).weather, Vec4::new(expected, 1.0, 0.0, 0.0));
+        assert!(
+            fog(&app).ambient.x > 0.0,
+            "lit by the sky after the sky ran"
+        );
+
+        let plain = headless();
+        assert!(plain.world().get_resource::<DenseFog>().is_none());
+        assert!(plain.world().get_resource::<ViewGround>().is_none());
     }
 
     #[test]

@@ -1552,10 +1552,10 @@ whose types do not mix.
 | | |
 |---|---|
 | Logic | `Clock`, `SunPath`, `Climate`, `Sky`, `Conditions`, `GroundWater`, `Ramp`, `level`, `SkyLight`, `SkyLook`, `gust`, `wind_velocity`, `wind_strength`, `GUST_SLOT`, `FULL_BEND`, `WEEK`, `FogLaw` (`DEFAULT`, `night_fog`, `tendency`, `cloud_cover`, `overview_fade`, `sky_light`, `drift`, `extinction`, `validate`), `FogLook` (`shape`, `settled`, `validate`), `FOG_SOURCES`, `FOG_EXTRA`, `wind_bend` |
-| Plugin | `AtmosPlugin::new(Atmos)`; `plant_wind: Option<WindBend>` (`None`); no flags |
-| Resources | `Atmos` (the numbers), `WorldClock`, `Weather`, `Wind`, `ClockRate`; with `plant_wind`: `WindBend`, `WindBuffer` |
-| Components | `SkySun`, `SkyMoon`, `SkyCamera` |
-| Hooks | `AtmosSystems::Sky` (`advance_clock`, `blow_wind`, `light_the_sky`, chained), `AtmosSystems::Prepare` (`prepare_wind_buffer`, `Startup`) and `AtmosSystems::Bend` (`bend_wind`, after `Sky`), `start_clock`, the bundles `sun_light`, `moon_light`, `sky_atmosphere`; `SHADER_MODULES`, `ShaderModule` (the WESL library: `gt_atmos::plugin::fog::bend`) |
+| Plugin | `AtmosPlugin::new(Atmos)`; `plant_wind: Option<WindBend>` (`None`), `fog: Option<FogPass>` (`None`: `FogPass { fragment: FogFragment, look: FogLook }`); no flags |
+| Resources | `Atmos` (the numbers), `WorldClock`, `Weather`, `Wind`, `ClockRate`; with `plant_wind`: `WindBend`, `WindBuffer`; with `fog`: `DenseFog`, `ViewGround` (the game's inputs); the game inserts `FogField`, `FogOverlay` (images the pass will read) |
+| Components | `SkySun`, `SkyMoon`, `SkyCamera`, `GroundFog` (`new(&FogLook)`, `clear_ground_fog`) |
+| Hooks | `AtmosSystems::Sky` (`advance_clock`, `blow_wind`, `light_the_sky`, chained), `AtmosSystems::Prepare` (`prepare_wind_buffer`, `Startup`) and `AtmosSystems::Bend` (`bend_wind`, after `Sky`), `AtmosSystems::Fog` (`feed_ground_fog`, after `Sky`), `start_clock`, the bundles `sun_light`, `moon_light`, `sky_atmosphere`; `SHADER_MODULES`, `ShaderModule` (the WESL library: `gt_atmos::plugin::fog::bend`) |
 
 - **Starting.** Add `start_clock` to `OnEnter` of your playing state and spawn the
   sky there (`sky_atmosphere`, `sun_light`, `moon_light`, your components beside
@@ -1590,6 +1590,20 @@ whose types do not mix.
   gt_atmos::plugin::fog::bend::bent;`, a `mat4x4` world matrix, the local position, the
   wind `vec4` and the game's `fold`; the library is embedded, so an edit needs a rebuild).
   A game's offline shader test serves the module from `SHADER_MODULES`.
+- **The ground fog's component and feed.** `GroundFog` is the per-camera uniform, seventeen
+  `vec4`s (272 bytes): `field`, `weather`, `shape`, `wind`, `ambient`, `clear_box`, `clouds`,
+  `settled`, `source_look`, `sources` (`FOG_SOURCES`) and `extra` (`FOG_EXTRA`, the game's
+  lanes, never read). Spawn it on a `SkyCamera` as `GroundFog::new(&look)` (the lanes the look
+  fixes). With `AtmosPlugin::fog` set, `feed_ground_fog` in `AtmosSystems::Fog` (after `Sky`,
+  once `WorldClock` exists) writes `weather` (the tendency and the overview fade), `clouds`,
+  the drift into `wind`, `ambient` (the sky light times the camera's exposure over pi),
+  `sources` and `source_look` from `DenseFog` (the game writes the nearest sources). The game
+  writes `ViewGround(Some(height))` each frame, the ground under the view: with `None`
+  nothing is written. A camera without `SkyCamera` is left alone. `clear_ground_fog(&mut
+  fog)` zeroes the extinction of both layers, the clouds and the sources for an interior (the
+  game clears its own `extra` lanes); take the `SkyCamera` marker off the camera too. Order
+  your own feed of the `extra` lanes `.before(AtmosSystems::Fog)`. `FogPass::look` is
+  validated at build (`AtmosPlugin.fog.look.<field>`); the pass itself is not in the crate yet.
 - **The sky's light.** `light_the_sky` places the two lights, hands shadows to
   whichever is up and sets the exposure and the distance fog's colours of every
   camera marked `SkyCamera`. Take the marker off a camera to fix its exposure and
