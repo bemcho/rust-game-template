@@ -10,5 +10,5 @@ mod plugin;
 mod rules;
 mod scalar;
 
-pub use plugin::{Contact, heading, pose_wheel, sample};
+pub use plugin::{Contact, DriveInput, Ground, Wheeled, heading, pose_wheel, sample};
 pub use rules::{Build, Chassis, DriveRules};

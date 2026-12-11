@@ -1635,6 +1635,7 @@ whose types do not mix.
 |---|---|
 | Rules (data) | `DriveRules` (`STOCK`), `Chassis`, `Build`, each with `validate` |
 | Tyre fit (no plugin) | `sample`, `Contact`, `heading` |
+| Body | `Wheeled`, `DriveInput`, `Ground`, `Wheeled::{step, advance, controls}` |
 | Wheels | `pose_wheel` |
 
 - **No plugin.** There is no system: the game calls the step each frame and keeps the keys, the
@@ -1645,6 +1646,16 @@ whose types do not mix.
 - **The tyre fit.** `sample` stands a hull on a height function: it pitches and banks to the four
   tyres, rides high enough to clear the crests between the axles, and leaves each wheel the
   suspension travel the hull's height does not use (`Contact::suspension`).
+- **The step.** One sub-step is a pure function of the state (`Wheeled`), the pose, the ground,
+  the input and `collides`: it reads no clock and no random number. It applies traction (the
+  throttle, the ford's slower top speed, the road's faster one, the steering by wheelbase), no
+  climbing a bank steeper than `max_grip_grade` and a slide down it, then the move, the free fall
+  and the landing. `advance` is the loop a frame needs: it sizes the sub-steps so the hull never
+  carries further than `max_step_travel` in one, and returns the turn they added up to.
+- **The ground.** A `Ground` is closures the game owns: the height, the water's depth, the road
+  mask (0 to 1) and the world's half width. The car's centre stays `half_size - |half_extents|`
+  inside the map. `collides` gets the posed hull and says whether it would stand in a solid; a
+  turn that alone hits is dropped, and the step is retried straight.
 
 ### `gt_surface`: procedural surfaces
 

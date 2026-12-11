@@ -1,20 +1,12 @@
 //! Two small laws the motor shares with every walker.
 
 /// The share of the way to a target that a rate closes in `dt` seconds: `1 - e^(-rate * dt)`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the body that uses it arrives in the next commit")
-)]
 pub(crate) fn response(rate: f32, dt: f32) -> f32 {
     -(-rate * dt).exp_m1()
 }
 
 /// A fall under `gravity` for `dt` seconds from height `y` at vertical speed `vy`: the new
 /// height and speed.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the body that uses it arrives in the next commit")
-)]
 pub(crate) fn freefall(y: f32, vy: f32, gravity: f32, dt: f32) -> (f32, f32) {
     (y + (vy - 0.5 * gravity * dt) * dt, vy - gravity * dt)
 }
