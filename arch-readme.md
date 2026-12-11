@@ -462,13 +462,12 @@ faster per query, and the two can differ in the last bit on the same function
   nothing; a mute of the game's own gates `MenuSoundSystems` (`Update`). One cue
   at a time (a new one cuts the old), the last move of a frame wins, and nothing
   plays from before the plugin's first frame or without `MenuSounds`.
-- The Controls tab is listed only when the game declares an action: with
-  `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
-  Its panel is capped to the window's height: the tabs, Apply, Back and the
-  note keep their room, and only the action groups and Reset all can scroll.
-  Wheel or trackpad turns over the list move it; keyboard navigation reveals
-  the selected row. A list that fits retains its original height and spacing
-  with no scroll gutter. Other tabs retain their original layout.
+- The Controls tab appears when the game declares an action. The Controls and
+  Game tabs cap the panel to the window's height. The tabs, Apply, Back and the
+  note keep their room while the action groups and Reset all, or the game
+  choices, scroll. Wheel or trackpad turns over the list move it, and keyboard
+  navigation reveals the selected row. A list that fits keeps its natural
+  height and spacing with no scroll gutter.
 - A click is the primary button (or a touch) pressed and released on the same
   part of a button (its text, or its bare area), and acts on the release. The
   screen blocks the pointer from what is behind it.

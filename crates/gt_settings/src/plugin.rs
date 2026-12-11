@@ -99,7 +99,9 @@ impl GameRows {
     pub fn register_game_row(&mut self, row: GameRow) -> Result<(), String> {
         let key = &row.key;
         if !is_file_key(key) {
-            return Err(format!("invalid game settings key {key:?}"));
+            return Err(format!(
+                "game settings key {key:?} must be nonempty and contain no `=`, `#` or whitespace"
+            ));
         }
         if self.0.iter().any(|known| known.key == *key) {
             return Err(format!("game settings row {key:?} is already registered"));
@@ -117,9 +119,14 @@ impl GameRows {
                     "game settings row {key:?} has a choice without a label"
                 ));
             }
-            if value.contains(['#', '\n']) || value.trim() != value {
+            if value.contains(['#', '\n']) {
                 return Err(format!(
-                    "game settings row {key:?} cannot store choice {value:?}"
+                    "game settings row {key:?} choice {value:?} must not contain `#` or a newline"
+                ));
+            }
+            if value.trim() != value {
+                return Err(format!(
+                    "game settings row {key:?} choice {value:?} must not have surrounding whitespace"
                 ));
             }
             if !values.insert(value) {
