@@ -7,10 +7,11 @@ use bevy::ecs::entity_disabling::Disabled;
 use bevy::ecs::query::Allow;
 use bevy::ecs::system::SystemParam;
 use bevy::input::keyboard::KeyboardInput;
+use bevy::input::mouse::MouseScrollPixelsPerLine;
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus, InputFocusSystems};
 use bevy::prelude::*;
-use bevy::ui::FocusPolicy;
+use bevy::ui::{FocusPolicy, UiGlobalTransform, UiSystems};
 use bevy::window::{Monitor, OnMonitor, PrimaryMonitor, PrimaryWindow};
 
 use super::dialog::DialogSystems;
@@ -198,10 +199,15 @@ enum Target {
 struct Screen<A: Send + Sync + 'static> {
     menu: Menu<A, Binding>,
     root: Entity,
+    panel: Entity,
     /// Holds the tabs and the rows, drawn again when the menu changed.
     body: Entity,
     /// The line under the rows.
     note: Entity,
+    /// The Controls viewport, whose offset survives a redraw of the rows.
+    viewport: Option<Entity>,
+    /// A keyboard input (not mouse hover or wheel) wants its row in view.
+    reveal_selected: bool,
     /// Set in the frame the screen opens: the press that opened it is not for it.
     just_opened: bool,
     /// False while a layer over the screen holds the input focus.
@@ -295,7 +301,8 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: Sc
                     .chain()
                     .after(open_screen::<A>),
             ),
-        );
+        )
+        .add_systems(PostUpdate, reveal_selected::<A>.after(UiSystems::Layout));
 }
 
 fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
@@ -329,15 +336,18 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     }
     let previous_focus = focus.as_ref().and_then(|focus| focus.get());
     let screen = SettingsScreen { previous_focus };
-    let (root, body, note) = spawn_panel(&mut commands, screen, &style);
+    let (root, panel, body, note) = spawn_panel(&mut commands, screen, &style);
     if let Some(focus) = &mut focus {
         focus.set(root, FocusCause::Navigated);
     }
     commands.insert_resource(Screen {
         menu,
         root,
+        panel,
         body,
         note,
+        viewport: None,
+        reveal_selected: false,
         just_opened: true,
         has_keys: true,
         capture: None,
@@ -466,6 +476,7 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         };
         screen.capture = None;
         screen.redraw = true;
+        screen.reveal_selected = true;
         let effects = screen.menu.captured(binding);
         carry_out(screen, effects, &mut outbox, &mut commands);
         return;
@@ -488,11 +499,13 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
     } else {
         Vec::new()
     };
+    screen.reveal_selected |= !typed.is_empty();
     let inputs = typed
         .into_iter()
         .chain(clicked.into_iter().flat_map(Target::inputs));
     for input in inputs {
         screen.redraw = true;
+        screen.reveal_selected |= matches!(input, MenuInput::Tab(_) | MenuInput::Row(_));
         let before = screen.menu.focus();
         let effects = screen.menu.input(input);
         outbox.focus_moved(before, screen.menu.focus());
@@ -679,6 +692,8 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     style: Res<ScreenStyle>,
     pending: Option<Res<PendingDisplay>>,
     mut texts: Query<&mut Text>,
+    mut nodes: Query<&mut Node>,
+    scrolls: Query<&ScrollPosition>,
     mut commands: Commands,
 ) {
     let Some(mut screen) = screen else {
@@ -699,16 +714,42 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         return;
     }
     let menu = &screen.menu;
+    let controls = menu.tab() == Tab::Controls && !screen.confirming;
+    // Only Controls is capped to the window. The body and then the list
+    // shrink to the available height, leaving padding, tabs, note and the
+    // two closing buttons their natural sizes.
+    if let Ok(mut panel) = nodes.get_mut(screen.panel) {
+        panel.max_height = if controls { percent(100) } else { Val::Auto };
+    }
+    if let Ok(mut body) = nodes.get_mut(screen.body) {
+        body.min_height = if controls { px(0) } else { Val::Auto };
+    }
+    if let Ok(mut note) = nodes.get_mut(screen.note) {
+        note.flex_shrink = if controls { 0.0 } else { 1.0 };
+    }
+    let offset = screen
+        .viewport
+        .and_then(|viewport| scrolls.get(viewport).ok())
+        .cloned()
+        .unwrap_or_default();
+    let mut viewport = None;
     commands
         .entity(screen.body)
         .despawn_children()
         .with_children(|body| {
-            spawn_tabs(body, &menu.tabs(), menu.tab(), &style, hover);
+            spawn_tabs(body, &menu.tabs(), menu.tab(), &style, hover, controls);
             let selected = menu.selected();
-            for (index, row) in menu.rows().into_iter().enumerate() {
-                spawn_row(body, index, row, index == selected, &style, hover);
+            let rows = menu.rows();
+            if controls {
+                viewport = Some(spawn_controls(body, rows, selected, &style, hover, offset));
+            } else {
+                for (index, row) in rows.into_iter().enumerate() {
+                    spawn_row(body, index, row, index == selected, &style, hover);
+                }
             }
         });
+    screen.reveal_selected |= viewport.is_some() && screen.viewport.is_none();
+    screen.viewport = viewport;
 }
 
 /// The capture prompt, the confirm countdown, or what the last input has to
@@ -728,13 +769,14 @@ fn note<A: Copy + Eq + Send + Sync + 'static>(
     }
 }
 
-/// A full-screen root with the panel in its middle; returns the root, the body
-/// and the note line.
+/// A full-screen root with the panel in its middle; returns the root, panel,
+/// body and note line.
 fn spawn_panel(
     commands: &mut Commands,
     screen: SettingsScreen,
     style: &ScreenStyle,
-) -> (Entity, Entity, Entity) {
+) -> (Entity, Entity, Entity, Entity) {
+    let mut panel_entity = Entity::PLACEHOLDER;
     let mut body = Entity::PLACEHOLDER;
     let mut note = Entity::PLACEHOLDER;
     let root = Node {
@@ -771,14 +813,16 @@ fn spawn_panel(
     stop_pointer_events(&mut root);
     let root = root
         .with_children(|root| {
-            root.spawn((panel, blocks, BackgroundColor(style.panel)))
+            panel_entity = root
+                .spawn((panel, blocks, BackgroundColor(style.panel)))
                 .with_children(|panel| {
                     body = panel.spawn(column).id();
                     note = panel.spawn(label("", style.text, style)).id();
-                });
+                })
+                .id();
         })
         .id();
-    (root, body, note)
+    (root, panel_entity, body, note)
 }
 
 /// Stops the pointer events of everything inside `root`, after whatever is
@@ -851,8 +895,10 @@ fn spawn_tabs(
     shown: Tab,
     style: &ScreenStyle,
     hover: Hovering,
+    fixed: bool,
 ) {
     let line = Node {
+        flex_shrink: if fixed { 0.0 } else { 1.0 },
         column_gap: px(style.font_size),
         margin: UiRect::bottom(px(style.row_gap)),
         ..default()
@@ -887,6 +933,127 @@ fn spawn_tabs(
             ));
         }
     });
+}
+
+/// The controls, including Reset all, scroll at their natural height. The
+/// last two rows (Apply and Back) stay outside the viewport. Keeping the same
+/// row gap inside and between these columns preserves the short-list layout.
+fn spawn_controls(
+    body: &mut ChildSpawnerCommands,
+    rows: Vec<Row>,
+    selected: usize,
+    style: &ScreenStyle,
+    hover: Hovering,
+    offset: ScrollPosition,
+) -> Entity {
+    let column = Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: px(style.row_gap),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    let viewport = Node {
+        flex_direction: FlexDirection::Column,
+        overflow: Overflow::scroll_y(),
+        min_height: px(0),
+        ..default()
+    };
+    let list_len = rows.len() - 2;
+    let mut rows = rows.into_iter().enumerate();
+    let viewport = body
+        .spawn((viewport, offset, Pickable::default()))
+        .observe(scroll_controls)
+        .with_children(|viewport| {
+            viewport.spawn(column.clone()).with_children(|list| {
+                for (index, row) in rows.by_ref().take(list_len) {
+                    spawn_row(list, index, row, index == selected, style, hover);
+                }
+            });
+        })
+        .id();
+    body.spawn(column).with_children(|footer| {
+        for (index, row) in rows {
+            spawn_row(footer, index, row, index == selected, style, hover);
+        }
+    });
+    viewport
+}
+
+/// Wheel and trackpad events bubble from the row under the pointer to the
+/// viewport, not from the tabs or footer. Bevy lays out the scroll in pixels.
+fn scroll_controls(
+    mut event: On<PointerScroll>,
+    mut viewports: Query<(&ComputedNode, &mut ScrollPosition)>,
+    conversion: Res<MouseScrollPixelsPerLine>,
+) {
+    let Ok((node, mut scroll)) = viewports.get_mut(event.entity) else {
+        return;
+    };
+    event.propagate(false);
+    let limit = scroll_limit(node);
+    scroll.y = (scroll.y.clamp(0.0, limit) - event.to_pixels(&conversion).y).clamp(0.0, limit);
+}
+
+fn scroll_limit(node: &ComputedNode) -> f32 {
+    ((node.content_size().y - node.size().y) * node.inverse_scale_factor).max(0.0)
+}
+
+/// After layout the new selected row has its real height and position, even
+/// with a custom font or a note that has changed the available viewport.
+/// Adjust only after an input that selects by key (or clicks a row), so a
+/// wheel turn can browse freely without snapping back to the selected row.
+/// Bevy applies this offset at the next layout.
+fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
+    screen: Option<ResMut<Screen<A>>>,
+    mut viewports: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition)>,
+    rows: Query<(Entity, &Target, &ComputedNode, &UiGlobalTransform)>,
+    parents: Query<&ChildOf>,
+) {
+    let Some(mut screen) = screen else {
+        return;
+    };
+    let reveal = std::mem::take(&mut screen.reveal_selected);
+    let Some(viewport) = screen.viewport else {
+        return;
+    };
+    let Ok((node, transform, mut scroll)) = viewports.get_mut(viewport) else {
+        return;
+    };
+    // A resize can shrink the scroll range; do not leave a stale offset.
+    let limit = scroll_limit(node);
+    let clamped = scroll.y.clamp(0.0, limit);
+    if scroll.y != clamped {
+        scroll.y = clamped;
+    }
+    if !reveal {
+        return;
+    }
+    for (entity, target, row, row_transform) in &rows {
+        if *target != Target::Row(screen.menu.selected()) {
+            continue;
+        }
+        if !parents
+            .iter_ancestors::<ChildOf>(entity)
+            .any(|entity| entity == viewport)
+        {
+            return;
+        }
+        let view_top = transform.translation.y - node.size().y / 2.0;
+        let view_bottom = transform.translation.y + node.size().y / 2.0;
+        let row_top = row_transform.translation.y - row.size().y / 2.0;
+        let row_bottom = row_transform.translation.y + row.size().y / 2.0;
+        let delta = if row_top < view_top {
+            row_top - view_top
+        } else {
+            (row_bottom - view_bottom).max(0.0)
+        };
+        let offset =
+            ((node.scroll_position.y + delta) * node.inverse_scale_factor).clamp(0.0, limit);
+        if scroll.y != offset {
+            scroll.y = offset;
+        }
+        return;
+    }
 }
 
 /// A row: its label, and on the right a value between arrows, or a binding
@@ -1100,9 +1267,19 @@ mod tests {
     /// The screen in a 1280x720 window with a camera, UI layout and picking,
     /// headless: what `DefaultPlugins` gives it, without winit and a renderer.
     fn pointer_app(scratch: &Scratch) -> App {
+        pointer_app_with(
+            plugin_for_test(scratch).screen(ScreenStyle::default()),
+            uvec2(1280, 720),
+        )
+    }
+
+    fn pointer_app_with<A: Copy + Eq + std::hash::Hash + Send + Sync + 'static>(
+        plugin: SettingsPlugin<A>,
+        size: UVec2,
+    ) -> App {
         let window = WindowPlugin {
             primary_window: Some(Window {
-                resolution: (1280, 720).into(),
+                resolution: (size.x, size.y).into(),
                 ..default()
             }),
             exit_condition: ExitCondition::DontExit,
@@ -1123,10 +1300,10 @@ mod tests {
             UiPlugin,
             DefaultPickingPlugins,
         ))
-        .add_plugins(plugin_for_test(scratch).screen(ScreenStyle::default()));
+        .add_plugins(plugin);
         // The size of its window, which the renderer would tell it.
         let target_info = Some(RenderTargetInfo {
-            physical_size: uvec2(1280, 720),
+            physical_size: size,
             scale_factor: 1.0,
         });
         app.world_mut().spawn(Camera {
@@ -1195,6 +1372,230 @@ mod tests {
         let entity = button(app, target);
         let transform = app.world().get::<UiGlobalTransform>(entity);
         transform.expect("laid out").translation
+    }
+
+    /// Three groups of nine actions, as in a game with a long Controls tab.
+    fn long_controls(scratch: &Scratch, size: UVec2) -> App {
+        let mut plugin = SettingsPlugin::new("test-game")
+            .file(scratch.file())
+            .defaults(crate::values::Defaults {
+                display: DisplaySettings {
+                    size: PixelSize {
+                        width: size.x,
+                        height: size.y,
+                    },
+                    ..default()
+                },
+                ..default()
+            })
+            .screen(ScreenStyle::default());
+        let keys = [
+            KeyCode::KeyA,
+            KeyCode::KeyB,
+            KeyCode::KeyC,
+            KeyCode::KeyD,
+            KeyCode::KeyE,
+            KeyCode::KeyF,
+            KeyCode::KeyG,
+            KeyCode::KeyH,
+            KeyCode::KeyI,
+        ];
+        for (group, label) in ["On foot", "View", "In a vehicle"].into_iter().enumerate() {
+            for (i, key) in keys.into_iter().enumerate() {
+                let action = group * keys.len() + i;
+                plugin = plugin.action_in(
+                    label,
+                    &format!("action.{action}"),
+                    action,
+                    Binding::Key(key),
+                );
+            }
+        }
+        let mut app = pointer_app_with(plugin, size);
+        open(&mut app);
+        click(&mut app, Target::Tab(Tab::Controls));
+        app
+    }
+
+    fn bounds(app: &App, entity: Entity) -> Rect {
+        let world = app.world();
+        let node = world.get::<ComputedNode>(entity).expect("laid out");
+        let transform = world.get::<UiGlobalTransform>(entity).expect("laid out");
+        assert!(
+            node.size().x > 0.0 && node.size().y > 0.0,
+            "{entity}: {node:?}"
+        );
+        Rect::from_center_size(transform.translation, node.size())
+    }
+
+    fn button_bounds(app: &mut App, target: Target) -> Rect {
+        let entity = button(app, target);
+        bounds(app, entity)
+    }
+
+    fn controls_viewport(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        let mut nodes = world.query::<(Entity, &Node)>();
+        nodes
+            .iter(world)
+            .find_map(|(entity, node)| (node.overflow == Overflow::scroll_y()).then_some(entity))
+            .expect("scrolling controls list")
+    }
+
+    fn scroll_y(app: &mut App) -> f32 {
+        let viewport = controls_viewport(app);
+        app.world().get::<ScrollPosition>(viewport).unwrap().y
+    }
+
+    #[test]
+    fn long_controls_keeps_fixed_parts_inside_both_window_sizes() {
+        for size in [uvec2(1280, 720), uvec2(640, 360)] {
+            let scratch = Scratch::new(&format!("long_controls_keeps_fixed_parts_inside_{size}"));
+            let mut app = long_controls(&scratch, size);
+            for target in Tab::ALL
+                .into_iter()
+                .map(Target::Tab)
+                .chain([Target::Row(31), Target::Row(32)])
+            {
+                let rect = button_bounds(&mut app, target);
+                assert!(
+                    rect.min.cmpge(Vec2::ZERO).all() && rect.max.cmple(size.as_vec2()).all(),
+                    "{size}: {target:?} is outside the window: {rect:?}"
+                );
+            }
+            let panel = app.world().resource::<Screen<usize>>().body;
+            let panel = app.world().get::<ChildOf>(panel).unwrap().parent();
+            let rect = bounds(&app, panel);
+            assert!(rect.min.cmpge(Vec2::ZERO).all() && rect.max.cmple(size.as_vec2()).all());
+            let viewport = controls_viewport(&mut app);
+            let view = bounds(&app, viewport);
+            let tabs = button_bounds(&mut app, Target::Tab(Tab::Controls));
+            let apply = button_bounds(&mut app, Target::Row(31));
+            assert!(tabs.max.y <= view.min.y && view.max.y <= apply.min.y);
+            let computed = app.world().get::<ComputedNode>(viewport).unwrap();
+            assert!(computed.content_size().y > computed.size().y);
+            // The capture prompt also has room, and Apply really is reachable.
+            tap(&mut app, KeyCode::Enter);
+            let note = app.world().resource::<Screen<usize>>().note;
+            let note = bounds(&app, note);
+            assert!(note.min.cmpge(Vec2::ZERO).all() && note.max.cmple(size.as_vec2()).all());
+            tap(&mut app, KeyCode::KeyZ);
+            assert!(shows(&mut app, "Z"));
+            let apply = centre(&mut app, Target::Row(31));
+            press_and_release(&mut app, apply);
+            app.update();
+            assert_eq!(
+                app.world().resource::<Bindings<usize>>().binding(0),
+                Binding::Key(KeyCode::KeyZ)
+            );
+            assert!(is_open(&mut app));
+            let back = centre(&mut app, Target::Row(32));
+            press_and_release(&mut app, back);
+            assert!(!is_open(&mut app));
+        }
+    }
+
+    fn assert_selected_visible(app: &mut App) {
+        let selected = app.world().resource::<Screen<usize>>().menu.selected();
+        // Apply and Back are fixed, not in the scrolling list.
+        if selected >= 31 {
+            return;
+        }
+        let viewport = controls_viewport(app);
+        let view = bounds(app, viewport);
+        let row = button_bounds(app, Target::Row(selected));
+        assert!(
+            row.min.y >= view.min.y - 1.0 && row.max.y <= view.max.y + 1.0,
+            "row {selected}: {row:?} is outside {view:?}"
+        );
+    }
+
+    #[test]
+    fn long_controls_keyboard_follows_selection_down_and_up() {
+        let scratch = Scratch::new("long_controls_keyboard_follows_selection_down_and_up");
+        for size in [uvec2(1280, 720), uvec2(640, 360)] {
+            let mut app = long_controls(&scratch, size);
+            assert_selected_visible(&mut app);
+            // Down through the actions, skipping headers, to Reset all.
+            for _ in 0..27 {
+                tap(&mut app, KeyCode::ArrowDown);
+                assert_selected_visible(&mut app);
+            }
+            let bottom_offset = scroll_y(&mut app);
+            assert!(bottom_offset > 0.0);
+            assert_eq!(app.world().resource::<Screen<usize>>().menu.selected(), 30);
+            // Across the fixed buttons and back to the list.
+            for key in [
+                KeyCode::ArrowDown,
+                KeyCode::ArrowDown,
+                KeyCode::ArrowUp,
+                KeyCode::ArrowUp,
+            ] {
+                tap(&mut app, key);
+                assert_selected_visible(&mut app);
+            }
+            for _ in 0..27 {
+                tap(&mut app, KeyCode::ArrowUp);
+                assert_selected_visible(&mut app);
+            }
+            assert_eq!(app.world().resource::<Screen<usize>>().menu.selected(), 1);
+            assert!(scroll_y(&mut app) < bottom_offset);
+        }
+    }
+
+    #[test]
+    fn long_controls_wheel_moves_only_the_list_and_survives_redraw() {
+        let scratch = Scratch::new("long_controls_wheel_moves_only_the_list_and_survives_redraw");
+        for size in [uvec2(1280, 720), uvec2(640, 360)] {
+            let mut app = long_controls(&scratch, size);
+            watch_window(&mut app);
+            let tabs = button_bounds(&mut app, Target::Tab(Tab::Controls));
+            let apply = button_bounds(&mut app, Target::Row(31));
+            let first = button_bounds(&mut app, Target::Row(1));
+            move_to(&mut app, first.center());
+            scroll(&mut app, -4.0);
+            let offset = scroll_y(&mut app);
+            assert!(offset > 0.0, "wheel over the list must scroll");
+            assert!(button_bounds(&mut app, Target::Row(1)).min.y < first.min.y);
+            assert_eq!(button_bounds(&mut app, Target::Tab(Tab::Controls)), tabs);
+            assert_eq!(button_bounds(&mut app, Target::Row(31)), apply);
+            // Moving the pointer selects another row and rebuilds the contents.
+            let viewport = controls_viewport(&mut app);
+            let view = bounds(&app, viewport);
+            move_to(&mut app, view.center());
+            assert_eq!(scroll_y(&mut app), offset);
+            move_to(&mut app, apply.center());
+            scroll(&mut app, -2.0);
+            assert_eq!(scroll_y(&mut app), offset, "wheel over fixed buttons");
+            move_to(&mut app, view.center());
+            scroll(&mut app, 100.0);
+            assert_eq!(scroll_y(&mut app), 0.0);
+            assert_eq!(button_bounds(&mut app, Target::Row(1)), first);
+            assert!(heard_on_window(&app).is_empty());
+        }
+    }
+
+    #[test]
+    fn short_controls_list_does_not_scroll_or_leave_empty_space() {
+        let scratch = Scratch::new("short_controls_list_does_not_scroll_or_leave_empty_space");
+        let mut app = pointer_app(&scratch);
+        open(&mut app);
+        click(&mut app, Target::Tab(Tab::Controls));
+        let first = button_bounds(&mut app, Target::Row(0));
+        let last = button_bounds(&mut app, Target::Row(4)); // Reset all
+        let apply = button_bounds(&mut app, Target::Row(5));
+        let viewport = controls_viewport(&mut app);
+        let view = bounds(&app, viewport);
+        assert_eq!(view.min.y, first.min.y);
+        assert_eq!(view.max.y, last.max.y);
+        assert_eq!(apply.min.y - last.max.y, ScreenStyle::default().row_gap);
+        let computed = app.world().get::<ComputedNode>(viewport).unwrap();
+        assert_eq!(computed.size().y, computed.content_size().y);
+        assert_eq!(computed.scrollbar_size, Vec2::ZERO);
+        move_to(&mut app, first.center());
+        scroll(&mut app, -20.0);
+        assert_eq!(scroll_y(&mut app), 0.0);
+        assert_eq!(button_bounds(&mut app, Target::Row(0)), first);
     }
 
     /// Every text on screen.

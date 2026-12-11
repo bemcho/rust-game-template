@@ -310,6 +310,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved` |
+| Controls layout | The list scrolls with the wheel and follows keyboard selection; the tab bar, Apply/Back and the note remain fixed inside the window. Short lists keep their natural height. |
 | Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
@@ -426,6 +427,11 @@ faster per query, and the two can differ in the last bit on the same function
   plays from before the plugin's first frame or without `MenuSounds`.
 - The Controls tab is listed only when the game declares an action: with
   `SettingsPlugin<()>` the screen has Display, Audio and Graphics.
+  Its panel is capped to the window's height: the tabs, Apply, Back and the
+  note keep their room, and only the action groups and Reset all can scroll.
+  Wheel or trackpad turns over the list move it; keyboard navigation reveals
+  the selected row. A list that fits retains its original height and spacing
+  with no scroll gutter. Other tabs retain their original layout.
 - A click is the primary button (or a touch) pressed and released on the same
   part of a button (its text, or its bare area), and acts on the release. The
   screen blocks the pointer from what is behind it.
