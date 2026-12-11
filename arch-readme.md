@@ -1507,6 +1507,7 @@ whose types do not mix.
 | Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
 | Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
 | Unseen rigs | `UnseenRigPlugin`, `UnseenRigSystems::{Note, Freeze}`, `SeenRigs` (`is_seen`, `mark_seen`, `is_known`), `UnseenRig` (`graph`), the systems `note_seen_rigs` and `freeze_unseen_rigs` |
+| Overlay | `RolePose` (`STILL`, `role`), `posed_root`, `posed_bone` |
 | Plugin | `UnseenRigPlugin` |
 | Flags | none |
 
@@ -1544,6 +1545,13 @@ whose types do not mix.
   seen while the copy is, in a system `.after(Note).before(Freeze)`. Clips hold
   still while a rig is frozen, so no gameplay may wait on a frozen clip's
   progress.
+- **Overlay, part 1: the maths.** `RolePose` is a body's pose by role: the turn of each
+  `BoneRole` (in the model's axes), and the model root's `offset`, `turn` and `scale` in
+  the axes of `frame` (the pose's own heading, in the body's space). `posed_root` lays it
+  over the model's transform as the pose found it, and `posed_bone` over a bone's turn;
+  `keeps_lie` makes a model already lying only scale, not topple twice. The component's
+  presence is the trigger: the game writes it each frame and the crate says nothing of
+  what the pose is for.
 - **What the game supplies:** each rig's `RoleNames`; its gaits mapped to
   `FootCycle`s, with the stances and cycle lengths of its own clips.
 
