@@ -140,12 +140,25 @@ impl ScreenTexts {
 pub struct ScreenStyle {
     /// `None` is Bevy's default font (its `default_font` feature).
     pub font: Option<Handle<Font>>,
+    /// Tabs and group headings. Falls back to `font`.
+    pub heading_font: Option<Handle<Font>>,
+    /// Action labels. Falls back to `font`.
+    pub button_font: Option<Handle<Font>>,
+    /// Numbers and bindings. Falls back to `font`.
+    pub mono_font: Option<Handle<Font>>,
     pub font_size: f32,
     /// In logical pixels.
     pub panel_width: f32,
     /// Between rows, in logical pixels.
     pub row_gap: f32,
     pub panel: Color,
+    pub panel_border: Color,
+    /// In logical pixels.
+    pub panel_border_width: f32,
+    /// Persistent fill for Apply and Keep. `None` uses the ordinary row style.
+    pub button_background: Option<Color>,
+    /// Text on `button_background`.
+    pub on_accent: Color,
     pub text: Color,
     /// The selected row and tab: their text, the row's faint band and the
     /// tab's underline.
@@ -159,10 +172,17 @@ impl Default for ScreenStyle {
     fn default() -> Self {
         Self {
             font: None,
+            heading_font: None,
+            button_font: None,
+            mono_font: None,
             font_size: 20.0,
             panel_width: 560.0,
             row_gap: 6.0,
             panel: Color::srgba(0.08, 0.08, 0.1, 0.99),
+            panel_border: Color::NONE,
+            panel_border_width: 0.0,
+            button_background: None,
+            on_accent: Color::srgb(1.0, 0.8, 0.35),
             text: Color::srgb(0.88, 0.88, 0.88),
             selected: Color::srgb(1.0, 0.8, 0.35),
             dim: Color::srgb(0.55, 0.55, 0.6),
@@ -204,6 +224,7 @@ struct Screen<A: Send + Sync + 'static> {
     body: Entity,
     /// The line under the rows.
     note: Entity,
+    drawn_note: Option<Note>,
     /// The Controls viewport, whose offset survives a redraw of the rows.
     viewport: Option<Entity>,
     /// A keyboard input (not mouse hover or wheel) wants its row in view.
@@ -350,6 +371,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         panel,
         body,
         note,
+        drawn_note: None,
         viewport: None,
         reveal_selected: false,
         just_opened: true,
@@ -708,11 +730,12 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         root: screen.root,
         live: screen.capture.is_none(),
     };
-    let note = note(&screen, &style.texts, pending.as_deref());
-    if let Ok(mut text) = texts.get_mut(screen.note)
-        && text.0 != note
-    {
-        text.0 = note;
+    let note = note(&screen, &style, pending.as_deref());
+    if screen.drawn_note.as_ref() != Some(&note) {
+        if let Ok(mut text) = texts.get_mut(screen.note) {
+            draw_note(&mut commands, screen.note, &mut text, &note, &style);
+        }
+        screen.drawn_note = Some(note);
     }
     if !std::mem::take(&mut screen.redraw) {
         return;
@@ -756,20 +779,68 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     screen.viewport = viewport;
 }
 
-/// The capture prompt, the confirm countdown, or what the last input has to
-/// say.
+#[derive(PartialEq, Eq)]
+enum Note {
+    Plain(String),
+    Countdown(u32),
+}
+
+/// The capture prompt, the confirm countdown, or what the last input has to say.
 fn note<A: Copy + Eq + Send + Sync + 'static>(
     screen: &Screen<A>,
-    texts: &ScreenTexts,
+    style: &ScreenStyle,
     pending: Option<&PendingDisplay>,
-) -> String {
+) -> Note {
     if screen.capture.is_some() {
-        texts.press_a_key.clone()
+        Note::Plain(style.texts.press_a_key.clone())
     } else if let Some(pending) = pending {
-        let seconds = pending.seconds_left().to_string();
-        texts.confirm.replace("{n}", &seconds)
+        let seconds = pending.seconds_left();
+        if style.mono_font.is_some() {
+            Note::Countdown(seconds)
+        } else {
+            Note::Plain(style.texts.confirm.replace("{n}", &seconds.to_string()))
+        }
     } else {
-        screen.menu.note().unwrap_or_default().to_owned()
+        Note::Plain(screen.menu.note().unwrap_or_default().to_owned())
+    }
+}
+
+fn draw_note(
+    commands: &mut Commands,
+    entity: Entity,
+    text: &mut Text,
+    note: &Note,
+    style: &ScreenStyle,
+) {
+    let mut entity = commands.entity(entity);
+    entity.despawn_children();
+    match note {
+        Note::Plain(words) => text.0.clone_from(words),
+        Note::Countdown(seconds) => {
+            let mut pieces = style.texts.confirm.split("{n}");
+            text.0 = pieces.next().unwrap_or_default().to_owned();
+            let seconds = seconds.to_string();
+            let body = text_font(style, None);
+            let mono = text_font(style, style.mono_font.as_ref());
+            entity.with_children(|note| {
+                for piece in pieces {
+                    note.spawn((
+                        TextSpan::new(seconds.clone()),
+                        mono.clone(),
+                        TextColor(style.text),
+                        Pickable::IGNORE,
+                    ));
+                    if !piece.is_empty() {
+                        note.spawn((
+                            TextSpan::new(piece),
+                            body.clone(),
+                            TextColor(style.text),
+                            Pickable::IGNORE,
+                        ));
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -796,6 +867,7 @@ fn spawn_panel(
         flex_direction: FlexDirection::Column,
         padding: UiRect::all(px(style.font_size)),
         row_gap: px(style.font_size),
+        border: UiRect::all(px(style.panel_border_width)),
         ..default()
     };
     let column = Node {
@@ -818,10 +890,15 @@ fn spawn_panel(
     let root = root
         .with_children(|root| {
             panel_entity = root
-                .spawn((panel, blocks, BackgroundColor(style.panel)))
+                .spawn((
+                    panel,
+                    blocks,
+                    BackgroundColor(style.panel),
+                    BorderColor::all(style.panel_border),
+                ))
                 .with_children(|panel| {
                     body = panel.spawn(column).id();
-                    note = panel.spawn(label("", style.text, style)).id();
+                    note = panel.spawn(label("", style.text, style, None)).id();
                 })
                 .id();
         })
@@ -934,6 +1011,7 @@ fn spawn_tabs(
                 style.texts.tab(tab),
                 color,
                 style,
+                style.heading_font.as_ref(),
             ));
         }
     });
@@ -1071,16 +1149,27 @@ fn spawn_row(
     hover: Hovering,
 ) {
     if row.kind == RowKind::Header {
-        body.spawn(label(row.label, style.dim, style));
+        body.spawn(label(
+            row.label,
+            style.dim,
+            style,
+            style.heading_font.as_ref(),
+        ));
         return;
     }
-    let (color, band) = if selected {
+    let button = matches!(row.kind, RowKind::Button | RowKind::PrimaryButton);
+    let primary_fill = style
+        .button_background
+        .filter(|_| row.kind == RowKind::PrimaryButton);
+    let (color, band) = if let Some(fill) = primary_fill {
+        (style.on_accent, fill)
+    } else if selected {
         (style.selected, style.selected.with_alpha(BAND_ALPHA))
     } else {
         (style.text, Color::NONE)
     };
     let line = Node {
-        justify_content: if row.kind == RowKind::Button {
+        justify_content: if button {
             JustifyContent::Center
         } else {
             JustifyContent::SpaceBetween
@@ -1099,23 +1188,35 @@ fn spawn_row(
         };
         click_target(target, arrow, style, hover)
     };
-    body.spawn((Target::Row(index), line, BackgroundColor(band)))
-        .with_children(|line| {
-            line.spawn(label(row.label, color, style));
-            match row.kind {
-                RowKind::Value => {
-                    let value = label(row.value, color, style);
-                    line.spawn((right, children![step(false), value, step(true)]));
-                }
-                RowKind::Action => {
-                    let binding = label(row.value, color, style);
-                    let reset =
-                        click_target(Target::Reset(index), &style.texts.reset, style, hover);
-                    line.spawn((right, children![binding, reset]));
-                }
-                RowKind::Header | RowKind::Button => {}
+    let mut node = body.spawn((Target::Row(index), line, BackgroundColor(band)));
+    if primary_fill.is_some() && selected {
+        node.insert(Outline::new(px(1), px(1), style.selected));
+    }
+    let font = if button {
+        style.button_font.as_ref()
+    } else {
+        None
+    };
+    node.with_children(|line| {
+        line.spawn(label(row.label, color, style, font));
+        match row.kind {
+            RowKind::Value | RowKind::Number => {
+                let font = if row.kind == RowKind::Number {
+                    style.mono_font.as_ref()
+                } else {
+                    None
+                };
+                let value = label(row.value, color, style, font);
+                line.spawn((right, children![step(false), value, step(true)]));
             }
-        });
+            RowKind::Action => {
+                let binding = label(row.value, color, style, style.mono_font.as_ref());
+                let reset = click_target(Target::Reset(index), &style.texts.reset, style, hover);
+                line.spawn((right, children![binding, reset]));
+            }
+            RowKind::Header | RowKind::Button | RowKind::PrimaryButton => {}
+        }
+    });
 }
 
 /// A small button beside a value.
@@ -1128,7 +1229,7 @@ fn click_target(
     (
         target,
         hover.item(target),
-        children![label(text, style.dim, style)],
+        children![label(text, style.dim, style, style.button_font.as_ref())],
     )
 }
 
@@ -1136,12 +1237,21 @@ fn label(
     text: impl Into<String>,
     color: Color,
     style: &ScreenStyle,
+    role_font: Option<&Handle<Font>>,
 ) -> (Text, TextFont, TextColor) {
+    (
+        Text::new(text),
+        text_font(style, role_font),
+        TextColor(color),
+    )
+}
+
+fn text_font(style: &ScreenStyle, role_font: Option<&Handle<Font>>) -> TextFont {
     let mut font = TextFont::from_font_size(style.font_size);
-    if let Some(handle) = &style.font {
+    if let Some(handle) = role_font.or(style.font.as_ref()) {
         font = font.with_font(handle.clone());
     }
-    (Text::new(text), font, TextColor(color))
+    font
 }
 
 #[cfg(test)]
@@ -1168,6 +1278,7 @@ mod tests {
     use bevy::picking::hover::HoverMap;
     use bevy::picking::pointer::{Location, PointerId};
     use bevy::text::TextPlugin;
+    use bevy::time::TimeUpdateStrategy;
     use bevy::ui::{UiGlobalTransform, UiPlugin};
     use bevy::window::{ExitCondition, WindowEvent};
 
@@ -1605,8 +1716,19 @@ mod tests {
     /// Every text on screen.
     fn texts(app: &mut App) -> Vec<String> {
         let world = app.world_mut();
-        let mut texts = world.query::<&Text>();
-        texts.iter(world).map(|text| text.0.clone()).collect()
+        let mut texts = world.query::<(&Text, Option<&Children>)>();
+        texts
+            .iter(world)
+            .map(|(text, children)| {
+                let mut words = text.0.clone();
+                for &child in children.into_iter().flatten() {
+                    if let Some(span) = world.get::<TextSpan>(child) {
+                        words.push_str(&span.0);
+                    }
+                }
+                words
+            })
+            .collect()
     }
 
     fn shows(app: &mut App, text: &str) -> bool {
@@ -1865,6 +1987,269 @@ mod tests {
         let button = button(app, target);
         let label = app.world().get::<Children>(button).expect("a label")[0];
         app.world().get::<TextColor>(label).expect("a text").0
+    }
+
+    fn distinctive_screen_style() -> ScreenStyle {
+        ScreenStyle {
+            panel: Color::srgb(0.1, 0.2, 0.3),
+            panel_border: Color::srgb(0.5, 0.6, 0.7),
+            panel_border_width: 2.0,
+            button_background: Some(Color::srgb(0.7, 0.5, 0.1)),
+            on_accent: Color::srgb(0.2, 0.1, 0.3),
+            selected: Color::srgb(0.9, 0.7, 0.2),
+            text: Color::WHITE,
+            dim: Color::srgb(0.4, 0.5, 0.6),
+            font: Some(bevy::asset::uuid_handle!(
+                "00000000-0000-0000-0000-000000000001"
+            )),
+            heading_font: Some(bevy::asset::uuid_handle!(
+                "00000000-0000-0000-0000-000000000002"
+            )),
+            button_font: Some(bevy::asset::uuid_handle!(
+                "00000000-0000-0000-0000-000000000003"
+            )),
+            mono_font: Some(bevy::asset::uuid_handle!(
+                "00000000-0000-0000-0000-000000000004"
+            )),
+            ..default()
+        }
+    }
+
+    fn styled_pointer_app(scratch: &Scratch, style: &ScreenStyle) -> App {
+        let mut app = pointer_app_with(
+            plugin_for_test(scratch).screen(style.clone()),
+            uvec2(1280, 720),
+        );
+        let mut fonts = app.world_mut().resource_mut::<Assets<Font>>();
+        let font = fonts.get(AssetId::default()).unwrap().clone();
+        for handle in [
+            &style.font,
+            &style.heading_font,
+            &style.button_font,
+            &style.mono_font,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            fonts.insert(handle.id(), font.clone()).unwrap();
+        }
+        app
+    }
+
+    fn text_node(app: &mut App, words: &str) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &Text)>()
+            .iter(world)
+            .find_map(|(entity, text)| (text.0 == words).then_some(entity))
+            .unwrap_or_else(|| panic!("missing text {words:?}"))
+    }
+
+    fn text_font(app: &mut App, words: &str) -> Handle<Font> {
+        let entity = text_node(app, words);
+        font_handle(app.world(), entity)
+    }
+
+    fn font_handle(world: &World, entity: Entity) -> Handle<Font> {
+        let bevy::text::FontSource::Handle(handle) = &world.get::<TextFont>(entity).unwrap().font
+        else {
+            panic!("expected a font handle");
+        };
+        handle.clone()
+    }
+
+    fn tab_border(app: &mut App, tab: Tab) -> Color {
+        let entity = button(app, Target::Tab(tab));
+        app.world().get::<BorderColor>(entity).unwrap().bottom
+    }
+
+    fn assert_action_nodes(app: &mut App, words: &str, fill: Color, ink: Color, focused: bool) {
+        let label = text_node(app, words);
+        let world = app.world();
+        let row = world.get::<ChildOf>(label).unwrap().parent();
+        assert_eq!(world.get::<TextColor>(label).unwrap().0, ink);
+        assert_eq!(
+            world
+                .get::<BackgroundColor>(row)
+                .map_or(Color::NONE, |color| color.0),
+            fill
+        );
+        let outline = world.get::<Outline>(row);
+        assert_eq!(
+            outline.is_some_and(|outline| outline.color.alpha() > 0.0
+                && matches!(outline.width, Val::Px(width) if width > 0.0)),
+            focused
+        );
+    }
+
+    fn apply_borderless(app: &mut App) {
+        tap(app, KeyCode::ArrowRight);
+        assert!(shows(app, "borderless"));
+        for _ in 0..3 {
+            tap(app, KeyCode::ArrowDown);
+        }
+        tap(app, KeyCode::Enter);
+        assert!(app.world().contains_resource::<PendingDisplay>());
+    }
+
+    #[test]
+    fn screen_style_default_keeps_stock_nodes() {
+        let scratch = Scratch::new("screen_style_default_keeps_stock_nodes");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let screen = app.world().resource::<Screen<TestAction>>();
+        let panel = app.world().get::<Node>(screen.panel).unwrap();
+        let body = app.world().get::<Node>(screen.body).unwrap();
+        assert_eq!(
+            (panel.width, panel.row_gap, body.row_gap, panel.border),
+            (px(560), px(20), px(6), UiRect::ZERO)
+        );
+        assert_eq!(
+            app.world().get::<BackgroundColor>(screen.panel).unwrap().0,
+            Color::srgba(0.08, 0.08, 0.1, 0.99)
+        );
+        let selected = Color::srgb(1.0, 0.8, 0.35);
+        assert_eq!(label_colour(&mut app, Target::Row(0)), selected);
+        assert_eq!(
+            label_colour(&mut app, Target::Tab(Tab::Audio)),
+            Color::srgb(0.55, 0.55, 0.6)
+        );
+        let row = button(&mut app, Target::Row(0));
+        assert_eq!(
+            app.world().get::<BackgroundColor>(row).unwrap().0,
+            selected.with_alpha(0.06)
+        );
+        assert_action_nodes(
+            &mut app,
+            "Apply",
+            Color::NONE,
+            Color::srgb(0.88, 0.88, 0.88),
+            false,
+        );
+    }
+
+    #[test]
+    fn screen_style_custom_reaches_panel_rows_and_fonts() {
+        let scratch = Scratch::new("screen_style_custom_reaches_panel_rows_and_fonts");
+        let style = distinctive_screen_style();
+        let mut app = styled_pointer_app(&scratch, &style);
+        open(&mut app);
+        let panel = app.world().resource::<Screen<TestAction>>().panel;
+        assert_eq!(
+            app.world().get::<BackgroundColor>(panel).unwrap().0,
+            style.panel
+        );
+        assert_eq!(
+            *app.world().get::<BorderColor>(panel).unwrap(),
+            BorderColor::all(style.panel_border)
+        );
+        assert_eq!(
+            app.world().get::<Node>(panel).unwrap().border,
+            UiRect::all(px(style.panel_border_width))
+        );
+        assert_eq!(
+            text_font(&mut app, "Display"),
+            *style.heading_font.as_ref().unwrap()
+        );
+        assert_eq!(text_font(&mut app, "Mode"), *style.font.as_ref().unwrap());
+        assert_eq!(
+            text_font(&mut app, "1280x720"),
+            *style.mono_font.as_ref().unwrap()
+        );
+        assert_eq!(text_font(&mut app, "Apply"), style.button_font.unwrap());
+        assert_eq!(tab_border(&mut app, Tab::Display), style.selected);
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(tab_border(&mut app, Tab::Audio), style.selected);
+        assert_eq!(tab_border(&mut app, Tab::Display), Color::NONE);
+        let controls = Target::Tab(Tab::Controls);
+        assert_eq!(label_colour(&mut app, controls), style.dim);
+        let position = centre(&mut app, controls);
+        move_to(&mut app, position);
+        assert_eq!(label_colour(&mut app, controls), style.selected);
+        press_and_release(&mut app, position);
+        assert_eq!(tab_border(&mut app, Tab::Controls), style.selected);
+        assert_eq!(text_font(&mut app, "Space"), style.mono_font.unwrap());
+    }
+
+    #[test]
+    fn screen_style_primary_actions_keep_fill_when_focus_moves() {
+        let scratch = Scratch::new("screen_style_primary_actions_keep_fill_when_focus_moves");
+        let style = distinctive_screen_style();
+        let fill = style.button_background.unwrap();
+        let mut app = styled_pointer_app(&scratch, &style);
+        open(&mut app);
+        assert_action_nodes(&mut app, "Apply", fill, style.on_accent, false);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        assert_action_nodes(&mut app, "Apply", fill, style.on_accent, true);
+        tap(&mut app, KeyCode::ArrowUp);
+        assert_action_nodes(&mut app, "Apply", fill, style.on_accent, false);
+        for _ in 0..2 {
+            tap(&mut app, KeyCode::ArrowUp);
+        }
+        apply_borderless(&mut app);
+        assert_action_nodes(&mut app, "Keep", fill, style.on_accent, false);
+        tap(&mut app, KeyCode::ArrowUp);
+        assert_action_nodes(&mut app, "Keep", fill, style.on_accent, true);
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_action_nodes(&mut app, "Keep", fill, style.on_accent, false);
+        assert_action_nodes(
+            &mut app,
+            "Revert",
+            style.selected.with_alpha(0.06),
+            style.selected,
+            false,
+        );
+        let position = centre(&mut app, Target::Row(0));
+        move_to(&mut app, position);
+        assert_action_nodes(&mut app, "Keep", fill, style.on_accent, true);
+    }
+
+    #[test]
+    fn screen_style_countdown_uses_mono_for_number_only() {
+        let scratch = Scratch::new("screen_style_countdown_uses_mono_for_number_only");
+        let mut style = distinctive_screen_style();
+        style.texts.confirm = "Reverting in {n} seconds".into();
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style.clone()));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        open(&mut app);
+        apply_borderless(&mut app);
+        let seconds = app.world().resource::<PendingDisplay>().seconds_left();
+        for remaining in [seconds, seconds - 1] {
+            let world = app.world();
+            let note = world.resource::<Screen<TestAction>>().note;
+            let mut pieces = vec![(
+                world.get::<Text>(note).unwrap().0.clone(),
+                font_handle(world, note),
+            )];
+            pieces.extend(world.get::<Children>(note).unwrap().iter().map(|child| {
+                (
+                    world.get::<TextSpan>(child).unwrap().0.clone(),
+                    font_handle(world, child),
+                )
+            }));
+            assert_eq!(
+                pieces,
+                [
+                    ("Reverting in ".into(), style.font.clone().unwrap()),
+                    (remaining.to_string(), style.mono_font.clone().unwrap()),
+                    (" seconds".into(), style.font.clone().unwrap()),
+                ]
+            );
+            if remaining == seconds {
+                app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                    250,
+                )));
+                for _ in 0..4 {
+                    app.update();
+                }
+            }
+        }
+        assert!(shows(
+            &mut app,
+            &format!("Reverting in {} seconds", seconds - 1)
+        ));
     }
 
     #[test]

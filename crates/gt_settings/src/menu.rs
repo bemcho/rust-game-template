@@ -82,8 +82,10 @@ pub(crate) enum Effect<A, K> {
 pub(crate) enum RowKind {
     Header,
     Value,
+    Number,
     Action,
     Button,
+    PrimaryButton,
 }
 
 #[derive(Debug)]
@@ -360,25 +362,22 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
     }
 
     fn draw(&self, item: &Item) -> Row {
-        use RowKind::{Action, Button, Header, Value};
+        use RowKind::{Action, Button, Header, Number, PrimaryButton, Value};
         let texts = &self.texts;
         let display = self.staged.display;
         let (label, value, kind) = match item {
             Item::Mode => (&texts.mode, self.mode_text().clone(), Value),
-            Item::Resolution => {
-                let size = match display.mode {
-                    DisplayMode::Borderless => texts.monitor.clone(),
-                    _ => display.size.to_string(),
-                };
-                (&texts.resolution, size, Value)
+            Item::Resolution if display.mode == DisplayMode::Borderless => {
+                (&texts.resolution, texts.monitor.clone(), Value)
             }
+            Item::Resolution => (&texts.resolution, display.size.to_string(), Number),
             Item::VSync => {
                 let switch = if display.vsync { &texts.on } else { &texts.off };
                 (&texts.vsync, switch.clone(), Value)
             }
             Item::Volume(channel) => {
                 let percent = format!("{:.0}%", self.staged.volumes[*channel] * 100.0);
-                (&self.channels[*channel].1, percent, Value)
+                (&self.channels[*channel].1, percent, Number)
             }
             Item::Preset => {
                 let preset = self.presets[self.staged.preset].clone();
@@ -392,9 +391,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
                 (&def.label, key, Action)
             }
             Item::ResetAll => (&texts.reset_all, String::new(), Button),
-            Item::Apply => (&texts.apply, String::new(), Button),
+            Item::Apply => (&texts.apply, String::new(), PrimaryButton),
             Item::Back => (&texts.back, String::new(), Button),
-            Item::Keep => (&texts.keep, String::new(), Button),
+            Item::Keep => (&texts.keep, String::new(), PrimaryButton),
             Item::Revert => (&texts.revert, String::new(), Button),
         };
         Row {
