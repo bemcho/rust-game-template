@@ -3238,6 +3238,8 @@ name = "gt_atmos"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "naga",
+ "wesl",
 ]
 
 [[package]]

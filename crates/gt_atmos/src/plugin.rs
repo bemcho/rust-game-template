@@ -4,16 +4,19 @@
 
 mod bend;
 mod feed;
+mod fog;
 mod fog_component;
 #[cfg(test)]
 mod glam_order;
 
 pub use bend::{WindBend, WindBuffer, bend_wind, prepare_wind_buffer};
 pub use feed::feed_ground_fog;
+pub use fog::{FogRenderPlugin, layout_entries as fog_layout_entries};
 pub use fog_component::{
     DenseFog, FogField, FogFragment, FogOverlay, FogPass, GroundFog, ViewGround, clear_ground_fog,
 };
 
+use bevy::asset::embedded_asset;
 use bevy::camera::Exposure;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{Atmosphere, SunDisk};
@@ -197,7 +200,11 @@ impl Plugin for AtmosPlugin {
                     .chain()
                     .in_set(AtmosSystems::Sky),
             );
-        if self.fog.is_some() {
+        if let Some(pass) = self.fog {
+            load_fog_library(app);
+            app.add_plugins(FogRenderPlugin {
+                fragment: pass.fragment,
+            });
             app.init_resource::<DenseFog>()
                 .init_resource::<ViewGround>()
                 .configure_sets(
@@ -222,6 +229,18 @@ impl Plugin for AtmosPlugin {
                 .add_systems(Update, bend_wind.in_set(AtmosSystems::Bend));
         }
     }
+}
+
+/// Registers the fog's WESL library under its import paths, and the default fragment as an
+/// embedded asset, in the order of [`SHADER_MODULES`](crate::SHADER_MODULES).
+fn load_fog_library(app: &mut App) {
+    load_shader_library!(app, "plugin/fog/types.wesl");
+    load_shader_library!(app, "plugin/fog/noise.wesl");
+    load_shader_library!(app, "plugin/fog/sample.wesl");
+    load_shader_library!(app, "plugin/fog/light.wesl");
+    load_shader_library!(app, "plugin/fog/layer.wesl");
+    load_shader_library!(app, "plugin/fog/clouds.wesl");
+    embedded_asset!(app, "plugin/fog/fog.wesl");
 }
 
 /// Game time. Save [`Clock::hours`] and restore it with [`WorldClock::at`].
@@ -883,14 +902,40 @@ mod tests {
     }
 
     #[test]
-    fn the_bend_module_registers_under_its_import_path() {
-        let path = embedded_path!("plugin/fog/bend.wesl");
-        assert_eq!(path, std::path::Path::new("gt_atmos/plugin/fog/bend.wesl"));
-        let module = crate::SHADER_MODULES[0];
-        let shader = Shader::from_wesl(module.source, format!("embedded://{}", path.display()));
+    fn the_library_registers_under_its_import_paths() {
+        // The path `load_shader_library!` embeds each module at, and the import path Bevy gives a
+        // WESL shader at that path, are the ones `SHADER_MODULES` names, in its order.
+        let paths = [
+            embedded_path!("plugin/fog/types.wesl"),
+            embedded_path!("plugin/fog/noise.wesl"),
+            embedded_path!("plugin/fog/sample.wesl"),
+            embedded_path!("plugin/fog/light.wesl"),
+            embedded_path!("plugin/fog/layer.wesl"),
+            embedded_path!("plugin/fog/clouds.wesl"),
+            embedded_path!("plugin/fog/bend.wesl"),
+        ];
+        for (module, path) in crate::SHADER_MODULES.iter().zip(paths) {
+            let name = module.import.rsplit("::").next().expect("a module name");
+            assert_eq!(
+                path,
+                std::path::Path::new("gt_atmos/plugin/fog").join(format!("{name}.wesl"))
+            );
+            let shader = Shader::from_wesl(module.source, format!("embedded://{}", path.display()));
+            assert_eq!(
+                shader.import_path,
+                ShaderImport::Custom(module.import.into())
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_fragment_is_embedded_beside_the_library() {
+        let path = embedded_path!("plugin/fog/fog.wesl");
+        assert_eq!(path, std::path::Path::new("gt_atmos/plugin/fog/fog.wesl"));
         assert_eq!(
-            shader.import_path,
-            ShaderImport::Custom(module.import.into())
+            crate::DEFAULT_FRAGMENT.import,
+            "gt_atmos::plugin::fog::fog",
+            "the import path a game's offline test serves it under"
         );
     }
 
@@ -918,6 +963,7 @@ mod tests {
         };
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Shader>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
             .add_plugins(AtmosPlugin {
                 fog: Some(pass),

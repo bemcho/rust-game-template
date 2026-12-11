@@ -6,3 +6,8 @@ license.workspace = true
 
 [dependencies]
 bevy = { workspace = true, features = ["bevy_pbr"] }
+
+[dev-dependencies]
+# The versions Bevy uses, for the offline shader check.
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+wesl = "0.6.0"

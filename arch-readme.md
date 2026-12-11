@@ -1642,15 +1642,15 @@ whose types do not mix.
 - **What the game supplies:** each rig's `RoleNames`; its gaits mapped to
   `FootCycle`s, with the stances and cycle lengths of its own clips.
 
-### `gt_atmos`: the clock, the sky, the weather and the wind
+### `gt_atmos`: the clock, the sky, the weather, the wind and the ground fog
 
 | | |
 |---|---|
 | Logic | `Clock`, `SunPath`, `Climate`, `Sky`, `Conditions`, `GroundWater`, `Ramp`, `level`, `SkyLight`, `SkyLook`, `gust`, `wind_velocity`, `wind_strength`, `GUST_SLOT`, `FULL_BEND`, `WEEK`, `FogLaw` (`DEFAULT`, `night_fog`, `tendency`, `cloud_cover`, `overview_fade`, `sky_light`, `drift`, `extinction`, `validate`), `FogLook` (`shape`, `settled`, `validate`), `FOG_SOURCES`, `FOG_EXTRA`, `wind_bend` |
-| Plugin | `AtmosPlugin::new(Atmos)`; `plant_wind: Option<WindBend>` (`None`), `fog: Option<FogPass>` (`None`: `FogPass { fragment: FogFragment, look: FogLook }`); no flags |
+| Plugin | `AtmosPlugin::new(Atmos)`; `plant_wind: Option<WindBend>` (`None`), `fog: Option<FogPass>` (`None`: `FogPass { fragment: FogFragment, look: FogLook }`; adds the `FogRenderPlugin` pass); no flags |
 | Resources | `Atmos` (the numbers), `WorldClock`, `Weather`, `Wind`, `ClockRate`; with `plant_wind`: `WindBend`, `WindBuffer`; with `fog`: `DenseFog`, `ViewGround` (the game's inputs); the game inserts `FogField`, `FogOverlay` (images the pass will read) |
 | Components | `SkySun`, `SkyMoon`, `SkyCamera`, `GroundFog` (`new(&FogLook)`, `clear_ground_fog`) |
-| Hooks | `AtmosSystems::Sky` (`advance_clock`, `blow_wind`, `light_the_sky`, chained), `AtmosSystems::Prepare` (`prepare_wind_buffer`, `Startup`) and `AtmosSystems::Bend` (`bend_wind`, after `Sky`), `AtmosSystems::Fog` (`feed_ground_fog`, after `Sky`), `start_clock`, the bundles `sun_light`, `moon_light`, `sky_atmosphere`; `SHADER_MODULES`, `ShaderModule` (the WESL library: `gt_atmos::plugin::fog::bend`) |
+| Hooks | `AtmosSystems::Sky` (`advance_clock`, `blow_wind`, `light_the_sky`, chained), `AtmosSystems::Prepare` (`prepare_wind_buffer`, `Startup`) and `AtmosSystems::Bend` (`bend_wind`, after `Sky`), `AtmosSystems::Fog` (`feed_ground_fog`, after `Sky`), `start_clock`, the bundles `sun_light`, `moon_light`, `sky_atmosphere`; `SHADER_MODULES`, `ShaderModule`, `DEFAULT_FRAGMENT` (the WESL library `gt_atmos::plugin::fog::{types, noise, sample, light, layer, clouds, bend}` and the default fragment), `fog_layout_entries(multisampled)` (the pass's bind group), `FogRenderPlugin` |
 
 - **Starting.** Add `start_clock` to `OnEnter` of your playing state and spawn the
   sky there (`sky_atmosphere`, `sun_light`, `moon_light`, your components beside
@@ -1698,7 +1698,60 @@ whose types do not mix.
   fog)` zeroes the extinction of both layers, the clouds and the sources for an interior (the
   game clears its own `extra` lanes); take the `SkyCamera` marker off the camera too. Order
   your own feed of the `extra` lanes `.before(AtmosSystems::Fog)`. `FogPass::look` is
-  validated at build (`AtmosPlugin.fog.look.<field>`); the pass itself is not in the crate yet.
+  validated at build (`AtmosPlugin.fog.look.<field>`).
+- **Ground fog and clouds: the pass.** With `AtmosPlugin::fog` set the crate also draws the fog:
+  `FogRenderPlugin` (added by `AtmosPlugin`; nothing happens in a headless app with no
+  `RenderApp`, so add the plugin after `DefaultPlugins`) extracts `GroundFog`, `FogField` and
+  `FogOverlay` and draws a fullscreen march in `Core3d` after `MainPass` and before
+  `EarlyPostProcess`, over the opaque scene and the sky, with the main pass's viewport and its
+  `MainPassResolutionOverride`, `LoadOp::Load` and a premultiplied blend; its GPU span is
+  `ground_fog`. The game inserts `FogField(Handle<Image>)` (r + g: the surface height in two
+  halves, b: the fog's affinity, a: the settled share) and, for a fragment of its own,
+  `FogOverlay(Handle<Image>)`; with no overlay the pass binds Bevy's one-texel white image, and
+  while an overlay's image is not on the GPU yet nothing is drawn. `FogPass::fragment` is
+  `FogFragment::Default` (the crate's, embedded at `embedded://gt_atmos/plugin/fog/fog.wesl`: the
+  ground fog and the clouds composited by the ray's direction, no overlay read) or
+  `FogFragment::Path(asset path)`.
+- **The WESL library** (`src/plugin/fog/*.wesl`, registered with `load_shader_library!`, so a
+  library edit needs a rebuild; it is `SHADER_MODULES`' strings for a game's offline test).
+  `types`: `GroundFog` and the pass's bindings (group 1: 0 the uniform, 1 `depth_texture`,
+  `@if(MULTISAMPLED)` multisampled, 2 `field_texture`, 3 `field_sampler`, 4 `overlay`, 5
+  `overlay_sampler`); `noise`: `hash2`, `hash3`, `noise2`, `noise3`, `henyey_greenstein`, `PI`;
+  `sample`: `FogSample`, `thicken`, `dense_over_sources`, `outside_clear_box`, `sample_fog`;
+  `light`: `light_radiance` (through the atmosphere under `@if(ATMOSPHERE)`),
+  `sample_transmittance_lut`, `Direct`, `direct_light`, `light_fog`, `ALBEDO`; `layer`:
+  `march_ground_fog`, `MAX_STEPS`, `FAR`, `SLOPE`, `LIGHT_REUSE`; `clouds`: `CloudLayer`,
+  `cloud_layer`, `cloud_density`, `light_cloud`, `march_clouds`, `CLOUD_*`; `bend` as above. The
+  march steps, the three cloud layers and the albedos are WESL constants: a look change is an edit
+  there.
+- **How to add a fog term to a game's fragment.** Write a fragment that imports the library, as
+  `plugin/fog/fog.wesl` does (copy it: about 30 lines), compute your term from `ground.extra[0..3]`
+  (the four lanes only the game writes, through its own feed `.before(AtmosSystems::Fog)`) and
+  `overlay` (one texture, the game's), and composite it with `march_ground_fog` and
+  `march_clouds` as you like. Point `FogPass::fragment` at it with `FogFragment::Path`. Bind
+  nothing else: the pass's bind group is the six entries of `fog_layout_entries`. Keep the
+  library's rule: derivatives only at the top of a fragment (the march takes none).
+- **The offline harness** (`crates/gt_atmos/tests/fog_shader.rs`, `#[ignore]`: it reads Bevy's
+  shaders from the cargo registry; run `cargo test -p gt_atmos --test fog_shader -- --ignored`).
+  It compiles the default fragment and `tests/fog_library.wesl` (which calls every library
+  function and reads every binding, as WESL strips what nothing calls) in the four sets of
+  `MULTISAMPLED` x `ATMOSPHERE`, the bend in forward and prepass, validates each with naga,
+  and holds the WGSL `GroundFog` to the Rust one (names, offsets, the arrays, 272 bytes) and the
+  pass's bind group to the shader's group 1 in kind. Its `BEVY` constant must follow the locked
+  Bevy (`the_imported_bevy_is_the_locked_one`). A game's own offline test serves
+  `gt_atmos::plugin::fog::*` from `SHADER_MODULES`; wesl's mangler writes a declaration
+  `march_ground_fog` of `layer` as `_1gt_atmos_plugin_fog_layer__2march_ground_fog` (`_<n>`
+  before a name of `n` underscores), pinned by `the_modules_prefix_is_the_manglers`.
+- **Schedule.** `AtmosSystems::Sky` (clock, wind, lights) -> `AtmosSystems::Fog` (`feed_ground_fog`,
+  after `Sky`, once `WorldClock` exists; the game's own lanes before it) and `AtmosSystems::Bend`
+  (after `Sky`, run paused too). Gate the sets with your own states; the crate gates none.
+- **The uniform's lanes**, in order (`vec4` each): `field` (field origin x, z, one over its
+  extent, spare), `weather` (tendency, overview fade), `shape` (layer top range, extinction
+  range), `wind` (accumulated drift x, z, churn phase), `ambient` (exposed sky light),
+  `clear_box` (centre x, z, half extents; no fog inside), `clouds` (cover, rain darkening),
+  `settled` (the settled fog's top range and extinction range), `source_look` (the dense
+  sources' top, 0 while none gives off, and their extinction), `sources` x 4 (x, z, radius,
+  strength) and `extra` x 4 (the game's).
 - **The sky's light.** `light_the_sky` places the two lights, hands shadows to
   whichever is up and sets the exposure and the distance fog's colours of every
   camera marked `SkyCamera`. Take the marker off a camera to fix its exposure and
@@ -2284,6 +2337,18 @@ files of `gt_gpu` and `gt_settings` to change too. One known spot in
 `gt_settings`: the settings file holds `KeyCode` names. A renamed variant fails
 the test `every_key_name_is_pinned`; keep reading the old name, or players lose
 that binding.
+
+`gt_atmos`' fog pass (`src/plugin/fog.rs`) is Bevy's render internals and breaks first: `Core3d`,
+`Core3dSystems`, `FullscreenShader`, `MeshPipelineSystems`, `MeshPipelineViewLayoutKey`,
+`MeshPipelineViewLayouts`, `MeshViewBindGroup`, `ViewKeyCache`, `RenderStartup`, `ViewQuery`,
+`RenderContext`, `ExtractedCamera`, `MainPassResolutionOverride`, `Viewport`, `FallbackImage`. Its
+WESL library imports `bevy_pbr` symbols from (`atmosphere::functions`, `atmosphere::bruneton_functions`,
+`mesh_view_bindings`, `mesh_view_types`, `shadow_sampling`, `shadows`, `utils`,
+`view_transformations`, and `mesh_functions` in `bend`) and the default fragment two more
+(`bevy_core_pipeline::fullscreen_vertex_shader`). Set the `BEVY` constant of
+`crates/gt_atmos/tests/fog_shader.rs` to the new version and run
+`cargo test -p gt_atmos --test fog_shader -- --ignored`: the first failing variant names the
+renamed import or shader def (fix the library and the `DEFS` and `VALUES` lists in the test).
 
 `gt_hud` reads `HoverMap`, `PointerState` and `InputFocus`; a rename fails its
 tests.
