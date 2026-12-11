@@ -1338,6 +1338,38 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_takes_no_reserved_game_key_as_a_binding() {
+        let scratch = Scratch::new("the_screen_takes_no_reserved_game_key_as_a_binding");
+        let reserved = [Binding::Key(KeyCode::KeyK)];
+        let mut app = screen_app_with(
+            plugin_for_test(&scratch)
+                .screen(ScreenStyle::default())
+                .reserve(&reserved),
+        );
+        open(&mut app);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Tab);
+        }
+        tap(&mut app, KeyCode::Enter);
+        assert!(shows(&mut app, "Press a key (Esc cancels)"));
+        // As for a key that is bound by no one, the capture ends on it, and the
+        // binding stays as it was.
+        tap(&mut app, KeyCode::KeyK);
+        assert!(!shows(&mut app, "Press a key (Esc cancels)"));
+        for _ in 0..4 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        let bindings = app.world().resource::<Bindings<TestAction>>();
+        assert_eq!(
+            bindings.binding(TestAction::Jump),
+            Binding::Key(KeyCode::Space)
+        );
+        assert!(!scratch.text().contains("KeyK"));
+    }
+
+    #[test]
     fn the_screen_says_nothing_when_it_opens() {
         let scratch = Scratch::new("the_screen_says_nothing_when_it_opens");
         let mut app = screen_app(&scratch);
