@@ -535,14 +535,15 @@ impl Target {
     }
 
     /// Which item of the screen a button is, for the hover: a different number
-    /// for each. (A row is never hoverable: its lit look is the selection.)
+    /// for each. The tabs take the first slots, the rows' buttons follow.
+    /// (A row is never hoverable: its lit look is the selection.)
     fn slot(self) -> u32 {
-        let tab = |tab| Tab::ALL.iter().position(|&one| one == tab).unwrap_or(0) as u32;
+        let tabs = Tab::ALL.len() as u32;
         match self {
-            Target::Tab(one) => tab(one),
-            Target::Step { row, forward } => 4 + row as u32 * 4 + u32::from(forward),
-            Target::Reset(row) => 4 + row as u32 * 4 + 2,
-            Target::Row(row) => 4 + row as u32 * 4 + 3,
+            Target::Tab(one) => Tab::ALL.iter().position(|&tab| tab == one).unwrap_or(0) as u32,
+            Target::Step { row, forward } => tabs + row as u32 * 4 + u32::from(forward),
+            Target::Reset(row) => tabs + row as u32 * 4 + 2,
+            Target::Row(row) => tabs + row as u32 * 4 + 3,
         }
     }
 
@@ -671,7 +672,7 @@ fn takes_focus_with_it(root: Entity, holder: Entity, presence: &Presence) -> boo
 /// again when the menu changed.
 fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     screen: Option<ResMut<Screen<A>>>,
-    (style, hover): (Res<ScreenStyle>, Res<HoverItem>),
+    style: Res<ScreenStyle>,
     pending: Option<Res<PendingDisplay>>,
     mut texts: Query<&mut Text>,
     mut commands: Commands,
@@ -683,7 +684,6 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     let hover = Hovering {
         root: screen.root,
         live: screen.capture.is_none(),
-        under: hover.under(),
     };
     let note = note(&screen, &style.texts, pending.as_deref());
     if let Ok(mut text) = texts.get_mut(screen.note)
@@ -792,13 +792,12 @@ pub(super) fn stop_pointer_events(root: &mut EntityCommands) {
 }
 
 /// What the small buttons need of the hover when they are drawn: whose they
-/// are, whether they are live (not while a key is awaited), and which one the
-/// pointer is over.
+/// are, and whether they are live (not while a key is awaited). The painting is
+/// `light_hover`'s, every frame.
 #[derive(Clone, Copy)]
 struct Hovering {
     root: Entity,
     live: bool,
-    under: Option<Hoverable>,
 }
 
 impl Hovering {
@@ -808,10 +807,6 @@ impl Hovering {
             ..Hoverable::new(self.root, target.slot())
         }
     }
-
-    fn lit(self, target: Target) -> bool {
-        self.live && self.under == Some(self.item(target))
-    }
 }
 
 /// A small button's text: the selected colour while lit, else its own.
@@ -820,8 +815,8 @@ fn small_color(lit: bool, plain: Color, style: &ScreenStyle) -> Color {
 }
 
 /// Lights the tabs and small buttons under the pointer, and puts the others
-/// back; the rows are lit by the selection. Between redraws only: a button
-/// drawn again is drawn lit already.
+/// back; the rows are lit by the selection. Runs after the draw in the same
+/// frame, so a button drawn again under the pointer is never seen dim.
 fn light_hover<A: Copy + Eq + Send + Sync + 'static>(
     screen: Option<Res<Screen<A>>>,
     hover: Res<HoverItem>,
@@ -864,10 +859,13 @@ fn spawn_tabs(
             let (color, underline) = if tab == shown {
                 (style.selected, style.selected)
             } else {
-                (
-                    small_color(hover.lit(target), style.dim, style),
-                    Color::NONE,
-                )
+                (style.dim, Color::NONE)
+            };
+            // The shown tab is lit already: hovering it changes nothing, so it
+            // neither ticks nor lights.
+            let item = Hoverable {
+                live: hover.live && tab != shown,
+                ..hover.item(target)
             };
             // Every tab has the border's room, so switching moves nothing.
             let button = Node {
@@ -878,8 +876,11 @@ fn spawn_tabs(
                 bottom: underline,
                 ..BorderColor::DEFAULT
             };
-            line.spawn((target, hover.item(target), button, border))
-                .with_child(label(style.texts.tab(tab), color, style));
+            line.spawn((target, item, button, border)).with_child(label(
+                style.texts.tab(tab),
+                color,
+                style,
+            ));
         }
     });
 }
@@ -949,11 +950,10 @@ fn click_target(
     style: &ScreenStyle,
     hover: Hovering,
 ) -> impl Bundle + use<> {
-    let color = small_color(hover.lit(target), style.dim, style);
     (
         target,
         hover.item(target),
-        children![label(text, color, style)],
+        children![label(text, style.dim, style)],
     )
 }
 
@@ -1463,8 +1463,52 @@ mod tests {
     }
 
     #[test]
-    fn a_button_drawn_again_under_the_resting_pointer_is_lit_at_once_and_ticks_nothing() {
-        let scratch = Scratch::new("a_button_drawn_again_under_the_resting_pointer_is_lit");
+    fn every_button_of_the_screen_is_a_different_item() {
+        let mut slots = std::collections::HashSet::new();
+        let mut count = 0;
+        for tab in Tab::ALL {
+            count += 1;
+            slots.insert(Target::Tab(tab).slot());
+        }
+        for row in 0..8 {
+            for target in [
+                Target::Step {
+                    row,
+                    forward: false,
+                },
+                Target::Step { row, forward: true },
+                Target::Reset(row),
+                Target::Row(row),
+            ] {
+                count += 1;
+                slots.insert(target.slot());
+            }
+        }
+        assert_eq!(slots.len(), count, "a slot is used twice");
+    }
+
+    #[test]
+    fn the_shown_tab_neither_lights_nor_ticks_under_the_pointer() {
+        let scratch = Scratch::new("the_shown_tab_neither_lights_nor_ticks_under_the_pointer");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let style = ScreenStyle::default();
+        let shown = Target::Tab(Tab::Display);
+        hover(&mut app, shown);
+        rest_on(&mut app, Some(shown));
+        assert_eq!(label_colour(&mut app, shown), style.selected);
+        assert_eq!(underlined(&mut app), [Tab::Display]);
+        assert!(moves(&mut app).is_empty());
+        // Another tab is a change: it ticks, and the shown one still says nothing.
+        let audio = Target::Tab(Tab::Audio);
+        hover(&mut app, audio);
+        rest_on(&mut app, Some(audio));
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+    }
+
+    #[test]
+    fn a_button_drawn_again_under_the_resting_pointer_stays_lit_and_ticks_nothing() {
+        let scratch = Scratch::new("a_button_drawn_again_under_the_resting_pointer_stays_lit");
         let mut app = screen_app(&scratch);
         open(&mut app);
         let arrow = Target::Step {

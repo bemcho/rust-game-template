@@ -396,7 +396,9 @@ faster per query, and the two can differ in the last bit on the same function
   and painted by the menu (`.after(HoverSystems::Track)`; a game paints its
   own). A move onto a new item writes one `Hover`; the pointer going on over it,
   or an item drawn again or appearing under a resting pointer, writes nothing.
-  Hovering a tab moves no selection and shows no tab. While the screen awaits a
+  Hovering a tab moves no selection and shows no tab; an item that is lit
+  already (the shown tab) is `live: false`: it neither lights nor ticks. The
+  module is part of the `screen` feature (it needs picking). While the screen awaits a
   key, and while a dialog asks, nothing under it is lit or ticks.
 - **A sound for every move: `MenuSoundPlugin`** (opt-in, added by the game; it
   needs `SettingsPlugin`). The crate cannot depend on the crate that makes the
