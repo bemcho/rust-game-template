@@ -194,16 +194,16 @@ pub struct OpenSettings;
 pub struct SettingsClosed;
 
 /// The focus moved in a menu: the settings screen's rows and tabs, and a
-/// dialog's rows and answers. Written only when the choice changed, never in the
-/// frame a menu opens. Nothing here plays: the game gives each [`MenuMove`] its
-/// cue.
+/// dialog's rows and answers. Written only when the choice changed.
+/// Nothing here plays: the game gives each [`MenuMove`] its cue.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuMoved {
     pub kind: MenuMove,
 }
 
-/// One accepted action or pointer entry of a widget. The template does not
-/// play a cue for it.
+/// One accepted action or pointer entry of a widget. Built-in menus start
+/// sending these on the frame after they open. The template does not play a
+/// cue for this message.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WidgetMoved {
     /// The hovered node for `Hover`, or the menu root for other moves.
