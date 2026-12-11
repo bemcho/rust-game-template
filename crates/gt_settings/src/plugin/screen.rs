@@ -17,9 +17,9 @@ use super::dialog::DialogSystems;
 use super::display::window_monitor;
 use super::hover::{self, HoverSystems};
 use super::{
-    Binding, Bindings, Capture, CaptureStart, HoverItem, Hoverable, KeepDisplay, MenuMoved,
-    OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay, SetPreset, SetVolume,
-    Settings, SettingsClosed, SettingsOpen, display_choices, display_name, menu_keys,
+    ApplyBindings, Binding, Bindings, Capture, CaptureStart, HoverItem, Hoverable, KeepDisplay,
+    MenuMoved, OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay, SetPreset,
+    SetVolume, Settings, SettingsClosed, SettingsOpen, display_choices, display_name, menu_keys,
 };
 use crate::dialog::{MenuKey, MenuMove};
 use crate::menu::{
@@ -223,6 +223,7 @@ struct Outbox<'w, A: Send + Sync + 'static> {
     display: MessageWriter<'w, SetDisplay>,
     preset: MessageWriter<'w, SetPreset>,
     rebind: MessageWriter<'w, Rebind<A>>,
+    bindings: MessageWriter<'w, ApplyBindings<A>>,
     keep: MessageWriter<'w, KeepDisplay>,
     revert: MessageWriter<'w, RevertDisplay>,
     focus: MessageWriter<'w, MenuMoved>,
@@ -259,6 +260,9 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
             }
             Effect::Rebind(action, binding) => {
                 self.rebind.write(Rebind { action, binding });
+            }
+            Effect::SetBindings(targets) => {
+                self.bindings.write(ApplyBindings(targets));
             }
             Effect::Keep => {
                 self.keep.write(KeepDisplay);
