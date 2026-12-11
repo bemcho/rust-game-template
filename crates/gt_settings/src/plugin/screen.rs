@@ -207,7 +207,7 @@ struct SettingsScreen {
 /// A button, and what a click on it does.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 #[require(Node, Pickable)]
-enum Target {
+pub(super) enum Target {
     Tab(Tab),
     /// Selects the row and acts as Enter.
     Row(usize),
@@ -466,7 +466,7 @@ fn note_hover<A: Send + Sync + 'static>(
     if let Ok(&target) = targets.get(event.entity)
         && let Some(mut screen) = screen
     {
-        let entry = matches!(target, Target::Row(_)) && widgets.entered(&event, &mut hover);
+        let entry = widgets.entered(&event, &mut hover);
         screen.hovered.push((target, entry.then_some(event.entity)));
     }
 }
@@ -541,10 +541,13 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         return;
     }
     // The pointer first: it lights the row it is over, and a key or click of
-    // this frame then goes on from there. A tab and a small button say their
-    // own tick (they are `Hoverable`), so the row they sit in stays silent.
+    // this frame then goes on from there. A tab or small button has its own
+    // stock tick, so their moves keep the row's stock tick silent.
     let own_tick = hovered.iter().any(|(target, _)| target.has_own_tick());
     for (target, entry) in hovered {
+        if let Some(widget) = entry {
+            outbox.widget_move(widget, MenuMove::Hover);
+        }
         let Some(row) = target.row() else {
             continue;
         };
@@ -553,9 +556,6 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         let after = screen.menu.focus();
         if !own_tick {
             outbox.hover_moved(before, after);
-        }
-        if let Some(widget) = entry {
-            outbox.widget_move(widget, MenuMove::Hover);
         }
         screen.redraw |= before != after;
     }
@@ -2431,8 +2431,6 @@ mod tests {
             }]
         };
         assert!(widget_moves(&mut app).is_empty());
-        tap(&mut app, KeyCode::Space);
-        assert!(widget_moves(&mut app).is_empty());
         click(
             &mut app,
             Target::Step {
@@ -2449,7 +2447,14 @@ mod tests {
         assert!(widget_moves(&mut app).is_empty());
         tap(&mut app, KeyCode::ArrowUp);
         assert_eq!(widget_moves(&mut app), expected(MenuMove::Step));
+        tap(&mut app, KeyCode::Space);
+        assert!(
+            is_open(&mut app),
+            "Space leaves the selected Back action alone"
+        );
+        assert!(widget_moves(&mut app).is_empty());
         tap(&mut app, KeyCode::Enter);
+        assert!(!is_open(&mut app), "Enter activates Back");
         assert_eq!(widget_moves(&mut app), expected(MenuMove::Confirm));
         open(&mut app);
         let screen = root(&mut app);
@@ -2484,7 +2489,6 @@ mod tests {
         use super::super::dialog::tests::{drawn_row, spawn_dialog};
         use crate::{DialogPlugin, DialogRow};
         use bevy::ecs::schedule::SingleThreadedExecutor;
-        use bevy::ecs::schedule::common_conditions::run_once;
         use bevy::input::InputPlugin;
 
         let scratch = Scratch::new("widget_moved_reaches_a_reader_in_the_same_frame");
@@ -2512,25 +2516,7 @@ mod tests {
         key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
         app.update();
         let tab = button(&mut app, Target::Tab(Tab::Audio));
-        app.add_systems(
-            PreUpdate,
-            (move |mut commands: Commands| {
-                let location = Location {
-                    target: NormalizedRenderTarget::None {
-                        width: 0,
-                        height: 0,
-                    },
-                    position: Vec2::ZERO,
-                };
-                commands.trigger(PointerMove {
-                    entity: tab,
-                    pointer: Pointer::new(PointerId::Mouse, location),
-                    hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
-                    delta: Vec2::ONE,
-                });
-            })
-            .run_if(run_once),
-        );
+        move_in_pre_update(&mut app, [tab]);
         app.update();
         assert_eq!(widget_moves(&mut app), [cue(tab, MenuMove::Hover)]);
         let row = button(&mut app, Target::Row(1));
@@ -2559,6 +2545,55 @@ mod tests {
         super::super::dialog::tests::click(&mut app, row);
         app.update();
         assert_eq!(widget_moves(&mut app), [cue(dialog, MenuMove::Confirm)]);
+    }
+
+    #[test]
+    fn settings_row_and_arrow_hover_precede_key_in_input_order() {
+        let scratch = Scratch::new("settings_row_and_arrow_hover_precede_key_in_input_order");
+        let mut app = screen_app(&scratch);
+        watch_widgets(&mut app);
+        open(&mut app);
+        let screen = root(&mut app);
+        let row = button(&mut app, Target::Row(1));
+        let arrow = button(
+            &mut app,
+            Target::Step {
+                row: 1,
+                forward: true,
+            },
+        );
+        move_in_pre_update(&mut app, [row, arrow]);
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+        app.update();
+
+        let cue = |widget, kind| WidgetMoved { widget, kind };
+        assert_eq!(
+            widget_moves(&mut app),
+            [
+                cue(row, MenuMove::Hover),
+                cue(arrow, MenuMove::Hover),
+                cue(screen, MenuMove::Step)
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_opening_covers_a_dialog_delete_hover_in_the_same_frame() {
+        use super::super::dialog::tests::dialog_with_delete;
+        use crate::DialogPlugin;
+
+        let scratch =
+            Scratch::new("settings_opening_covers_a_dialog_delete_hover_in_the_same_frame");
+        let mut app = screen_app(&scratch);
+        app.add_plugins(DialogPlugin);
+        watch_widgets(&mut app);
+        let (_, delete) = dialog_with_delete(&mut app, 0);
+        move_in_pre_update(&mut app, [delete]);
+        open(&mut app);
+
+        assert!(is_open(&mut app));
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        assert_eq!(widget_moves(&mut app), []);
     }
 
     #[test]
@@ -2677,6 +2712,24 @@ mod tests {
     }
 
     fn move_over(app: &mut App, entity: Entity) {
+        app.world_mut().trigger(move_event(entity));
+    }
+
+    fn move_in_pre_update<const N: usize>(app: &mut App, widgets: [Entity; N]) {
+        use bevy::ecs::schedule::common_conditions::run_once;
+
+        app.add_systems(
+            PreUpdate,
+            (move |mut commands: Commands| {
+                for widget in widgets {
+                    commands.trigger(move_event(widget));
+                }
+            })
+            .run_if(run_once),
+        );
+    }
+
+    fn move_event(entity: Entity) -> PointerMove {
         let nowhere = NormalizedRenderTarget::None {
             width: 0,
             height: 0,
@@ -2685,12 +2738,12 @@ mod tests {
             target: nowhere,
             position: Vec2::ZERO,
         };
-        app.world_mut().trigger(PointerMove {
+        PointerMove {
             entity,
             pointer: Pointer::new(PointerId::Mouse, location),
             hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
             delta: Vec2::ONE,
-        });
+        }
     }
 
     /// The hover map says the pointer rests on the button with this target

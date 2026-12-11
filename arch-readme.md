@@ -431,11 +431,13 @@ faster per query, and the two can differ in the last bit on the same function
   screen's rows and tabs (keys and clicks; a changed value of the selected row
   writes nothing) and by the dialogs, only when the lit row, the lit answer or
   the tab really changed (a wrapping list moves, the end of a row of buttons
-  does not), and never in the frame a menu opens or for a dialog under the top
-  one. Nothing here plays.
+  does not). The top dialog handles dialog navigation and activation. Nothing
+  here plays.
 - **Opt-in widget cues via `WidgetMoved { widget, kind }`.** Run your reader in
   `Update` with `.after(WidgetSystems::Moved)` to receive the frame's cues.
-  `Hover` carries the entered node, including an already lit row or answer.
+  `Hover` fires once per pointer entry and carries the entered node, including
+  an already lit row or answer. Opening-frame inputs and input on inactive or
+  covered widgets send no widget cues.
   Navigation and accepted activations carry the menu root. The Settings screen
   also sends `Confirm` for accepted Enter or clicks and `Back` for
   accepted Escape. `MenuSoundPlugin` continues to read `MenuMoved`.

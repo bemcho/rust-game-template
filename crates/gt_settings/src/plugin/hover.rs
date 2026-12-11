@@ -11,8 +11,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
 
-use super::dialog::{Dialog, DialogCursor, DialogDelete, DialogStyle, top_dialog};
-use super::{MenuMoved, SettingsOpen, WidgetMoved};
+use super::dialog::DialogDelete;
+use super::screen::Target;
+use super::{MenuMoved, WidgetMoved};
 use crate::dialog::MenuMove;
 
 /// A clickable node the pointer lights and ticks on. Its children may be what
@@ -149,46 +150,6 @@ impl WidgetHover<'_, '_> {
     }
 }
 
-#[derive(SystemParam)]
-struct DialogDeleteHover<'w, 's> {
-    deletes: Query<'w, 's, &'static DialogDelete>,
-    dialogs: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static Dialog,
-            &'static DialogStyle,
-            &'static DialogCursor,
-        ),
-    >,
-    settings_open: Option<Res<'w, SettingsOpen>>,
-}
-
-impl DialogDeleteHover<'_, '_> {
-    fn allows(&self, widget: Entity) -> bool {
-        let Ok(delete) = self.deletes.get(widget) else {
-            return true;
-        };
-        self.settings_open.is_none()
-            && self
-                .dialogs
-                .get(delete.dialog)
-                .is_ok_and(|(_, dialog, _, cursor)| {
-                    cursor.asking().is_none()
-                        && dialog
-                            .rows
-                            .get(cursor.lit())
-                            .is_some_and(|row| row.delete.is_some())
-                })
-            && top_dialog(
-                self.dialogs
-                    .iter()
-                    .map(|(root, _, style, _)| (root, style.z)),
-            ) == Some(delete.dialog)
-    }
-}
-
 /// Reads the hover map, which already says what the topmost pickable node is
 /// (a layer over the item hides it). An item that appears under a resting
 /// pointer is taken as entered without a tick: nothing ticks as a menu opens or
@@ -216,14 +177,13 @@ fn track_hover(
 /// same one says nothing.
 fn tick_hover(
     event: On<PointerMove>,
-    hoverables: Query<&Hoverable>,
+    hoverables: Query<(&Hoverable, Has<Target>, Has<DialogDelete>)>,
     widgets: WidgetHover,
     mut item: ResMut<HoverItem>,
     mut moves: MessageWriter<MenuMoved>,
     mut widget_moves: MessageWriter<WidgetMoved>,
-    dialog_delete: DialogDeleteHover,
 ) {
-    let Ok(&hovered) = hoverables.get(event.entity) else {
+    let Ok((&hovered, settings_button, delete_button)) = hoverables.get(event.entity) else {
         return;
     };
     if !hovered.live {
@@ -235,7 +195,9 @@ fn tick_hover(
             kind: MenuMove::Hover,
         });
     }
-    if dialog_delete.allows(event.entity) && widgets.entered(&event, &mut item) {
+    // The Settings and dialog observers queue their widget entries with the
+    // other inputs so the menu can check eligibility in Update.
+    if !settings_button && !delete_button && widgets.entered(&event, &mut item) {
         widget_moves.write(WidgetMoved {
             widget: event.entity,
             kind: MenuMove::Hover,
