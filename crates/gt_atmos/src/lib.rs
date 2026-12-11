@@ -11,21 +11,29 @@
 
 mod climate;
 mod clock;
+mod fog;
 mod light;
 mod noise;
 mod plugin;
+mod shaders;
 mod sun;
 mod wetness;
 mod wind;
 
 pub use climate::{Climate, Conditions, GroundWater, Sky, WEEK};
 pub use clock::Clock;
+pub use fog::{FOG_EXTRA, FOG_SOURCES, FogLaw, FogLook};
 pub use light::{SkyLight, SkyLook};
 pub use plugin::{
-    Atmos, AtmosPlugin, AtmosSystems, ClockRate, SkyCamera, SkyMoon, SkySun, Weather, Wind,
-    WorldClock, advance_clock, blow_wind, light_the_sky, moon_light, sky_atmosphere, start_clock,
-    sun_light,
+    Atmos, AtmosPlugin, AtmosSystems, ClockRate, DenseFog, FogField, FogFragment, FogOverlay,
+    FogPass, GroundFog, SkyCamera, SkyMoon, SkySun, ViewGround, Weather, Wind, WindBend,
+    WindBuffer, WorldClock, advance_clock, bend_wind, blow_wind, clear_ground_fog, feed_ground_fog,
+    light_the_sky, moon_light, prepare_wind_buffer, sky_atmosphere, start_clock, sun_light,
 };
+pub use shaders::{SHADER_MODULES, ShaderModule};
 pub use sun::SunPath;
 pub use wetness::{Ramp, level};
-pub use wind::{FULL_BEND, GUST_SLOT, gust, strength as wind_strength, velocity as wind_velocity};
+pub use wind::{
+    FULL_BEND, GUST_SLOT, bend as wind_bend, gust, strength as wind_strength,
+    velocity as wind_velocity,
+};
