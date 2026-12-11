@@ -6,10 +6,15 @@
 //!
 //! The stack itself is Bevy's: UI picking and input focus.
 //!
-//! Also [`Notice`], a line of text that shows when written and fades away.
+//! Also [`Notice`], a line of text that shows when written and fades away, and
+//! [`KeepClearPlugin`], which keeps a [`Floating`] panel off the text nodes marked
+//! [`KeepClear`].
 
 mod notice;
 mod plugin;
 mod stack;
 
-pub use plugin::{HudPlugin, HudSystems, Notice, WorldInput, keys_on_world, pointer_on_world};
+pub use plugin::{
+    Floating, HudPlugin, HudSystems, KeepClear, KeepClearPlugin, KeepClearSystems, Notice,
+    WorldInput, clear_of, keys_on_world, pointer_on_world, text_bounds,
+};
