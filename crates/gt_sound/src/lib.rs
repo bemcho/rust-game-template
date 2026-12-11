@@ -10,5 +10,5 @@ mod budget;
 mod law;
 mod plugin;
 
-pub use law::gain;
+pub use law::{FLOOR_SHARE, gain, gain_with_floor};
 pub use plugin::{Loudness, PlaySound, SoundPlugin, SoundStats, SoundSystems, Voice, ears};

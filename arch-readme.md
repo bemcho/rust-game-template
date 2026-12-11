@@ -1098,7 +1098,7 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | Components | `Voice` (on every voice the crate spawns), `Loudness` |
 | Read | `SoundStats` |
 | Hooks | the `SoundSystems` set (`Update`), `ears(gap)` |
-| Also | `gain(distance, reach)` |
+| Also | `gain(distance, reach)`, `gain_with_floor(distance, reach, min_floor)` |
 | Flags | none |
 
 - **The law** of every positional sound: full volume inside reach / 8, inverse
@@ -1107,6 +1107,9 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   `gain(0.99 r, r)` < 0.01). Each positional voice gets a `SpatialScale` of
   1 / reach, which keeps rodio's own falloff at 1 inside the reach: rodio only
   pans. The loudness is fixed when the voice starts.
+  `gain_with_floor` keeps a floor in metres for short reaches (`reach / 8` is
+  under 1 m for a reach under 8 m): the full-volume zone is at least `min_floor`;
+  with 0 it is `gain` bit for bit, so `gain` and every starter are unchanged.
 - **The budget**, each frame: cull what is out of reach or malformed; merge
   the same clip in the same 16 m cell (flat sounds: the same clip) into the
   loudest, or into a voice of theirs started within the 100 ms window; sort by
