@@ -362,6 +362,34 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         Vec::new()
     }
 
+    /// An activation can edit the draft without returning an effect.
+    pub(crate) fn activate(&mut self, input: MenuInput) -> (Vec<Effect<A, K>>, bool) {
+        let display = self.staged.display;
+        let preset = self.staged.preset;
+        let side = matches!(input, MenuInput::Left | MenuInput::Right);
+        let choices = side.then(|| self.staged.game_choices.clone());
+        let keys = matches!(
+            input,
+            MenuInput::Enter | MenuInput::Row(_) | MenuInput::Delete
+        )
+        .then(|| {
+            self.staged
+                .table
+                .bound()
+                .map(|(_, key)| key)
+                .collect::<Vec<_>>()
+        });
+        let effects = self.input(input);
+        let changed = self.staged.display != display
+            || self.staged.preset != preset
+            || choices.is_some_and(|choices| choices != self.staged.game_choices)
+            || keys.is_some_and(|keys| {
+                keys.into_iter()
+                    .ne(self.staged.table.bound().map(|(_, key)| key))
+            });
+        (effects, changed)
+    }
+
     /// The press the capture read, or `None` if it was cancelled.
     pub(crate) fn captured(&mut self, key: Option<K>) -> Vec<Effect<A, K>> {
         if let (Some(action), Some(key)) = (self.capturing.take(), key) {

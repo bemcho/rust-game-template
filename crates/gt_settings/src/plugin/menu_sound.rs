@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use super::{BaseVolume, MenuMoved, Settings, VolumeChannel};
+use super::{BaseVolume, MenuMoved, Settings, VolumeChannel, WidgetMoved};
 use crate::dialog::MenuMove;
 
 /// The clips of the menu's cues, made by the game (the crate cannot depend on
@@ -62,6 +62,7 @@ pub struct MenuSoundSystems;
 impl Plugin for MenuSoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<MenuMoved>()
+            .add_message::<WidgetMoved>()
             .insert_resource(CueChannel(self.channel.clone()))
             .add_systems(Update, play_menu_cue.in_set(MenuSoundSystems));
     }
@@ -223,6 +224,38 @@ mod tests {
         let now = cues(&mut app);
         assert_eq!(now.len(), 1);
         assert_eq!(now[0].1, sounds.confirm.expect("a clip"));
+    }
+
+    #[test]
+    fn stock_menu_sound_ignores_the_new_message() {
+        let scratch = Scratch::new("stock_menu_sound_ignores_the_new_message");
+        let (mut app, sounds) = sound_app(&scratch);
+        let widget = app.world_mut().spawn_empty().id();
+        let confirm = WidgetMoved {
+            widget,
+            kind: MenuMove::Confirm,
+        };
+        send(&mut app, confirm);
+        assert!(cues(&mut app).is_empty());
+        app.world_mut().write_message(moved(MenuMove::Confirm));
+        app.world_mut().write_message(moved(MenuMove::Step));
+        send(&mut app, confirm);
+        let played = cues(&mut app);
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0].1, sounds.tick);
+    }
+
+    #[test]
+    fn menu_sounds_absent_plays_nothing() {
+        let scratch = Scratch::new("menu_sounds_absent_plays_nothing");
+        let mut app = unstarted(&scratch);
+        app.update();
+        send(&mut app, moved(MenuMove::Step));
+        assert!(cues(&mut app).is_empty());
+
+        let (mut muted, _) = sound_app_on(&scratch, "volume.music = 0\n");
+        send(&mut muted, moved(MenuMove::Step));
+        assert!(cues(&mut muted).is_empty());
     }
 
     #[test]

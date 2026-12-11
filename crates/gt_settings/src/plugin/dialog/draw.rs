@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 
+use super::super::hover::CursorHover;
 use super::{
     Dialog, DialogAnswer, DialogCursor, DialogDelete, DialogHint, DialogPanel, DialogRowNode,
     DialogStyle, DialogTitle, TextLook,
@@ -104,6 +105,10 @@ fn spawn_list(
         for (row, content) in dialog.rows.iter().enumerate() {
             let node = (
                 DialogRowNode { dialog: root, row },
+                CursorHover(Hoverable {
+                    live: content.enabled,
+                    ..Hoverable::new(root, row as u32 + 3)
+                }),
                 style.row.clone(),
                 BorderColor::all(style.row_border),
                 BackgroundColor(style.row_background),
@@ -191,8 +196,18 @@ fn spawn_buttons(
                 dialog: root,
                 yes: false,
             };
-            spawn_button(buttons, yes, &question.yes, style);
-            spawn_button(buttons, no, &question.no, style);
+            spawn_button(
+                buttons,
+                (yes, CursorHover(Hoverable::new(root, 1))),
+                &question.yes,
+                style,
+            );
+            spawn_button(
+                buttons,
+                (no, CursorHover(Hoverable::new(root, 2))),
+                &question.no,
+                style,
+            );
         } else if let Some(word) = &dialog.delete_button
             && dialog.rows.iter().any(|row| row.delete.is_some())
         {

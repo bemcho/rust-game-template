@@ -4,13 +4,16 @@
 //! the pointer is over it ([`HoverItem`]), and says [`MenuMove::Hover`] once
 //! when the pointer *moves* onto it.
 //!
-//! Rows and answers that a cursor lights (a dialog's, the screen's rows) are not
-//! here: hovering moves their cursor, which is how one item per list stays lit.
+//! Rows and answers that a cursor lights use the same entry tracking for
+//! `WidgetMoved`. Their cursor still determines the lit item and legacy tick.
 
+use bevy::ecs::system::SystemParam;
 use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
 
-use super::MenuMoved;
+use super::dialog::DialogDelete;
+use super::screen::Target;
+use super::{MenuMoved, WidgetMoved};
 use crate::dialog::MenuMove;
 
 /// A clickable node the pointer lights and ticks on. Its children may be what
@@ -41,6 +44,11 @@ impl Hoverable {
     }
 }
 
+/// An item lit by the menu cursor. It shares hover entry tracking with
+/// `Hoverable` while keeping the legacy hover observer and painter separate.
+#[derive(Component)]
+pub(super) struct CursorHover(pub Hoverable);
+
 /// Which hoverable the pointer is over, and which one last ticked. A painter
 /// compares a node's [`Hoverable`] with `under`.
 #[derive(Resource, Default, Debug, PartialEq, Eq)]
@@ -49,6 +57,7 @@ pub struct HoverItem {
     /// The item the pointer entered last, ticked or already there when it
     /// appeared. `None` while the pointer is over no hoverable.
     entered: Option<Hoverable>,
+    widget_entered: Option<Hoverable>,
 }
 
 impl HoverItem {
@@ -77,6 +86,7 @@ pub struct HoverPlugin;
 impl Plugin for HoverPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<MenuMoved>()
+            .add_message::<WidgetMoved>()
             .init_resource::<HoverMap>()
             .init_resource::<HoverItem>()
             .add_systems(Update, track_hover.in_set(HoverSystems::Track))
@@ -103,6 +113,43 @@ fn hoverable_at(
         .filter(|item| item.live)
 }
 
+#[derive(SystemParam)]
+pub(super) struct WidgetHover<'w, 's> {
+    buttons: Query<'w, 's, &'static Hoverable>,
+    cursor_items: Query<'w, 's, &'static CursorHover>,
+    parents: Query<'w, 's, &'static ChildOf>,
+}
+
+impl WidgetHover<'_, '_> {
+    fn at(&self, entity: Entity) -> Option<(Entity, Hoverable)> {
+        std::iter::once(entity)
+            .chain(self.parents.iter_ancestors(entity))
+            .find_map(|node| {
+                let item = self
+                    .buttons
+                    .get(node)
+                    .copied()
+                    .or_else(|_| self.cursor_items.get(node).map(|item| item.0))
+                    .ok()?;
+                Some((node, item))
+            })
+            .filter(|(_, item)| item.live)
+    }
+
+    /// Only the nearest widget claims a move bubbling from its label. An
+    /// arrow claims it before the surrounding cursor row can.
+    pub(super) fn entered(&self, event: &On<PointerMove>, hover: &mut HoverItem) -> bool {
+        self.at(event.original_event_target())
+            .is_some_and(|(node, item)| {
+                if node != event.entity || hover.widget_entered == Some(item) {
+                    return false;
+                }
+                hover.widget_entered = Some(item);
+                true
+            })
+    }
+}
+
 /// Reads the hover map, which already says what the topmost pickable node is
 /// (a layer over the item hides it). An item that appears under a resting
 /// pointer is taken as entered without a tick: nothing ticks as a menu opens or
@@ -111,14 +158,18 @@ fn track_hover(
     map: Res<HoverMap>,
     hoverables: Query<&Hoverable>,
     parents: Query<&ChildOf>,
+    widgets: WidgetHover,
     mut item: ResMut<HoverItem>,
 ) {
-    let under = map
-        .values()
-        .flat_map(|hits| hits.keys())
-        .find_map(|&entity| hoverable_at(entity, &hoverables, &parents));
+    let hits = || map.values().flat_map(|hits| hits.keys().copied());
+    let under = hits().find_map(|entity| hoverable_at(entity, &hoverables, &parents));
     let entered = under.and(item.entered.or(under));
-    item.set_if_neq(HoverItem { under, entered });
+    let widget_entered = hits().find_map(|entity| widgets.at(entity).map(|(_, item)| item));
+    item.set_if_neq(HoverItem {
+        under,
+        entered,
+        widget_entered,
+    });
 }
 
 /// On moving, not on entering, as a dialog's rows do: a node drawn under a
@@ -126,11 +177,13 @@ fn track_hover(
 /// same one says nothing.
 fn tick_hover(
     event: On<PointerMove>,
-    hoverables: Query<&Hoverable>,
+    hoverables: Query<(&Hoverable, Has<Target>, Has<DialogDelete>)>,
+    widgets: WidgetHover,
     mut item: ResMut<HoverItem>,
     mut moves: MessageWriter<MenuMoved>,
+    mut widget_moves: MessageWriter<WidgetMoved>,
 ) {
-    let Ok(&hovered) = hoverables.get(event.entity) else {
+    let Ok((&hovered, settings_button, delete_button)) = hoverables.get(event.entity) else {
         return;
     };
     if !hovered.live {
@@ -139,6 +192,14 @@ fn tick_hover(
     if item.entered != Some(hovered) {
         item.entered = Some(hovered);
         moves.write(MenuMoved {
+            kind: MenuMove::Hover,
+        });
+    }
+    // The Settings and dialog observers queue their widget entries with the
+    // other inputs so the menu can check eligibility in Update.
+    if !settings_button && !delete_button && widgets.entered(&event, &mut item) {
+        widget_moves.write(WidgetMoved {
+            widget: event.entity,
             kind: MenuMove::Hover,
         });
     }

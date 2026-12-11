@@ -14,13 +14,13 @@ use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
 
-use draw::{draw_dialogs, hide_dialogs, light_dialogs};
+use draw::{Drawn, draw_dialogs, hide_dialogs, light_dialogs};
 
-use super::MenuMoved;
-use super::hover::{self, HoverSystems};
+use super::hover::{self, HoverSystems, WidgetHover};
 use super::keys::menu_keys;
 use super::screen::stop_pointer_events;
-use crate::dialog::{DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState};
+use super::{HoverItem, MenuMoved, SettingsOpen, WidgetMoved, WidgetSystems};
+use crate::dialog::{DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuMove};
 
 /// What a game has of the dialogs: add it beside the settings plugin. No dialog
 /// exists until the game spawns a [`Dialog`].
@@ -31,6 +31,7 @@ impl Plugin for DialogPlugin {
         hover::ensure(app);
         app.add_message::<DialogChosen>()
             .add_message::<MenuMoved>()
+            .add_message::<WidgetMoved>()
             .init_resource::<DialogDefaults>()
             .init_resource::<DialogInputs>()
             .configure_sets(
@@ -49,7 +50,9 @@ impl Plugin for DialogPlugin {
                     read_dialog_keys.in_set(DialogSystems::Keys),
                     // Every frame, also with no dialog: an input queued for one
                     // that is gone must never act on a dialog opened later.
-                    run_dialogs.in_set(DialogSystems::Input),
+                    run_dialogs
+                        .in_set(DialogSystems::Input)
+                        .in_set(WidgetSystems::Moved),
                     (open_dialogs, draw_dialogs, light_dialogs)
                         .chain()
                         .in_set(DialogSystems::Draw),
@@ -63,6 +66,7 @@ impl Plugin for DialogPlugin {
             )
             .add_observer(hover_row)
             .add_observer(hover_answer)
+            .add_observer(hover_delete)
             .add_observer(click_row)
             .add_observer(click_answer)
             .add_observer(click_delete);
@@ -340,10 +344,15 @@ pub struct DialogDelete {
 /// The inputs of the frame, for the dialogs they are for: the pointer's first
 /// (it is queued in `PreUpdate`), then the keys'.
 #[derive(Resource, Default)]
-struct DialogInputs(Vec<(Entity, DialogInput)>);
+struct DialogInputs(Vec<(Entity, QueuedInput)>);
+
+enum QueuedInput {
+    Menu(DialogInput, Option<Entity>),
+    HoverDelete(Entity),
+}
 
 /// The dialog that has the input: the highest `z`.
-fn top_dialog(dialogs: impl Iterator<Item = (Entity, i32)>) -> Option<Entity> {
+pub(super) fn top_dialog(dialogs: impl Iterator<Item = (Entity, i32)>) -> Option<Entity> {
     dialogs.max_by_key(|&(_, z)| z).map(|(dialog, _)| dialog)
 }
 
@@ -353,9 +362,15 @@ fn hover_row(
     event: On<PointerMove>,
     rows: Query<&DialogRowNode>,
     mut inputs: ResMut<DialogInputs>,
+    widgets: WidgetHover,
+    mut hover: ResMut<HoverItem>,
 ) {
     if let Ok(row) = rows.get(event.entity) {
-        inputs.0.push((row.dialog, DialogInput::Hover(row.row)));
+        let entry = widgets.entered(&event, &mut hover).then_some(event.entity);
+        inputs.0.push((
+            row.dialog,
+            QueuedInput::Menu(DialogInput::Hover(row.row), entry),
+        ));
     }
 }
 
@@ -365,11 +380,31 @@ fn hover_answer(
     event: On<PointerMove>,
     answers: Query<&DialogAnswer>,
     mut inputs: ResMut<DialogInputs>,
+    widgets: WidgetHover,
+    mut hover: ResMut<HoverItem>,
 ) {
     if let Ok(answer) = answers.get(event.entity) {
+        let entry = widgets.entered(&event, &mut hover).then_some(event.entity);
+        inputs.0.push((
+            answer.dialog,
+            QueuedInput::Menu(DialogInput::HoverAnswer(answer.yes), entry),
+        ));
+    }
+}
+
+fn hover_delete(
+    event: On<PointerMove>,
+    buttons: Query<&DialogDelete>,
+    mut inputs: ResMut<DialogInputs>,
+    widgets: WidgetHover,
+    mut hover: ResMut<HoverItem>,
+) {
+    if let Ok(button) = buttons.get(event.entity)
+        && widgets.entered(&event, &mut hover)
+    {
         inputs
             .0
-            .push((answer.dialog, DialogInput::HoverAnswer(answer.yes)));
+            .push((button.dialog, QueuedInput::HoverDelete(event.entity)));
     }
 }
 
@@ -385,7 +420,10 @@ fn click_row(
     };
     click.propagate(false);
     if click.button == PointerButton::Primary {
-        inputs.0.push((row.dialog, DialogInput::Click(row.row)));
+        inputs.0.push((
+            row.dialog,
+            QueuedInput::Menu(DialogInput::Click(row.row), None),
+        ));
     }
 }
 
@@ -399,9 +437,10 @@ fn click_answer(
     };
     click.propagate(false);
     if click.button == PointerButton::Primary {
-        inputs
-            .0
-            .push((answer.dialog, DialogInput::Answer(answer.yes)));
+        inputs.0.push((
+            answer.dialog,
+            QueuedInput::Menu(DialogInput::Answer(answer.yes), None),
+        ));
     }
 }
 
@@ -415,7 +454,9 @@ fn click_delete(
     };
     click.propagate(false);
     if click.button == PointerButton::Primary {
-        inputs.0.push((button.dialog, DialogInput::Delete));
+        inputs
+            .0
+            .push((button.dialog, QueuedInput::Menu(DialogInput::Delete, None)));
     }
 }
 
@@ -430,7 +471,7 @@ fn read_dialog_keys(
     };
     let keys = menu_keys(&keys)
         .into_iter()
-        .map(|key| (top, DialogInput::Key(key)));
+        .map(|key| (top, QueuedInput::Menu(DialogInput::Key(key), None)));
     inputs.0.extend(keys);
 }
 
@@ -438,25 +479,72 @@ fn read_dialog_keys(
 /// each moved. An input for another dialog, or for one that is gone, is dropped.
 fn run_dialogs(
     mut inputs: ResMut<DialogInputs>,
-    mut dialogs: Query<(&Dialog, &mut DialogCursor)>,
+    mut dialogs: Query<(&Dialog, &mut DialogCursor, Has<Drawn>)>,
     styles: Query<(Entity, &DialogStyle), With<Dialog>>,
+    settings_open: Option<Res<SettingsOpen>>,
     mut chosen: MessageWriter<DialogChosen>,
     mut moves: MessageWriter<MenuMoved>,
+    mut widgets: MessageWriter<WidgetMoved>,
 ) {
     let top = top_dialog(styles.iter().map(|(dialog, style)| (dialog, style.z)));
     for (dialog, input) in inputs.0.drain(..) {
         if Some(dialog) != top {
             continue;
         }
-        let Ok((content, mut cursor)) = dialogs.get_mut(dialog) else {
+        let Ok((content, mut cursor, drawn)) = dialogs.get_mut(dialog) else {
             continue;
+        };
+        let widget_active = drawn && settings_open.is_none();
+        let (input, entry) = match input {
+            QueuedInput::Menu(input, entry) => (input, entry),
+            QueuedInput::HoverDelete(widget) => {
+                if widget_active && cursor.asking().is_none() {
+                    widgets.write(WidgetMoved {
+                        widget,
+                        kind: MenuMove::Hover,
+                    });
+                }
+                continue;
+            }
         };
         let before = cursor.0;
         let mut state = before;
         let choice = state.input(&content.rows, content.direction, input);
         cursor.set_if_neq(DialogCursor(state));
-        if let Some(kind) = state.moved(&before, input, choice) {
+        let moved = state.moved(&before, input, choice);
+        if let Some(kind) = moved {
             moves.write(MenuMoved { kind });
+        }
+        if widget_active {
+            let widget_move = match input {
+                DialogInput::Hover(row)
+                    if before.asking().is_none()
+                        && content.rows.get(row).is_some_and(|row| row.enabled) =>
+                {
+                    entry.map(|widget| WidgetMoved {
+                        widget,
+                        kind: MenuMove::Hover,
+                    })
+                }
+                DialogInput::HoverAnswer(_) if before.asking().is_some() => {
+                    entry.map(|widget| WidgetMoved {
+                        widget,
+                        kind: MenuMove::Hover,
+                    })
+                }
+                // A disabled click can still change legacy focus.
+                DialogInput::Click(row) if content.rows.get(row).is_none_or(|row| !row.enabled) => {
+                    None
+                }
+                DialogInput::Hover(_) | DialogInput::HoverAnswer(_) => None,
+                _ => moved.map(|kind| WidgetMoved {
+                    widget: dialog,
+                    kind,
+                }),
+            };
+            if let Some(message) = widget_move {
+                widgets.write(message);
+            }
         }
         if let Some(choice) = choice {
             chosen.write(DialogChosen { dialog, choice });
@@ -495,7 +583,7 @@ fn open_dialogs(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use bevy::camera::NormalizedRenderTarget;
@@ -504,6 +592,7 @@ mod tests {
     use bevy::picking::hover::HoverMap;
     use bevy::picking::pointer::{Location, PointerId};
 
+    use super::super::tests::{watch_widgets, widget_moves};
     use super::*;
     use crate::dialog::{Asked, MenuMove, Question};
     use crate::plugin::Hoverable;
@@ -570,7 +659,7 @@ mod tests {
             .collect()
     }
 
-    pub(super) fn spawn_dialog(app: &mut App, z: i32, rows: Vec<DialogRow>) -> Entity {
+    pub(in crate::plugin) fn spawn_dialog(app: &mut App, z: i32, rows: Vec<DialogRow>) -> Entity {
         let dialog = Dialog { rows, ..default() };
         let style = DialogStyle { z, ..default() };
         app.world_mut().spawn((dialog, style)).id()
@@ -637,7 +726,7 @@ mod tests {
         });
     }
 
-    fn click(app: &mut App, entity: Entity) {
+    pub(in crate::plugin) fn click(app: &mut App, entity: Entity) {
         click_with(app, entity, PointerButton::Primary);
     }
 
@@ -894,6 +983,48 @@ mod tests {
     }
 
     #[test]
+    fn a_dialog_spawned_after_input_cues_on_the_next_frame() {
+        use bevy::ecs::schedule::common_conditions::run_once;
+
+        let mut app = dialog_app();
+        watch_widgets(&mut app);
+        app.add_systems(
+            Update,
+            (|mut commands: Commands| {
+                commands.spawn((
+                    Dialog {
+                        rows: rows(1),
+                        ..default()
+                    },
+                    Mine,
+                ));
+            })
+            .after(DialogSystems::Input)
+            .before(DialogSystems::Draw)
+            .run_if(run_once),
+        );
+        app.update();
+        let world = app.world_mut();
+        let dialog = world
+            .query_filtered::<Entity, With<Mine>>()
+            .single(world)
+            .unwrap();
+        drawn_row(&mut app, dialog, 0);
+        assert!(widget_moves(&mut app).is_empty());
+
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(chosen(&app), [DialogChoice::Row(0)]);
+        assert_eq!(moves(&mut app), [MenuMove::Confirm]);
+        assert_eq!(
+            widget_moves(&mut app),
+            [WidgetMoved {
+                widget: dialog,
+                kind: MenuMove::Confirm,
+            }]
+        );
+    }
+
+    #[test]
     fn a_key_that_lit_another_row_says_step_and_one_at_the_end_says_nothing() {
         let mut app = dialog_app();
         let dialog = Dialog {
@@ -1031,5 +1162,223 @@ mod tests {
         assert!(moves(&mut app).is_empty());
         tap(&mut app, KeyCode::ArrowDown);
         assert_eq!(moves(&mut app), [MenuMove::Step]);
+    }
+
+    pub(in crate::plugin) fn drawn_row(app: &mut App, dialog: Entity, index: usize) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &DialogRowNode)>()
+            .iter(world)
+            .find_map(|(entity, row)| (row.dialog == dialog && row.row == index).then_some(entity))
+            .expect("a drawn row")
+    }
+
+    pub(in crate::plugin) fn dialog_with_delete(
+        app: &mut App,
+        selected: usize,
+    ) -> (Entity, Entity) {
+        let mut rows = rows(2);
+        rows[0].delete = Some(question());
+        let dialog = app
+            .world_mut()
+            .spawn((
+                Dialog {
+                    rows,
+                    delete_button: Some("Delete".into()),
+                    ..default()
+                },
+                DialogCursor::at(selected),
+            ))
+            .id();
+        app.update();
+        let world = app.world_mut();
+        let delete = world
+            .query_filtered::<Entity, With<DialogDelete>>()
+            .single(world)
+            .unwrap();
+        (dialog, delete)
+    }
+
+    #[test]
+    fn live_delete_button_cues_on_entry_with_a_non_deletable_selection() {
+        let mut app = dialog_app();
+        watch_widgets(&mut app);
+        let (dialog, delete) = dialog_with_delete(&mut app, 1);
+        let entry = [WidgetMoved {
+            widget: delete,
+            kind: MenuMove::Hover,
+        }];
+
+        hover(&mut app, delete);
+        rest_on(&mut app, Some(delete));
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        assert_eq!(widget_moves(&mut app), entry);
+
+        hover(&mut app, delete);
+        app.update();
+        assert!(moves(&mut app).is_empty());
+        assert!(widget_moves(&mut app).is_empty());
+
+        rest_on(&mut app, None);
+        hover(&mut app, delete);
+        rest_on(&mut app, Some(delete));
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        assert_eq!(widget_moves(&mut app), entry);
+
+        click(&mut app, delete);
+        app.update();
+        assert!(moves(&mut app).is_empty());
+        assert!(widget_moves(&mut app).is_empty());
+        assert!(chosen(&app).is_empty());
+        assert_eq!(cursor(&app, dialog), 1);
+        assert!(
+            app.world()
+                .get::<DialogCursor>(dialog)
+                .unwrap()
+                .asking()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn dialog_hover_ticks_once_per_entry() {
+        let mut app = dialog_app();
+        watch_widgets(&mut app);
+        let dialog = app
+            .world_mut()
+            .spawn(Dialog {
+                rows: vec![
+                    DialogRow {
+                        delete: Some(question()),
+                        confirm: Some(question()),
+                        ..DialogRow::new("One")
+                    },
+                    DialogRow::new("Two"),
+                ],
+                delete_button: Some("Delete".into()),
+                ..default()
+            })
+            .id();
+        app.update();
+        let first = drawn_row(&mut app, dialog, 0);
+        let second = drawn_row(&mut app, dialog, 1);
+        let delete = {
+            let world = app.world_mut();
+            world
+                .query_filtered::<Entity, With<DialogDelete>>()
+                .single(world)
+                .unwrap()
+        };
+        let check_entry = |app: &mut App, widget| {
+            hover(app, widget);
+            rest_on(app, Some(widget));
+            assert_eq!(
+                widget_moves(app),
+                [WidgetMoved {
+                    widget,
+                    kind: MenuMove::Hover
+                }]
+            );
+            for _ in 0..10 {
+                hover(app, widget);
+                app.update();
+            }
+            assert!(widget_moves(app).is_empty());
+        };
+        check_entry(&mut app, first);
+        check_entry(&mut app, second);
+        rest_on(&mut app, None);
+        check_entry(&mut app, first);
+        check_entry(&mut app, delete);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(
+            widget_moves(&mut app),
+            [WidgetMoved {
+                widget: dialog,
+                kind: MenuMove::Confirm
+            }]
+        );
+        let (yes, no) = {
+            let world = app.world_mut();
+            let mut query = world.query::<(Entity, &DialogAnswer)>();
+            let mut answers = query.iter(world);
+            let (first, answer) = answers.next().unwrap();
+            let (second, _) = answers.next().unwrap();
+            if answer.yes {
+                (first, second)
+            } else {
+                (second, first)
+            }
+        };
+        check_entry(&mut app, yes);
+        check_entry(&mut app, no);
+        check_entry(&mut app, yes);
+    }
+
+    #[test]
+    fn inactive_and_disabled_items_send_neither_message() {
+        let mut app = dialog_app();
+        watch_widgets(&mut app);
+        let disabled = DialogRow {
+            enabled: false,
+            ..DialogRow::new("Disabled")
+        };
+        let dialog = spawn_dialog(&mut app, 20, vec![disabled, DialogRow::new("Enabled")]);
+        app.update();
+        assert!(widget_moves(&mut app).is_empty());
+        assert!(moves(&mut app).is_empty());
+        let disabled = drawn_row(&mut app, dialog, 0);
+        hover(&mut app, disabled);
+        click(&mut app, disabled);
+        tap(&mut app, KeyCode::Enter);
+        assert!(widget_moves(&mut app).is_empty());
+        assert!(moves(&mut app).is_empty());
+        let covered = drawn_row(&mut app, dialog, 1);
+        hover(&mut app, covered);
+        app.update();
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        assert_eq!(
+            widget_moves(&mut app),
+            [WidgetMoved {
+                widget: covered,
+                kind: MenuMove::Hover
+            }]
+        );
+        hover(&mut app, disabled);
+        app.update();
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        assert!(widget_moves(&mut app).is_empty());
+        spawn_dialog(&mut app, 21, rows(2));
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(moves(&mut app), [MenuMove::Step]);
+        assert!(widget_moves(&mut app).is_empty());
+        hover(&mut app, covered);
+        click(&mut app, covered);
+        app.update();
+        assert!(widget_moves(&mut app).is_empty());
+        assert!(moves(&mut app).is_empty());
+    }
+
+    #[test]
+    fn keyboard_moves_and_activation_send_their_kinds() {
+        let mut app = dialog_app();
+        watch_widgets(&mut app);
+        let dialog = spawn_dialog(&mut app, 20, rows(2));
+        app.update();
+        for (key, kind) in [
+            (KeyCode::ArrowDown, MenuMove::Step),
+            (KeyCode::Enter, MenuMove::Confirm),
+            (KeyCode::Escape, MenuMove::Back),
+        ] {
+            tap(&mut app, key);
+            assert_eq!(moves(&mut app), [kind]);
+            assert_eq!(
+                widget_moves(&mut app),
+                [WidgetMoved {
+                    widget: dialog,
+                    kind
+                }]
+            );
+        }
     }
 }
