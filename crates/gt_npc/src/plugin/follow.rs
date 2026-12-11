@@ -4,8 +4,10 @@
 use bevy::ecs::system::ParallelCommands;
 use bevy::prelude::*;
 
+use super::route::ARRIVAL;
 use super::{Body, Npc, NpcMove, NpcState, Reacts, WalkRoute, Warned, usable, warn_once};
 use crate::FollowEnd;
+use crate::stand_off::{StandOffStep, stand_off};
 use crate::trail::{FollowLimits, FollowStep, Follower, STEP};
 
 /// The longest trail a follower may lag by unless told otherwise, metres.
@@ -112,6 +114,59 @@ impl Follow {
         } else {
             None
         }
+    }
+}
+
+/// Keep a gap from a leader in a straight line, closing in when it walks off
+/// and backing away when it walks into the follower: unlike a [`Follow`] it
+/// keeps no trail, and it does not wait for bodies. The NPC heads for the spot
+/// `gap` metres from the leader on its own side of it, standing
+/// ([`NpcState::CaughtUp`]) within its [`Npc::arrival`] of it, or 0.5 m or its
+/// radius when that is more, and walking ([`NpcState::Following`]) otherwise at
+/// 1.2 m/s for each metre it lags, between `walk` and `run`. [`StandOff::hold`]
+/// is how a game says "wait here". The crate removes this, with a
+/// [`FollowEnded`] of [`FollowEnd::LeaderGone`], when the leader or its
+/// `GlobalTransform` is gone.
+///
+/// It reads the leader's pose as the last frame left it. An NPC that also has a
+/// [`WalkRoute`] or a [`Follow`] walks that, one with a bad `gap` is left out
+/// (its route still walks), each with one warning.
+#[derive(Component, Clone, Debug)]
+pub struct StandOff {
+    leader: Entity,
+    gap: f32,
+    held: bool,
+}
+
+impl StandOff {
+    /// Keeps `gap` metres (finite and not below 0) from `leader`.
+    pub fn new(leader: Entity, gap: f32) -> Self {
+        StandOff {
+            leader,
+            gap,
+            held: false,
+        }
+    }
+
+    /// Stands it ([`NpcState::Resting`]) while `held`. The leader's going still
+    /// ends it.
+    pub fn hold(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    /// Whether [`StandOff::hold`] stands it.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    /// Who it keeps its gap from.
+    pub fn leader(&self) -> Entity {
+        self.leader
+    }
+
+    /// The number that keeps it from being steered, if any.
+    pub(super) fn bad_field(&self) -> Option<&'static str> {
+        (!(self.gap.is_finite() && self.gap >= 0.0)).then_some("StandOff.gap")
     }
 }
 
@@ -283,6 +338,89 @@ pub(super) fn steer_followers(
                         commands.write_message(FollowEnded { npc: entity, end });
                         commands.entity(entity).try_remove::<Follow>();
                     });
+                }
+            }
+        },
+    );
+}
+
+type StandingOff<'a> = (
+    Entity,
+    &'a Npc,
+    &'a Body,
+    &'a GlobalTransform,
+    &'a mut StandOff,
+    &'a mut NpcMove,
+    &'a mut NpcState,
+    Option<&'a Reacts>,
+);
+
+pub(super) fn steer_stand_offs(
+    time: Res<Time>,
+    leaders: Query<&GlobalTransform>,
+    mut followers: Query<StandingOff, (Without<WalkRoute>, Without<Follow>)>,
+    commands: ParallelCommands,
+) {
+    let dt = time.delta_secs();
+    followers.par_iter_mut().for_each(
+        |(entity, npc, body, transform, stand, mut wanted, mut state, reacts)| {
+            // A reaction has it.
+            if reacts.is_some_and(Reacts::reacting) {
+                return;
+            }
+            // The unusable have been warned about and stand already.
+            let Ok(at) = usable(npc, Some(body), Some(transform)) else {
+                return;
+            };
+            if stand.bad_field().is_some() {
+                return;
+            }
+            let Ok(leader) = leaders.get(stand.leader) else {
+                *wanted = NpcMove::default();
+                state.set_if_neq(NpcState::Idle);
+                commands.command_scope(|mut commands| {
+                    commands.write_message(FollowEnded {
+                        npc: entity,
+                        end: FollowEnd::LeaderGone,
+                    });
+                    commands.entity(entity).try_remove::<StandOff>();
+                });
+                return;
+            };
+            if stand.held {
+                *wanted = NpcMove::default();
+                state.set_if_neq(NpcState::Resting);
+                return;
+            }
+            // A leader that is nowhere has no gap to keep: it stands.
+            let leader = leader.translation().xz();
+            if !leader.is_finite() {
+                *wanted = NpcMove::default();
+                state.set_if_neq(NpcState::CaughtUp);
+                return;
+            }
+            let arrival = npc.arrival.unwrap_or(body.radius.max(ARRIVAL));
+            let step = stand_off(
+                at.to_array(),
+                leader.to_array(),
+                stand.gap,
+                arrival,
+                npc.walk,
+                npc.run,
+                dt,
+            );
+            match step {
+                StandOffStep::Stand => {
+                    *wanted = NpcMove::default();
+                    state.set_if_neq(NpcState::CaughtUp);
+                }
+                StandOffStep::Toward { point, speed } => {
+                    let point = Vec2::from_array(point);
+                    *wanted = NpcMove {
+                        velocity: (point - at).normalize_or_zero() * speed,
+                        toward: Some(point),
+                    };
+                    state.set_if_neq(NpcState::Following);
                 }
             }
         },

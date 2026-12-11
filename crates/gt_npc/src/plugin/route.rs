@@ -15,7 +15,7 @@ use crate::{Route, RouteEnd, WhenBlocked};
 
 /// A walker whose [`Npc::arrival`] is `None` reaches a point within this many
 /// metres, or within its radius when that is more.
-const ARRIVAL: f32 = 0.5;
+pub(super) const ARRIVAL: f32 = 0.5;
 
 /// Walk a route. A walker waits for a body in its way, and passes on the right
 /// of one it meets head-on; [`WalkRoute::when_blocked`] says what a wait that
@@ -33,6 +33,8 @@ pub struct WalkRoute {
     blocked: WhenBlocked,
     /// The point it last left, which a walk turns back to.
     left: Option<usize>,
+    /// Stands, as the game says.
+    held: bool,
 }
 
 impl WalkRoute {
@@ -45,6 +47,7 @@ impl WalkRoute {
             rest_left: 0.0,
             blocked: WhenBlocked::End,
             left: None,
+            held: false,
         }
     }
 
@@ -91,6 +94,39 @@ impl WalkRoute {
         }
     }
 
+    /// Stands the walker ([`NpcState::Resting`]) while `held`: no clock runs,
+    /// and the leg's clocks start afresh on release. A rest already under way
+    /// runs out first. A game says why: a crossing it is not safe to cross.
+    pub fn hold(&mut self, held: bool) {
+        if self.held && !held {
+            self.leg = None;
+        }
+        self.held = held;
+    }
+
+    /// Whether the game holds the walk.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    /// Turns the walk round now: it heads for the point it last left and goes
+    /// on the other way round from there, as [`WhenBlocked::TurnBack`] does
+    /// after a wait. A walk that has left no point does nothing.
+    pub fn turn_back(&mut self) {
+        if self.turn_to_left() {
+            self.leg = None;
+        }
+    }
+
+    /// The index of the point it last left: `None` for a walk that has left
+    /// none yet. A walk made by [`WalkRoute::part_way`] on a route of two or
+    /// more points starts on a leg, so it has left the point before the one it
+    /// heads for; reaching a point sets it, and a turn back sets it to the
+    /// point it was heading for.
+    pub fn last_left(&self) -> Option<usize> {
+        self.left
+    }
+
     /// The route being walked.
     pub fn route(&self) -> &Route {
         &self.route
@@ -114,11 +150,15 @@ impl WalkRoute {
 
     /// One frame of `dt` seconds for the walker `me`: it rests, or takes the
     /// next point when it has reached one (at most one a frame), or walks.
-    fn step(&mut self, me: &Mover, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
+    fn step(&mut self, me: &Mover, y: f32, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
         // The frame that outlasts a rest stands out the rest, and walks from
         // the next: the time spent resting is no time on the way.
         if self.rest_left > 0.0 {
             self.rest_left = (self.rest_left - dt).max(0.0);
+            return Step::standing(NpcState::Resting);
+        }
+        // Held: it takes no point and starts no leg, and no clock runs.
+        if self.held {
             return Step::standing(NpcState::Resting);
         }
         let mut reached = None;
@@ -150,13 +190,13 @@ impl WalkRoute {
         }
         Step {
             reached,
-            ..self.walk_on(me, npc, bodies, dt)
+            ..self.walk_on(me, y, npc, bodies, dt)
         }
     }
 
     /// A frame on the way to the next point: wait, pass or walk on, and give up
     /// or go on another way when the leg's clocks say so.
-    fn walk_on(&mut self, me: &Mover, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
+    fn walk_on(&mut self, me: &Mover, y: f32, npc: &Npc, bodies: &BodyGrid, dt: f32) -> Step {
         let point = self.target();
         let offset = point - Vec2::from_array(me.at);
         let distance = offset.length();
@@ -165,13 +205,17 @@ impl WalkRoute {
         // A body in the corridor is at most both radii and the gap ahead and
         // both radii beside, so none is farther off than this.
         let reach = 2.0 * me.radius + me.gap + bodies.widest();
-        let others = bodies.near(me.at, reach).map(|body| Mover {
-            id: body.id,
-            at: body.at,
-            radius: body.radius,
-            heading: body.heading,
-            gap: body.gap,
-        });
+        let others = bodies
+            .near(me.at, reach)
+            .filter(|body| body.tags & npc.ignores == 0)
+            .filter(|body| npc.way_height.is_none_or(|band| (body.y - y).abs() < band))
+            .map(|body| Mover {
+                id: body.id,
+                at: body.at,
+                radius: body.radius,
+                heading: body.heading,
+                gap: body.gap,
+            });
         let (doing, along) = match way(me, heading.to_array(), others) {
             Way::Clear => (Doing::Walking, heading),
             Way::PassRight => {
@@ -217,18 +261,26 @@ impl WalkRoute {
         }
     }
 
+    /// Heads for the point it last left and walks the other way round from
+    /// there; whether it had left one.
+    fn turn_to_left(&mut self) -> bool {
+        let Some(left) = self.left else {
+            return false;
+        };
+        self.left = Some(self.cursor.next);
+        self.cursor.turn(left);
+        true
+    }
+
     /// The wait ran out and the walk goes on, with the leg's clocks afresh: it
     /// turns back to the point it left, or waits on. It stands this frame.
     fn go_on_blocked(&mut self) -> Step {
         let index = self.cursor.next;
         self.leg = None;
-        let then = match self.left {
-            Some(left) if self.blocked == WhenBlocked::TurnBack => {
-                self.cursor.turn(left);
-                self.left = Some(index);
-                WhenBlocked::TurnBack
-            }
-            _ => WhenBlocked::WaitOn,
+        let then = if self.blocked == WhenBlocked::TurnBack && self.turn_to_left() {
+            WhenBlocked::TurnBack
+        } else {
+            WhenBlocked::WaitOn
         };
         Step {
             wanted: NpcMove {
@@ -302,7 +354,7 @@ pub(super) fn steer_routes(
                 heading: None,
                 gap: npc.stop_gap,
             };
-            let step = walk.step(&me, npc, &index.0, dt);
+            let step = walk.step(&me, transform.translation().y, npc, &index.0, dt);
             *wanted = step.wanted;
             state.set_if_neq(step.state);
             if step.reached.is_none() && step.end.is_none() && step.blocked.is_none() {

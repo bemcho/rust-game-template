@@ -8,6 +8,8 @@ use crate::route::distance;
 pub(crate) struct Entry {
     pub id: u64,
     pub at: [f32; 2],
+    /// Height of the body, metres; the way rule's band compares it.
+    pub y: f32,
     pub radius: f32,
     pub tags: u32,
     /// The unit direction an NPC walking a route heads in; `None` for any
@@ -135,6 +137,7 @@ mod tests {
         Entry {
             id,
             at,
+            y: 0.0,
             radius,
             tags: 0,
             heading: None,
@@ -253,6 +256,23 @@ mod tests {
         // columns a cell short and these are lost.
         let all: Vec<u64> = (0..18u64).chain([100, 101]).collect();
         assert_eq!(found(&grid, [0.0, 0.0], 1_000.0), all);
+    }
+
+    #[test]
+    fn an_entry_keeps_its_height() {
+        let mut grid = BodyGrid::new(16.0);
+        let high = Entry {
+            y: 2.5,
+            ..entry(7, [1.0, 1.0], 0.5)
+        };
+        grid.rebuild([high, entry(8, [2.0, 2.0], 0.5)]);
+
+        let heights: Vec<(u64, f32)> = grid
+            .near([0.0, 0.0], 10.0)
+            .map(|body| (body.id, body.y))
+            .collect();
+
+        assert_eq!(heights, [(7, 2.5), (8, 0.0)]);
     }
 
     #[test]

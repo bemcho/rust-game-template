@@ -8,7 +8,7 @@ mod follow;
 mod react;
 mod route;
 
-pub use follow::{Follow, FollowEnded, TrailMark};
+pub use follow::{Follow, FollowEnded, StandOff, TrailMark};
 pub use react::{Notice, Noticed, ReactionEnded, Reacts};
 pub use route::WalkRoute;
 
@@ -93,6 +93,7 @@ impl Plugin for NpcPlugin {
                     // frame stands for it, one behaviour a frame.
                     follow::record_trails,
                     follow::steer_followers,
+                    follow::steer_stand_offs,
                     route::steer_routes,
                     report_time,
                 )
@@ -132,11 +133,18 @@ pub struct Npc {
     /// How near a point of its route counts as reached, metres: finite and
     /// above 0. `None` is its [`Body::radius`], or 0.5 m when that is more.
     pub arrival: Option<f32>,
+    /// Never waits for, nor passes, a body with any of these tags. 0 ignores
+    /// none: a body with no tags is still waited for.
+    pub ignores: u32,
+    /// A body this far above or below it, or farther, is not in its way,
+    /// metres: finite and above 0. `None` puts every body in the way, at any
+    /// height.
+    pub way_height: Option<f32>,
 }
 
 impl Npc {
-    /// A `stop_gap` of 1.2 m, a `wait_s` of 10, a `stuck_s` of 15 and no
-    /// `arrival` of its own.
+    /// A `stop_gap` of 1.2 m, a `wait_s` of 10, a `stuck_s` of 15, no
+    /// `arrival` of its own, `ignores` nothing and no `way_height`.
     pub fn new(walk: f32, run: f32) -> Self {
         Npc {
             walk,
@@ -145,6 +153,8 @@ impl Npc {
             wait_s: 10.0,
             stuck_s: 15.0,
             arrival: None,
+            ignores: 0,
+            way_height: None,
         }
     }
 
@@ -161,6 +171,7 @@ impl Npc {
             ("Npc.wait_s", above_zero(self.wait_s)),
             ("Npc.stuck_s", above_zero(self.stuck_s)),
             ("Npc.arrival", self.arrival.is_none_or(above_zero)),
+            ("Npc.way_height", self.way_height.is_none_or(above_zero)),
         ]
         .into_iter()
         .find_map(|(field, good)| (!good).then_some(field))
@@ -213,7 +224,7 @@ pub enum NpcState {
     Walking,
     /// On a route, the way ahead taken.
     Waiting,
-    /// On a route, paused at a point; or a follower that is held.
+    /// On a route, paused at a point or held; or a follower that is held.
     Resting,
     /// Walking its leader's trail.
     Following,
@@ -409,6 +420,7 @@ type CheckedNpc<'a> = (
     Option<&'a GlobalTransform>,
     Option<&'a mut WalkRoute>,
     Option<&'a mut Follow>,
+    Option<&'a StandOff>,
     Option<&'a mut Reacts>,
     &'a mut NpcMove,
     &'a mut NpcState,
@@ -433,6 +445,7 @@ fn check_npcs(
         transform,
         mut walk,
         mut follow,
+        stand_off,
         mut reacts,
         mut wanted,
         mut state,
@@ -462,6 +475,29 @@ fn check_npcs(
                 format_args!("{entity} is left out: bad or missing {field}"),
             );
         }
+        let bad_stand_off = stand_off.and_then(StandOff::bad_field);
+        if let Some(field) = bad_stand_off {
+            warned |= warn_once(
+                &mut commands,
+                warned,
+                entity,
+                format_args!("{entity} is left out: bad or missing {field}"),
+            );
+        }
+        // A route or a follow outranks it, as a route does a follow.
+        let outranking = match (walk.is_some(), follow.is_some()) {
+            (true, _) => Some(("WalkRoute", "it walks the route")),
+            (_, true) => Some(("Follow", "it follows")),
+            _ => None,
+        };
+        if let Some((other, says)) = outranking.filter(|_| stand_off.is_some()) {
+            warned |= warn_once(
+                &mut commands,
+                warned,
+                entity,
+                format_args!("{entity} has a {other} and a StandOff: {says}"),
+            );
+        }
         // A rule names its own bad field, so it is warned about as it worded it.
         let bad_rule = reacts
             .as_ref()
@@ -486,10 +522,11 @@ fn check_npcs(
         }
         let follows = follow.is_some() && bad_follow.is_none();
         let walks = walk.is_some();
+        let stands_off = stand_off.is_some() && bad_stand_off.is_none();
         // A rule steers only while its reaction is under way: a `Reacts`
         // waiting for a look has nothing to want.
         let reacting = reacts.as_ref().is_some_and(|reacts| reacts.reacting());
-        if checked.is_err() || !(walks || follows || reacting) {
+        if checked.is_err() || !(walks || follows || stands_off || reacting) {
             *wanted = NpcMove::default();
             state.set_if_neq(NpcState::Idle);
         }
@@ -532,6 +569,7 @@ fn index_bodies(mut index: ResMut<BodyIndex>, bodies: Query<FiledBody>) {
             Some(Entry {
                 id: entity.to_bits(),
                 at: at.to_array(),
+                y: transform.translation().y,
                 radius: body.radius,
                 tags: body.tags,
                 heading: heading.map(|heading| heading.to_array()),

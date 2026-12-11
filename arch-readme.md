@@ -912,20 +912,20 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | | |
 |---|---|
 | Plugin | `NpcPlugin { cell, sense_every }`: `new()` (16 m cells, a look around every 0.25 s), `validate()`; `build` panics naming the field the config is refused for |
-| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `keep_to_trail`, `hold`, `is_held`, `mark_ahead`, `leader`, `trail`), `TrailMark(u32)` on a leader, `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
+| Components | Game adds `Npc` (`Npc::new(walk, run)`; `stop_gap` 1.2 m, `wait_s` 10 s, `stuck_s` 15 s, `arrival` `None`, `ignores` 0, `way_height` `None`), `Body { radius, tags }`, `WalkRoute` (`new`, `part_way`, `when_blocked`, `blocked`, `pause`, `hold`, `is_held`, `turn_back`, `last_left`, `route`, `next_point`), `Follow` (`new`, `with_max_trail`, `keep_to_trail`, `hold`, `is_held`, `mark_ahead`, `leader`, `trail`), `StandOff` (`new(leader, gap)`, `hold`, `is_held`, `leader`), `TrailMark(u32)` on a leader, `Reacts` (`new`, `rule`); the crate writes the NPC's `NpcMove` and `NpcState` |
 | Send | `Notice { npc, what }` |
-| Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `RouteBlocked { npc, index, then }` (`WaitOn`, `TurnBack`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
+| Receive | `PointReached { npc, index }`; `RouteEnded { npc, end }` (`Finished`, `Blocked`, `Stuck`); `RouteBlocked { npc, index, then }` (`WaitOn`, `TurnBack`); `FollowEnded { npc, end }` (`LeaderGone`, `FellBehind`, `Stuck`; a `StandOff` ends only `LeaderGone`); `Noticed { npc, what }`; `ReactionEnded { npc, what, end }` (`Safe`, `Caught`, `Lost`, `Gone`, `Leashed`, `Expired`) |
 | Resources | `BodyIndex` (`near(at, reach)`: entity, position, radius, tags), `NpcStats { npcs, reacting, ms }` |
 | Set | `NpcSystems` in `Update` |
 | Flags | none |
 
 - **What the game adds, and what the crate writes.** The game adds an `Npc`,
-  a `Body` and a transform, plus whichever of `WalkRoute`, `Follow` and `Reacts`
-  the character does. The crate steers it, one behaviour a frame: a reaction
-  under way, else the route, else the follow, else nothing (`Idle`, zero
-  velocity). An NPC with both a route and a follow walks the route, with one
-  warning. It writes each frame's `NpcMove { velocity, toward }` and `NpcState`,
-  and keeps the `WalkRoute` and `Follow` it holds (removing them when they end);
+  a `Body` and a transform, plus whichever of `WalkRoute`, `Follow`, `StandOff`
+  and `Reacts` the character does. The crate steers it, one behaviour a frame: a reaction
+  under way, else the route, else the follow, else the stand-off, else nothing
+  (`Idle`, zero velocity). An NPC with a route and a follow, or either and a
+  stand-off, does the first of them, with one warning. It writes each frame's `NpcMove { velocity, toward }` and `NpcState`,
+  and keeps the `WalkRoute`, `Follow` and `StandOff` it holds (removing them when they end);
   the game's motor moves the entity, so no `Transform` is written and no height
   is read.
 - **`NpcMove` is metres a second**, not a fraction of the unit's speed as
@@ -949,12 +949,12 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   radius, and only to buildings off the routes, or walkers in its corridor wait
   for it.
 - **Each end removes what it is about.** `RouteEnded` removes the `WalkRoute`,
-  `FollowEnded` the `Follow`; `ReactionEnded` keeps the `Reacts` for the next
+  `FollowEnded` the `Follow` or `StandOff`; `ReactionEnded` keeps the `Reacts` for the next
   notice and the routine (route or follow) carries on. `PointReached` and
   `Noticed` remove nothing.
 - **An `Npc` removed stops the NPC.** The crate zeroes its `NpcMove`, stands it
-  (`Idle`) and ends a reaction it had under way (`Gone`); its `WalkRoute` and
-  `Follow` stay, and a new `Npc` walks them again. `NpcMove` and `NpcState` are
+  (`Idle`) and ends a reaction it had under way (`Gone`); its `WalkRoute`,
+  `Follow` and `StandOff` stay, and a new `Npc` steers them again. `NpcMove` and `NpcState` are
   the crate's to write: removing either of them alone is unsupported.
 
 **Walking a route**
@@ -973,7 +973,9 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   both radii plus `stop_gap` ahead and both radii beside. Of two NPCs meeting
   head-on, the lower `Entity` passes 45 degrees to its right and the other
   waits. `stop_gap` 0 means it never waits (`Stuck` still applies), which is
-  what a bridged `gt_path` leg sets.
+  what a bridged `gt_path` leg sets. It does not wait for a body whose tags it
+  `ignores`, nor for one at least `way_height` above or below it (a flyer);
+  neither is a head-on pass either.
 - Each leg has its own clocks: `Blocked` after `wait_s` of waiting without a
   break, checked first; `Stuck` after `stuck_s` without getting nearer its point
   than ever by `max(0.1 radius, 0.05 m)`. Both remove the `WalkRoute`; a `Loop`
@@ -984,7 +986,18 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   there (a `Stop` route then finishes at its first point), or waits on when it
   has left none. The walk goes on with a `RouteBlocked { npc, index, then }`,
   `index` being the point it was heading for. `Stuck` ends any walk.
-- `Resting` covers a `pause` and a point's rest, and no clock runs.
+- `hold(true)` is how the game says "not now" (a crossing it is not safe to
+  cross): the walker stands (`Resting`) and takes no point, no clock runs, and
+  the leg's clocks start afresh on release (`hold(false)`; `is_held()` reads
+  it). A rest already under way runs out first, and a held walker is no
+  oncoming traffic, as a resting one is none.
+- `turn_back()` turns the walk round now, as a `TurnBack` wait that ran out
+  does: it heads for the point it last left and goes on the other way round
+  from there, and does nothing when it has left none. `last_left()` is that
+  point: `None` for a walk made by `new`; one made by `part_way` on a route of
+  two or more points has left the point before the one it heads for; an arrival
+  sets it, and a turn back sets it to the point it was heading for.
+- `Resting` covers a `pause`, a point's rest and a hold, and no clock runs.
   The frame that outlasts a rest stands out the rest, charged nothing for the
   time rested, and walks from the next. A pause sent in answer to `PointReached`
   starts one step late: the frame that reaches the point has walked on past it
@@ -1016,6 +1029,23 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   last frame left it: write the mark where the game moves the leader, and run
   `NpcSystems` before that move, so a point and its mark come from the same
   frame.
+
+**Standing off a leader**
+
+- `StandOff::new(leader, gap)` keeps `gap` metres from the leader in a straight
+  line: no trail, and it does not wait for bodies. It heads for the spot `gap`
+  out from the leader on the follower's own side (east of the leader when the
+  two coincide), so it closes in when the leader walks off and backs away when
+  the leader walks into it. It stands (`CaughtUp`) within `Npc::arrival` of the
+  spot (`max(radius, 0.5 m)` when that is `None`), and otherwise walks
+  (`Following`) at `1.2 x` the lag, clamped to `walk..=run` and to no more than
+  the lag in one step. A frame that passes no time stands.
+- `hold(true)` stands it (`Resting`; `is_held()` reads it). When the leader or
+  its `GlobalTransform` is gone, held or not, it ends at once: `FollowEnded {
+  LeaderGone }`, the `StandOff` removed and the NPC `Idle`. It reads the
+  leader's pose as the last frame left it, as a follow does.
+- A route or a follow outranks it, a reaction outranks all (the stand-off waits
+  where it is), and a bad `gap` (not finite or below 0) leaves it out.
 
 **Noticing and reacting**
 
@@ -1061,10 +1091,10 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 - Bad data is skipped, with one warning naming the entity and the field, and
   only the behaviour it belongs to is left out: an `Npc` with a speed, `wait_s`
   or `stuck_s` not finite or not above 0 (`run` below `walk` included), a
-  `stop_gap` not finite or below 0, an `arrival` not finite or not above 0, no
+  `stop_gap` not finite or below 0, an `arrival` or `way_height` not finite or not above 0, no
   `Body` or `GlobalTransform`, a `Body` radius outside (0, 100] or a position
   that is not finite stands the NPC, and ends a reaction it had under way
-  (`Gone`); a `Follow` with a bad `gap` or `max_trail` stands a follower that
+  (`Gone`); a `Follow` with a bad `gap` or `max_trail`, or a `StandOff` with a bad `gap`, stands a follower that
   has nothing else, and leaves its route walking; a `Reacts` whose rule fails
   `validate` leaves its route and its follow. `Route::new`, `with_rest_at` and
   `resting` return the problem instead.
