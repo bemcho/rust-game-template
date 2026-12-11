@@ -90,7 +90,9 @@ pub enum DialogSystems {
 /// A dialog: a list of rows and the questions they ask. Spawn it to open the
 /// dialog, despawn it to close it; put your own markers on the same entity.
 /// Its required [`DialogStyle`] picks up [`DialogDefaults`] before spawn
-/// observers run. A style supplied with the dialog takes precedence.
+/// observers run (unless an earlier `Dialog` add hook of your own changes its
+/// `mono_font` first: see `todo-issues.md`). A style supplied with the dialog
+/// takes precedence.
 /// The root's `Node`, `GlobalZIndex` and `BackgroundColor` are the crate's, and
 /// so are its children: they are built again whenever the dialog changes, and
 /// any child of your own is despawned with them.

@@ -142,7 +142,7 @@ pub struct ScreenStyle {
     pub font: Option<Handle<Font>>,
     /// Tabs and group headings. Falls back to `font`.
     pub heading_font: Option<Handle<Font>>,
-    /// Action labels. Falls back to `font`.
+    /// Button labels and other click targets (arrows, Reset). Falls back to `font`.
     pub button_font: Option<Handle<Font>>,
     /// Numbers and bindings. Falls back to `font`.
     pub mono_font: Option<Handle<Font>>,

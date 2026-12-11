@@ -356,7 +356,7 @@ faster per query, and the two can differ in the last bit on the same function
   `panel_border_width` set the panel's fill and border. `button_background`
   gives Apply and Keep a fill that stays as focus moves. `on_accent` sets their
   text color on that fill, and `selected` draws the focus outline. `heading_font`
-  is for tabs and group headings. `button_font` is for action labels. `mono_font`
+  is for tabs and group headings. `button_font` is for button labels and the other click targets (arrows, Reset). `mono_font`
   is for numbers, bindings and the `{n}` in `texts.confirm`. The rest of the
   countdown uses `font`. Each role falls back to `font`, which defaults to
   Bevy's default font. The stock look has a dark 560 px panel, no border,
@@ -503,7 +503,9 @@ faster per query, and the two can differ in the last bit on the same function
   A `DialogStyle` supplied on the entity takes precedence over that resource.
   The private `ImplicitDialogStyle` marker resolves the required style when the
   dialog has none of its own. Its add hook copies `DialogDefaults` into the
-  component before `Add` and `Insert` observers run for `Dialog` or `DialogStyle`.
+  component before `Add` and `Insert` observers run for `Dialog` or `DialogStyle`,
+  unless an earlier `Dialog` add hook of the game's own changes `mono_font` first
+  (a known limit, see `todo-issues.md`; set fonts in `DialogDefaults` instead).
   `DialogDefaults` starts with `DialogStyle::default()`. The stock look has a
   transparent backdrop, a dark panel at least 320 px wide with a 1 px border,
   and transparent idle rows and buttons. The title, hint, rows and buttons use
