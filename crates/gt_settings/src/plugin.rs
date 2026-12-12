@@ -11,6 +11,8 @@ mod hover;
 mod keys;
 mod menu_sound;
 #[cfg(feature = "screen")]
+mod raised;
+#[cfg(feature = "screen")]
 mod screen;
 
 use std::hash::Hash;
@@ -52,6 +54,8 @@ pub use hover::{HoverItem, HoverPlugin, HoverSystems, Hoverable};
 pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name, menu_keys};
 use keys::{binding_name, parse_binding};
 pub use menu_sound::{MenuSoundPlugin, MenuSoundSystems, MenuSounds};
+#[cfg(feature = "screen")]
+pub use raised::Raised;
 #[cfg(feature = "screen")]
 pub use screen::{ScreenStyle, ScreenTexts};
 

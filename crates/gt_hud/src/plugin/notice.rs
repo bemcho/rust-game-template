@@ -5,7 +5,7 @@ use std::time::Duration;
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource};
-use bevy::ui::UiSystems;
+use bevy::ui::{ShadowStyle, UiSystems};
 
 use super::HudSystems;
 use crate::notice::{alpha, tick};
@@ -36,7 +36,7 @@ impl Default for Notice {
     }
 }
 
-/// Optional text overrides applied when a notice is added, before it fades.
+/// Optional text and chrome overrides applied when a notice is added, before it fades.
 #[derive(Resource, Default)]
 pub struct NoticeStyle {
     pub font: Option<Handle<Font>>,
@@ -44,6 +44,11 @@ pub struct NoticeStyle {
     pub font_size: Option<f32>,
     /// Text color, including its initial alpha.
     pub text: Option<Color>,
+    pub shadows: Vec<ShadowStyle>,
+    pub fill: Option<Gradient>,
+    pub border: Option<Gradient>,
+    pub radius: Option<Val>,
+    pub border_px: f32,
 }
 
 #[derive(Component)]
@@ -68,9 +73,9 @@ pub(super) fn plugin(app: &mut App) {
 fn prepare_notices(
     mut commands: Commands,
     style: Res<NoticeStyle>,
-    mut notices: Query<(Entity, &mut TextFont, &mut TextColor), Added<Notice>>,
+    mut notices: Query<(Entity, &mut TextFont, &mut TextColor, &mut Node), Added<Notice>>,
 ) {
-    for (entity, mut font, mut color) in &mut notices {
+    for (entity, mut font, mut color, mut node) in &mut notices {
         if let Some(handle) = &style.font {
             font.font = FontSource::Handle(handle.clone());
         }
@@ -80,7 +85,25 @@ fn prepare_notices(
         if let Some(ink) = style.text {
             color.set_if_neq(TextColor(ink));
         }
-        commands.entity(entity).insert(NoticeState {
+        let mut entity = commands.entity(entity);
+        if !style.shadows.is_empty() {
+            entity.insert(BoxShadow(style.shadows.clone()));
+        }
+        if let Some(fill) = &style.fill {
+            entity.insert(BackgroundGradient(vec![fill.clone()]));
+        }
+        if let Some(radius) = style.radius {
+            node.border_radius = BorderRadius::all(radius);
+        }
+        if style.border_px > 0.0 {
+            node.border = UiRect::all(px(style.border_px));
+        }
+        if style.border_px >= 1.0
+            && let Some(border) = &style.border
+        {
+            entity.insert(BorderGradient(vec![border.clone()]));
+        }
+        entity.insert(NoticeState {
             full: color.0.alpha(),
             left: 0.0,
         });
@@ -124,6 +147,87 @@ mod tests {
 
     use super::*;
     use crate::HudPlugin;
+
+    use bevy::ui::{ColorStop, ShadowStyle};
+
+    #[derive(Debug, Default, PartialEq)]
+    struct RaisedNodes {
+        shadows: Vec<ShadowStyle>,
+        fill: Option<Gradient>,
+        border: Option<Gradient>,
+        radius: BorderRadius,
+    }
+
+    fn raised_of(app: &App, entity: Entity) -> RaisedNodes {
+        let world = app.world();
+        RaisedNodes {
+            shadows: world
+                .get::<BoxShadow>(entity)
+                .map_or_else(Vec::new, |s| s.0.clone()),
+            fill: world
+                .get::<BackgroundGradient>(entity)
+                .and_then(|g| g.0.first().cloned()),
+            border: world
+                .get::<BorderGradient>(entity)
+                .and_then(|g| g.0.first().cloned()),
+            radius: world
+                .get::<Node>(entity)
+                .map_or(BorderRadius::ZERO, |n| n.border_radius),
+        }
+    }
+
+    #[test]
+    fn raised_default_keeps_stock_nodes() {
+        let (app, notice) = app_with("Ready");
+        assert_eq!(raised_of(&app, notice), RaisedNodes::default());
+    }
+
+    #[test]
+    fn notice_style_raised_reaches_the_notice() {
+        let gradient = Gradient::Linear(LinearGradient::to_bottom(vec![
+            ColorStop::percent(Color::BLACK, 0.),
+            ColorStop::percent(Color::WHITE, 100.),
+        ]));
+        let style = |border_px| NoticeStyle {
+            shadows: vec![
+                ShadowStyle {
+                    y_offset: px(7),
+                    ..default()
+                },
+                ShadowStyle::default(),
+            ],
+            fill: Some(gradient.clone()),
+            border: Some(gradient.clone()),
+            radius: Some(px(9)),
+            border_px,
+            ..default()
+        };
+        let wanted = style(1.);
+        let expected = RaisedNodes {
+            shadows: wanted.shadows.clone(),
+            fill: wanted.fill.clone(),
+            border: wanted.border.clone(),
+            radius: BorderRadius::all(px(9)),
+        };
+        let (font, ink) = caller_look();
+        let (mut app, notice) = app_with_style("Ready", font.clone(), ink, Some(wanted));
+        assert_eq!(raised_of(&app, notice), expected);
+        assert_eq!(
+            app.world().get::<Node>(notice).unwrap().border,
+            UiRect::all(px(1))
+        );
+        run(&mut app, 3.25);
+        assert!((shown_alpha(&app, notice) - ink.alpha() / 2.).abs() < 1e-5);
+        assert_eq!(raised_of(&app, notice), expected);
+        run(&mut app, 0.25);
+        assert_eq!(visibility(&app, notice), Visibility::Hidden);
+        write(&mut app, notice, "Ready again");
+        app.update();
+        assert_eq!(visibility(&app, notice), Visibility::Inherited);
+        assert_eq!(raised_of(&app, notice), expected);
+        let (app, notice) = app_with_style("Ready", font, ink, Some(style(0.)));
+        assert_eq!(raised_of(&app, notice).border, None);
+    }
 
     const FRAME: Duration = Duration::from_millis(250);
 
@@ -227,6 +331,7 @@ mod tests {
             font: Some(font.clone()),
             font_size: Some(23.0),
             text: Some(ink),
+            ..default()
         };
         let (app, notice) = app_with_style("Ready", caller_font, caller_ink, Some(style));
         assert_styled_notice_fade(

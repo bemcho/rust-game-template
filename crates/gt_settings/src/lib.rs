@@ -32,7 +32,7 @@ pub use plugin::{
 pub use plugin::{
     Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogDefaults, DialogDelete, DialogHint,
     DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle, GameRows,
-    HoverItem, HoverPlugin, HoverSystems, Hoverable, ScreenStyle, ScreenTexts, TextLook,
+    HoverItem, HoverPlugin, HoverSystems, Hoverable, Raised, ScreenStyle, ScreenTexts, TextLook,
 };
 pub use resolution::{WINDOWED_SIZES, resolution_choices, windowed_size_choices};
 pub use values::{Defaults, DisplayMode, DisplaySettings, PixelSize};

@@ -13,13 +13,16 @@ use bevy::ecs::schedule::common_conditions::any_with_component;
 use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
+use bevy::ui::{InteractionDisabled, Pressed};
 
-use draw::{Drawn, draw_dialogs, hide_dialogs, light_dialogs};
+use draw::{Drawn, draw_dialogs, hide_dialogs, light_dialogs, paint_raised};
 
-use super::hover::{self, HoverSystems, WidgetHover};
+use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
 use super::keys::menu_keys;
+use super::raised::HeldBy;
 use super::screen::stop_pointer_events;
 use super::{HoverItem, MenuMoved, SettingsOpen, WidgetMoved, WidgetSystems};
+use crate::Raised;
 use crate::dialog::{DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuMove};
 
 /// What a game has of the dialogs: add it beside the settings plugin. No dialog
@@ -53,7 +56,7 @@ impl Plugin for DialogPlugin {
                     run_dialogs
                         .in_set(DialogSystems::Input)
                         .in_set(WidgetSystems::Moved),
-                    (open_dialogs, draw_dialogs, light_dialogs)
+                    (open_dialogs, draw_dialogs, light_dialogs, paint_raised)
                         .chain()
                         .in_set(DialogSystems::Draw),
                 ),
@@ -69,7 +72,8 @@ impl Plugin for DialogPlugin {
             .add_observer(hover_delete)
             .add_observer(click_row)
             .add_observer(click_answer)
-            .add_observer(click_delete);
+            .add_observer(click_delete)
+            .add_observer(note_press);
     }
 }
 
@@ -154,6 +158,7 @@ pub struct DialogStyle {
     pub panel: Node,
     pub panel_border: Color,
     pub panel_background: Color,
+    pub raised: Raised,
     /// `None` is Bevy's default font.
     pub font: Option<Handle<Font>>,
     /// The title font. Falls back to the body font when absent.
@@ -187,6 +192,11 @@ pub struct DialogStyle {
     pub button_border: Color,
     pub button_background: Color,
     pub button_text: TextLook,
+    pub button_raised: Raised,
+    pub button_lit: Raised,
+    pub button_pressed: Raised,
+    /// Replaces the flat highlight on the selected row or answer.
+    pub focus_outline: Option<Outline>,
 }
 
 #[derive(Component, Default)]
@@ -259,6 +269,7 @@ impl Default for DialogStyle {
             },
             panel_border: dim,
             panel_background: Color::srgba(0.08, 0.08, 0.1, 0.99),
+            raised: Raised::default(),
             font: None,
             heading_font: None,
             button_font: None,
@@ -297,6 +308,10 @@ impl Default for DialogStyle {
             button_border: dim,
             button_background: Color::NONE,
             button_text: look(20.0, text),
+            button_raised: Raised::default(),
+            button_lit: Raised::default(),
+            button_pressed: Raised::default(),
+            focus_outline: None,
         }
     }
 }
@@ -457,6 +472,59 @@ fn click_delete(
         inputs
             .0
             .push((button.dialog, QueuedInput::Menu(DialogInput::Delete, None)));
+    }
+}
+
+type PressTargets = (
+    Option<&'static DialogAnswer>,
+    Option<&'static DialogDelete>,
+    Option<&'static CursorHover>,
+    Option<&'static super::Hoverable>,
+);
+
+fn note_press(
+    mut press: On<PointerPress>,
+    buttons: Query<PressTargets, Without<InteractionDisabled>>,
+    dialogs: Query<(Entity, &Dialog, &DialogCursor, &DialogStyle)>,
+    settings: Option<Res<SettingsOpen>>,
+    mut commands: Commands,
+) {
+    if press.button != PointerButton::Primary || settings.is_some() {
+        return;
+    }
+    let Ok((answer, delete, cursor_hover, hoverable)) = buttons.get(press.entity) else {
+        return;
+    };
+    let Some(owner) = answer
+        .map(|a| a.dialog)
+        .or_else(|| delete.map(|d| d.dialog))
+    else {
+        return;
+    };
+    let item = hoverable
+        .copied()
+        .or_else(|| cursor_hover.map(|item| item.0));
+    let Ok((_, dialog, cursor, style)) = dialogs.get(owner) else {
+        return;
+    };
+    let can_delete = delete.is_none()
+        || dialog
+            .rows
+            .get(cursor.0.lit())
+            .is_some_and(|row| row.enabled && row.delete.is_some());
+    if style.button_pressed != Raised::default()
+        && can_delete
+        && item.is_some_and(|item| item.live)
+        && top_dialog(
+            dialogs
+                .iter()
+                .map(|(entity, _, _, style)| (entity, style.z)),
+        ) == Some(owner)
+    {
+        press.propagate(false);
+        commands
+            .entity(press.entity)
+            .insert((Pressed, HeldBy(press.pointer.id)));
     }
 }
 
@@ -678,7 +746,7 @@ pub(super) mod tests {
             .lit()
     }
 
-    fn chosen(app: &App) -> Vec<DialogChoice> {
+    pub(super) fn chosen(app: &App) -> Vec<DialogChoice> {
         app.world().resource::<Chosen>().0.clone()
     }
 

@@ -66,6 +66,11 @@ impl HoverItem {
         self.under
     }
 
+    /// Whether the pointer is over the nearest live widget, including cursor rows.
+    pub(super) fn is_over_widget(&self, item: Hoverable) -> bool {
+        self.widget_entered == Some(item)
+    }
+
     /// Whether the pointer is over `item`.
     pub fn is_over(&self, item: Hoverable) -> bool {
         self.under == Some(item)
@@ -85,6 +90,7 @@ pub struct HoverPlugin;
 
 impl Plugin for HoverPlugin {
     fn build(&self, app: &mut App) {
+        super::raised::observe_press_end(app);
         app.add_message::<MenuMoved>()
             .add_message::<WidgetMoved>()
             .init_resource::<HoverMap>()
