@@ -18,6 +18,7 @@ use super::dialog::DialogSystems;
 use super::display::window_monitor;
 use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
 use super::motion::{Motion, MotionClock, Tween};
+use super::pause::SettingsHandoff;
 use super::raised::{
     HeldBy, LiftVisual, OutlineBase, Raised, RaisedNode, lift_content, paint_outline, surface,
 };
@@ -322,7 +323,7 @@ struct Screen<A: Send + Sync + 'static> {
     viewport: Option<(Tab, Entity)>,
     /// A keyboard input (not mouse hover or wheel) wants its row in view.
     reveal_selected: bool,
-    /// Set in the frame the screen opens: the press that opened it is not for it.
+    /// Skip the opening press for direct requests. Pause already consumed it last frame.
     just_opened: bool,
     /// False while a layer over the screen holds the input focus.
     has_keys: bool,
@@ -410,10 +411,13 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
     }
 }
 
-/// Adds the screen for the game's actions `A`.
 #[derive(Resource)]
 struct ShowReduceMotion(bool);
 
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct OpenScreen;
+
+/// Adds the screen for the game's actions `A`.
 pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
     app: &mut App,
     style: ScreenStyle,
@@ -438,6 +442,7 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
                 // opened in either frame depending on how busy the threads were.
                 open_screen::<A>
                     .after(HoverSystems::Track)
+                    .in_set(OpenScreen)
                     .before(DialogSystems::Input),
                 (
                     run_screen::<A>.in_set(WidgetSystems::Moved),
@@ -454,7 +459,7 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
 
 fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     mut requests: MessageReader<OpenSettings>,
-    screen: Option<Res<Screen<A>>>,
+    (screen, handoff): (Option<Res<Screen<A>>>, Option<ResMut<SettingsHandoff>>),
     (settings, pending, reduce_motion): (
         Res<Settings>,
         Option<Res<PendingDisplay>>,
@@ -465,7 +470,12 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     mut focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
 ) {
-    if requests.read().count() == 0 || screen.is_some() {
+    let requested = requests.read().count() != 0;
+    let from_pause = handoff.is_some_and(|mut handoff| {
+        handoff.covered = screen.is_some() || requested;
+        std::mem::take(&mut handoff.requested)
+    });
+    if !requested || screen.is_some() {
         return;
     }
     let choices = monitor.choices(settings.display().size);
@@ -508,7 +518,9 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         drawn_style: (*style).clone(),
         viewport: None,
         reveal_selected: false,
-        just_opened: true,
+        // Pause chose Settings last update. This update's keys already
+        // belong to Settings, before any later pointer movement.
+        just_opened: !from_pause,
         has_keys: true,
         focus_visible: true,
         capture: None,
@@ -1916,6 +1928,8 @@ fn text_font(style: &ScreenStyle, role_font: Option<&Handle<Font>>) -> TextFont 
 
 #[cfg(test)]
 mod tests {
+    mod pause_menu;
+
     use std::time::Duration;
 
     use bevy::camera::{

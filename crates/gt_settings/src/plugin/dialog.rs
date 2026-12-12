@@ -384,7 +384,13 @@ pub struct DialogDelete {
 /// The inputs of the frame, for the dialogs they are for: the pointer's first
 /// (it is queued in `PreUpdate`), then the keys'.
 #[derive(Resource, Default)]
-struct DialogInputs(Vec<(Entity, QueuedInput)>);
+pub(super) struct DialogInputs(Vec<(Entity, QueuedInput)>);
+
+impl DialogInputs {
+    pub(super) fn discard(&mut self, dialog: Entity) {
+        self.0.retain(|(owner, _)| *owner != dialog);
+    }
+}
 
 enum QueuedInput {
     Menu(DialogInput, Option<Entity>),
@@ -565,13 +571,23 @@ fn read_dialog_keys(
     inputs.0.extend(keys);
 }
 
+type InputDialog = (
+    &'static Dialog,
+    &'static mut DialogCursor,
+    Has<Drawn>,
+    Has<super::PauseMenu>,
+);
+
 /// Runs the queued inputs, in order, on the top dialog's cursor, and says what
 /// each moved. An input for another dialog, or for one that is gone, is dropped.
 fn run_dialogs(
     mut inputs: ResMut<DialogInputs>,
-    mut dialogs: Query<(&Dialog, &mut DialogCursor, Has<Drawn>)>,
+    mut dialogs: Query<InputDialog>,
     styles: Query<(Entity, &DialogStyle), With<Dialog>>,
-    settings_open: Option<Res<SettingsOpen>>,
+    (settings_open, handoff): (
+        Option<Res<SettingsOpen>>,
+        Option<Res<super::pause::SettingsHandoff>>,
+    ),
     mut chosen: MessageWriter<DialogChosen>,
     mut moves: MessageWriter<MenuMoved>,
     mut widgets: MessageWriter<WidgetMoved>,
@@ -581,10 +597,13 @@ fn run_dialogs(
         if Some(dialog) != top {
             continue;
         }
-        let Ok((content, mut cursor, drawn)) = dialogs.get_mut(dialog) else {
+        let Ok((content, mut cursor, drawn, pause)) = dialogs.get_mut(dialog) else {
             continue;
         };
-        let widget_active = drawn && settings_open.is_none();
+        if pause && handoff.as_ref().is_some_and(|handoff| handoff.covered) {
+            continue;
+        }
+        let widget_active = (drawn || pause) && settings_open.is_none();
         let (input, entry) = match input {
             QueuedInput::Menu(input, entry) => (input, entry),
             QueuedInput::HoverDelete(widget) => {
@@ -643,6 +662,11 @@ fn run_dialogs(
         }
         if let Some(choice) = choice {
             chosen.write(DialogChosen { dialog, choice });
+            if pause {
+                // Only the top dialog can act. Drop the rest of the batch
+                // before it changes the old page's cursor or emits cues.
+                break;
+            }
         }
     }
 }

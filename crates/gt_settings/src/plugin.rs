@@ -13,6 +13,8 @@ mod menu_sound;
 #[cfg(feature = "screen")]
 mod motion;
 #[cfg(feature = "screen")]
+mod pause;
+#[cfg(feature = "screen")]
 mod raised;
 #[cfg(feature = "screen")]
 mod screen;
@@ -58,6 +60,11 @@ use keys::{binding_name, parse_binding};
 pub use menu_sound::{MenuSoundPlugin, MenuSoundSystems, MenuSounds};
 #[cfg(feature = "screen")]
 pub use motion::Motion;
+#[cfg(feature = "screen")]
+pub use pause::{
+    PauseAction, PauseMenu, PauseMenuAction, PauseMenuPlugin, PausePage, PauseStyles, PauseSystems,
+    PauseTexts,
+};
 #[cfg(feature = "screen")]
 pub use raised::Raised;
 #[cfg(feature = "screen")]
@@ -226,9 +233,9 @@ pub struct MenuMoved {
     pub kind: MenuMove,
 }
 
-/// One accepted action or pointer entry of a widget. Built-in menus start
-/// sending these on the frame after they open. The template does not play a
-/// cue for this message.
+/// One accepted action or pointer entry of a widget. Pause and the Settings
+/// screen it opens accept fresh input immediately. Other menus start sending
+/// these on the following frame. The template plays no cue for this message.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WidgetMoved {
     /// The hovered node for `Hover`, or the menu root for other moves.
