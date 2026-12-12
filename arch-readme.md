@@ -304,12 +304,12 @@ faster per query, and the two can differ in the last bit on the same function
 
 | | |
 |---|---|
-| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
+| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); optional `PauseMenuPlugin` alongside it; `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
 | Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
-| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `MenuMoved`, `WidgetMoved` |
+| Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `PauseMenuAction`, `MenuMoved`, `WidgetMoved` |
 | Controls layout | The list scrolls with the wheel and follows keyboard selection; the tab bar, Apply/Back and the note remain fixed inside the window. Short lists keep their natural height. |
 | Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
@@ -351,6 +351,27 @@ faster per query, and the two can differ in the last bit on the same function
   from an action of your own. While it is open `Actions` read as released; put
   `.run_if(settings_closed())` on whatever else reads input (dataviz holds the
   orbit camera that way). It pauses nothing.
+- **Pause menu** (feature `screen`). Add `PauseMenuPlugin` beside one
+  `DialogPlugin` and the settings plugin with its screen enabled. Call
+  `PauseMenu::spawn(&mut commands, texts, game_rows, styles)` and tag the
+  returned entity for cleanup. `PauseTexts` supplies all eight strings.
+  Pass `None` to inherit `DialogDefaults` or `Some(PauseStyles { menu,
+  confirm_quit })` for separate looks. The list starts on Resume, followed by
+  the game's `Vec<DialogRow>`, Settings and Quit. Quit switches the same root
+  to a horizontal question with Cancel selected. Cancel or Escape restores
+  the list at Quit. `PauseMenu::page()` reports `Menu` or `ConfirmQuit`.
+  Read `PauseMenuAction { menu, action }` after `PauseSystems::Action` in
+  `Update`. `PauseAction` gives you `Resume` (also Escape from the list),
+  confirmed `Quit` or `GameRow(index)` counting from zero within your rows.
+  The first choice owns the update. A higher dialog can cover Pause.
+  Settings opens internally next update and accepts that update's fresh
+  keys immediately, before any later hover. Direct `OpenSettings` skips
+  opening input as usual. Pause ignores old row clicks and stays covered
+  through the update that closes Settings.
+  The game owns spawning, despawning, simulation and world input gates.
+  Consume only the accepted opening shortcut before `DialogSystems::Keys`
+  so a simultaneous Down still moves the cursor. Resolve pending Resume
+  before the next shortcut check and retain world blocking on close frames.
 - **The screen's look.** Set `ScreenStyle` with `.screen(style)` or change the
   resource before sending `OpenSettings`. `panel`, `panel_border` and
   `panel_border_width` set the panel's fill and border. `button_background`
@@ -458,8 +479,9 @@ faster per query, and the two can differ in the last bit on the same function
 - **Opt-in widget cues via `WidgetMoved { widget, kind }`.** Run your reader in
   `Update` with `.after(WidgetSystems::Moved)` to receive the frame's cues.
   `Hover` fires once per pointer entry and carries the entered node, including
-  an already lit row or answer. Opening-frame inputs and input on inactive or
-  covered widgets send no widget cues.
+  an already lit row or answer. Inactive and covered widgets stay silent.
+  Pause and the Settings screen it opens send cues for accepted input on
+  their opening frame. Other menus begin on the following frame.
   Navigation and accepted activations carry the menu root. The Settings screen
   also sends `Confirm` for accepted Enter or clicks and `Back` for
   accepted Escape. Use this separate stream for your own sounds. The stock
