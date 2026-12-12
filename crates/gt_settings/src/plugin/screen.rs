@@ -314,6 +314,8 @@ struct Screen<A: Send + Sync + 'static> {
     /// The line under the rows.
     note: Entity,
     drawn_note: Option<Note>,
+    #[cfg(test)]
+    note_builds: std::sync::atomic::AtomicUsize,
     drawn_rows: Option<DrawnRows>,
     drawn_style: Option<ScreenStyle>,
     /// The active tab's scrolling viewport, whose offset survives redraws.
@@ -500,6 +502,8 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         body,
         note,
         drawn_note: None,
+        #[cfg(test)]
+        note_builds: default(),
         drawn_rows: None,
         drawn_style: None,
         viewport: None,
@@ -960,8 +964,7 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         tab: screen.menu.tab(),
         confirming: screen.confirming,
     };
-    let note = note(&screen, &style, pending.as_deref());
-    if style.is_changed() || screen.drawn_note.as_ref() != Some(&note) {
+    if let Some(note) = changed_note(&screen, &style, pending.as_deref(), style.is_changed()) {
         if let Ok((mut text, mut font, mut color)) = texts.get_mut(screen.note) {
             font.set_if_neq(text_font(&style, None));
             color.set_if_neq(TextColor(style.text));
@@ -1055,23 +1058,32 @@ enum Note {
 }
 
 /// The capture prompt, the confirm countdown, or what the last input has to say.
-fn note<A: Copy + Eq + Send + Sync + 'static>(
+fn changed_note<A: Copy + Eq + Send + Sync + 'static>(
     screen: &Screen<A>,
     style: &ScreenStyle,
     pending: Option<&PendingDisplay>,
-) -> Note {
-    if screen.capture.is_some() {
-        Note::Plain(style.texts.press_a_key.clone())
-    } else if let Some(pending) = pending {
+    style_changed: bool,
+) -> Option<Note> {
+    let previous = screen.drawn_note.as_ref().filter(|_| !style_changed);
+    if screen.capture.is_none()
+        && let Some(pending) = pending
+    {
         let seconds = pending.seconds_left();
-        if style.mono_font.is_some() {
-            Note::Countdown(seconds)
-        } else {
-            Note::Plain(style.texts.confirm.replace("{n}", &seconds.to_string()))
-        }
-    } else {
-        Note::Plain(screen.menu.note().unwrap_or_default().to_owned())
+        return (previous != Some(&Note::Countdown(seconds))).then_some(Note::Countdown(seconds));
     }
+    let words = if screen.capture.is_some() {
+        &style.texts.press_a_key
+    } else {
+        screen.menu.note().unwrap_or_default()
+    };
+    if matches!(previous, Some(Note::Plain(old)) if old == words) {
+        return None;
+    }
+    #[cfg(test)]
+    screen
+        .note_builds
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(Note::Plain(words.to_owned()))
 }
 
 fn draw_note(
@@ -1085,6 +1097,9 @@ fn draw_note(
     entity.despawn_children();
     match note {
         Note::Plain(words) => text.0.clone_from(words),
+        Note::Countdown(seconds) if style.mono_font.is_none() => {
+            text.0 = style.texts.confirm.replace("{n}", &seconds.to_string());
+        }
         Note::Countdown(seconds) => {
             let mut pieces = style.texts.confirm.split("{n}");
             text.0 = pieces.next().unwrap_or_default().to_owned();
@@ -1320,7 +1335,9 @@ struct ScreenLooks<'w, 's> {
 }
 
 type PaintChanges = Or<(
-    Added<PaintedWidget>,
+    // A widget is born with its target. Reading Added<PaintedWidget>
+    // here would conflict with the painter's mutable widget query.
+    Added<Target>,
     Changed<Pressed>,
     Changed<InteractionDisabled>,
     Changed<Hoverable>,
@@ -1726,7 +1743,11 @@ fn spawn_row(
     if style.paints_widgets() {
         node.insert(PaintedWidget::default());
     } else if selected && row.kind == RowKind::PrimaryButton && style.button_background.is_some() {
-        node.insert(Outline::new(px(1), px(1), style.selected));
+        // This outline belongs to Settings even before live painting starts.
+        node.insert((
+            Outline::new(px(1), px(1), style.selected),
+            OutlineBase::default(),
+        ));
     }
     if button {
         node.insert(if row.kind == RowKind::PrimaryButton {
@@ -2151,6 +2172,66 @@ mod tests {
         let active = button(&mut app, target);
         press(&mut app, active, PointerButton::Primary);
         assert!(app.world().get::<Pressed>(active).is_none());
+    }
+
+    #[test]
+    fn elevation_review_real_settings_schedule_initializes() {
+        let scratch = Scratch::new("elevation_review_real_settings_schedule");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        assert!(app.world().contains_resource::<Screen<TestAction>>());
+    }
+
+    #[test]
+    fn elevation_review_idle_capture_reuses_note() {
+        let scratch = Scratch::new("elevation_review_idle_capture");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Tab);
+        }
+        tap(&mut app, KeyCode::Enter);
+        assert!(shows(&mut app, "Press a key (Esc cancels)"));
+        let builds = |app: &App| {
+            app.world()
+                .resource::<Screen<TestAction>>()
+                .note_builds
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let initial = builds(&app);
+        assert!(initial > 0);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(builds(&app), initial);
+    }
+
+    #[test]
+    fn elevation_review_live_focus_releases_legacy_apply_outline() {
+        let scratch = Scratch::new("elevation_review_legacy_apply");
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(distinctive_screen_style()));
+        open(&mut app);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        let apply = button(&mut app, Target::Row(3));
+        assert!(app.world().get::<Outline>(apply).is_some());
+        let focus = Outline::new(px(2), px(3), Color::WHITE);
+        app.world_mut().resource_mut::<ScreenStyle>().focus_outline = Some(focus);
+        app.update();
+        assert_eq!(app.world().get::<Outline>(apply), Some(&focus));
+
+        // Exercise the painter on the same nodes. A flat keyboard redraw
+        // would despawn Apply and hide a stale restored outline.
+        app.world_mut()
+            .resource_mut::<Screen<TestAction>>()
+            .menu
+            .input(MenuInput::Select(4));
+        app.update();
+        assert_eq!(button(&mut app, Target::Row(3)), apply);
+        assert!(app.world().get::<Outline>(apply).is_none());
+        let back = button(&mut app, Target::Row(4));
+        assert_eq!(app.world().get::<Outline>(back), Some(&focus));
     }
 
     #[test]

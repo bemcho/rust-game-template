@@ -214,7 +214,7 @@ fn end_press(pointer: PointerId, held: &Holds, commands: &mut Commands) {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Default)]
 pub(super) struct OutlineBase(Option<Outline>);
 
 pub(super) fn paint_outline(
