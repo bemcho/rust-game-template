@@ -35,7 +35,7 @@ pub use plugin::{
     DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle, GameRows,
     HoverItem, HoverPlugin, HoverSystems, Hoverable, Motion, PauseAction, PauseMenu,
     PauseMenuAction, PauseMenuPlugin, PausePage, PauseStyles, PauseSystems, PauseTexts, Raised,
-    ScreenStyle, ScreenTexts, TextLook,
+    ScreenStyle, ScreenTexts, SelectionLook, TextLook,
 };
 pub use resolution::{WINDOWED_SIZES, resolution_choices, windowed_size_choices};
 pub use values::{Defaults, DisplayMode, DisplaySettings, PixelSize};

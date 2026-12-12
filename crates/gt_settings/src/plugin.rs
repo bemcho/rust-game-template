@@ -66,7 +66,7 @@ pub use pause::{
     PauseTexts,
 };
 #[cfg(feature = "screen")]
-pub use raised::Raised;
+pub use raised::{Raised, SelectionLook};
 #[cfg(feature = "screen")]
 pub use screen::{ScreenStyle, ScreenTexts};
 

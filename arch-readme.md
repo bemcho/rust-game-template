@@ -390,13 +390,22 @@ faster per query, and the two can differ in the last bit on the same function
   flat fill. Both roles use `button_pressed` unless the primary role supplies
   `button_primary_pressed`. Set `button_hover` and `button_primary_hover` for
   hover. Removing an override restores the caller's styling.
+  Set `tab_padding`, `arrow_padding`, `reset_padding` and `row_padding` to pad tabs,
+  value arrows, binding resets and value or binding rows. Use
+  `button_node.padding` for the closing actions. The padding counts toward the
+  hit area.
 - **Depth and focus are opt-in.** A stock game writes nothing. On `ScreenStyle`
   and `DialogStyle`, `raised` dresses the panel. It and the button looks use
   `Raised` (back-to-front `shadows`, optional `fill` and `border` gradients and
-  `radius`, all empty by default). Set `focus_outline` to an `Outline` for
-  keyboard focus in place of the usual highlight. The template tracks Bevy's
-  `Pressed` on eligible buttons by pointer, clearing it on primary release,
-  drag end or cancellation even elsewhere. Click still activates the button.
+  `radius`, all empty by default). Set `selection` to
+  `Some(SelectionLook { raised, background, text })` for a surface and ink that
+  persist on the active Settings tab and selected row, action or dialog answer
+  through hover and press. `background` is the solid fill under the gradient.
+  With a selection look, `focus_outline` draws a separate keyboard focus ring.
+  On its own, `focus_outline` replaces the usual row highlight. The template
+  tracks Bevy's `Pressed` on eligible buttons by pointer, clearing it on primary
+  release, drag end or cancellation even elsewhere. Click still activates the
+  button.
 - **Motion.** Both styles' `motion` takes `Motion`. Durations default to zero.
   On `Time<Real>`, `quick` lifts a non-pickable visual child on hover or focus
   (`lift_px`) and sinks it on press (`press_px`). The hit target stays still.
@@ -574,6 +583,9 @@ faster per query, and the two can differ in the last bit on the same function
   and transparent idle rows and buttons. The title, hint, rows and buttons use
   Bevy's default font at 26, 16, 20 and 20 px. The lit fill is gold at 6%
   opacity. `lit_text` is `None`, so the usual text colors stay.
+  For a raised dialog panel, set `DialogDefaults` with `DialogStyle::raised`.
+  Set `selection` for enabled selected rows and answers, and use the `row` and
+  `button` nodes' padding for their hit areas.
   **The drawing**, all from the `DialogStyle` on the dialog's entity: the root
   covers the window at `z` in the `backdrop`; in it the `DialogPanel` (`panel`,
   `panel_border`, `panel_background`) holds the `DialogTitle` (`title`; the

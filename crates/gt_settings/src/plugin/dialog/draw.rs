@@ -14,6 +14,7 @@ use super::{
     Dialog, DialogAnswer, DialogCursor, DialogDelete, DialogHint, DialogPanel, DialogRowNode,
     DialogStyle, DialogTitle, TextLook,
 };
+use crate::Raised;
 use crate::dialog::{Asked, DialogDirection, DialogRow, Question};
 use crate::plugin::{HoverItem, Hoverable, SettingsOpen};
 
@@ -71,6 +72,7 @@ fn same_tree(old: &DialogStyle, new: &DialogStyle) -> bool {
     old.button_raised.clone_from(&new.button_raised);
     old.button_lit.clone_from(&new.button_lit);
     old.button_pressed.clone_from(&new.button_pressed);
+    old.selection.clone_from(&new.selection);
     old.focus_outline = new.focus_outline;
     old.motion = new.motion;
     old == *new
@@ -157,6 +159,9 @@ fn spawn_list(
     });
 }
 
+#[derive(Component)]
+struct DialogInk;
+
 /// A row's words: the name and, when the style lines names up, the detail.
 fn spawn_row_texts(line: &mut ChildSpawnerCommands, row: &DialogRow, style: &DialogStyle) {
     let color = if row.enabled {
@@ -170,19 +175,28 @@ fn spawn_row_texts(line: &mut ChildSpawnerCommands, row: &DialogRow, style: &Dia
     };
     let body = style.font.as_ref();
     let Some(name) = &style.name else {
-        line.spawn((text(&row.name, &look, body), Pickable::IGNORE));
+        line.spawn((DialogInk, text(&row.name, &look, body), Pickable::IGNORE));
         return;
     };
-    line.spawn((text(&row.name, &look, body), name.clone(), Pickable::IGNORE));
+    line.spawn((
+        DialogInk,
+        text(&row.name, &look, body),
+        name.clone(),
+        Pickable::IGNORE,
+    ));
     let detail = TextLook {
         layout: TextLayout::no_wrap(),
         ..look
     };
     let Some(mono) = style.mono_font.as_ref() else {
-        line.spawn((text(&row.detail, &detail, body), Pickable::IGNORE));
+        line.spawn((
+            DialogInk,
+            text(&row.detail, &detail, body),
+            Pickable::IGNORE,
+        ));
         return;
     };
-    line.spawn((text("", &detail, body), Pickable::IGNORE))
+    line.spawn((DialogInk, text("", &detail, body), Pickable::IGNORE))
         .with_children(|spans| {
             let mut remaining = row.detail.as_str();
             // ASCII digits cannot occur inside a multibyte character.
@@ -199,6 +213,7 @@ fn spawn_row_texts(line: &mut ChildSpawnerCommands, row: &DialogRow, style: &Dia
                     body
                 };
                 spans.spawn((
+                    DialogInk,
                     TextSpan::new(content),
                     text_font(&detail, font),
                     TextColor(color),
@@ -268,7 +283,11 @@ fn spawn_button(
         BackgroundColor(style.button_background),
     );
     let font = style.button_font.as_ref().or(style.font.as_ref());
-    let label = (text(word, &style.button_text, font), Pickable::IGNORE);
+    let label = (
+        DialogInk,
+        text(word, &style.button_text, font),
+        Pickable::IGNORE,
+    );
     let mut hit = buttons.spawn(marker);
     if style.motion.moves_widgets() {
         lift_content(&mut hit, style.button.clone(), chrome, |face| {
@@ -352,11 +371,19 @@ impl DialogWidgetItem<'_, '_> {
         PaintedWidget {
             live,
             lit,
+            selected_look: lit
+                && style.selection.is_some()
+                && self.delete.is_none()
+                && self.row.is_none_or(|row| row_enabled(dialog, row)),
             focused,
             hovered: live && item.is_some_and(|item| hover.is_over_widget(item)),
             pressed: live && self.pressed,
         }
     }
+}
+
+fn row_enabled(dialog: &Dialog, row: &DialogRowNode) -> bool {
+    dialog.rows.get(row.row).is_some_and(|row| row.enabled)
 }
 
 type DialogWidgets = Or<(With<DialogRowNode>, With<DialogAnswer>, With<DialogDelete>)>;
@@ -365,6 +392,7 @@ type DialogWidgets = Or<(With<DialogRowNode>, With<DialogAnswer>, With<DialogDel
 pub(super) struct PaintedWidget {
     live: bool,
     lit: bool,
+    selected_look: bool,
     focused: bool,
     hovered: bool,
     pressed: bool,
@@ -379,7 +407,7 @@ pub(super) struct WidgetLooks<'w, 's> {
     outlines: Query<'w, 's, (Option<&'static Outline>, Option<&'static OutlineBase>)>,
     transforms: Query<'w, 's, (&'static mut UiTransform, Option<&'static Tween>), With<LiftVisual>>,
     bands: Query<'w, 's, &'static mut BackgroundColor>,
-    inks: Query<'w, 's, &'static mut TextColor>,
+    inks: Query<'w, 's, &'static mut TextColor, With<DialogInk>>,
 }
 
 type WidgetChanges = Or<(
@@ -463,7 +491,8 @@ pub(super) fn paint_raised(
         let face = surface(entity, &looks.children, &looks.visuals);
         let old = widget.painted.as_deref();
         if !opted_in || old.is_none_or(|old| old.lit != state.lit) || style.is_changed() {
-            looks.paint_colors(face, widget.row, dialog, &style, state);
+            let restore_ink = old.is_some_and(|old| old.selected_look);
+            looks.paint_colors(face, widget.row, dialog, &style, state, restore_ink);
         }
         if !opted_in && old.is_none() {
             continue;
@@ -491,10 +520,14 @@ pub(super) fn paint_raised(
                 state.live,
             );
         }
-        if widget.row.is_none()
-            && let Ok(mut node) = looks.raised.get_mut(face)
-        {
-            node.paint(&mut commands, state.material(&style));
+        if let Ok(mut node) = looks.raised.get_mut(face) {
+            let material = style
+                .selection
+                .as_ref()
+                .filter(|_| state.selected_look)
+                .map(|look| &look.raised)
+                .or_else(|| widget.row.is_none().then(|| state.material(&style)));
+            node.paint(&mut commands, material.unwrap_or(&Raised::default()));
         }
     }
 }
@@ -507,6 +540,7 @@ impl WidgetLooks<'_, '_> {
         dialog: &Dialog,
         style: &DialogStyle,
         state: PaintedWidget,
+        restore_ink: bool,
     ) {
         let (background, ink) = if row.is_some() {
             (style.row_background, style.row_text.color)
@@ -514,23 +548,25 @@ impl WidgetLooks<'_, '_> {
             (style.button_background, style.button_text.color)
         };
         let flat = state.lit && style.focus_outline.is_none();
+        let selection = style.selection.as_ref().filter(|_| state.selected_look);
         if let Ok(mut band) = self.bands.get_mut(face) {
-            let color = if flat {
-                style.lit_background
-            } else {
-                background
-            };
+            let color = selection.map_or(
+                if flat {
+                    style.lit_background
+                } else {
+                    background
+                },
+                |look| look.background,
+            );
             band.set_if_neq(BackgroundColor(color));
         }
-        if let Some(lit) = style.lit_text
-            && row.is_none_or(|row| dialog.rows.get(row.row).is_some_and(|row| row.enabled))
+        let lit_ink = selection
+            .map(|look| look.text)
+            .or(style.lit_text.filter(|_| flat));
+        if (lit_ink.is_some() || style.lit_text.is_some() || restore_ink)
+            && row.is_none_or(|row| row_enabled(dialog, row))
         {
-            paint_text(
-                face,
-                if flat { lit } else { ink },
-                &self.children,
-                &mut self.inks,
-            );
+            paint_text(face, lit_ink.unwrap_or(ink), &self.children, &mut self.inks);
         }
     }
 }
@@ -594,7 +630,7 @@ fn paint_text(
     root: Entity,
     ink: Color,
     children: &Query<&Children>,
-    inks: &mut Query<&mut TextColor>,
+    inks: &mut Query<&mut TextColor, With<DialogInk>>,
 ) {
     for entity in children.iter_descendants(root) {
         if let Ok(mut color) = inks.get_mut(entity) {
@@ -869,6 +905,116 @@ mod tests {
         tap(&mut app, KeyCode::ArrowRight);
         assert_eq!(raised_of(&app, yes), look_of(&style.button_raised));
         assert_eq!(raised_of(&app, no), look_of(&style.button_lit));
+    }
+
+    #[test]
+    fn dialog_defaults_keep_selected_rows_and_answers_raised() {
+        let mut app = dialog_app();
+        let selection = crate::SelectionLook {
+            raised: Raised {
+                border: None,
+                ..raised_fixture(8.)
+            },
+            background: Color::srgb(0.7, 0.9, 0.9),
+            text: Color::BLACK,
+        };
+        let outline = Outline::new(px(1), px(2), Color::WHITE);
+        let style = DialogStyle {
+            raised: raised_fixture(9.),
+            button_raised: raised_fixture(6.),
+            button_lit: lit_fixture(),
+            button_pressed: raised_fixture(3.),
+            lit_text: None,
+            focus_outline: Some(outline),
+            selection: Some(selection.clone()),
+            motion: crate::Motion {
+                quick: std::time::Duration::from_millis(120),
+                lift_px: 2.,
+                press_px: 1.,
+                ..default()
+            },
+            ..themed_style()
+        };
+        app.insert_resource(DialogDefaults(style.clone()));
+        let root = app
+            .world_mut()
+            .spawn(Dialog {
+                direction: DialogDirection::Row,
+                ..style_dialog()
+            })
+            .id();
+        app.update();
+        let panel = panel(&mut app);
+        assert_eq!(raised_of(&app, panel), look_of(&style.raised));
+
+        let rows = rows_drawn(&mut app);
+        let first = lift_face(&app, rows[0]);
+        let second = lift_face(&app, rows[1]);
+        let first_texts = children(&app, first);
+        let name = first_texts[0];
+        let digit_span = children(&app, first_texts[1])[0];
+        let ink = |app: &App, entity| app.world().get::<TextColor>(entity).unwrap().0;
+        let assert_selected = |app: &App, face| {
+            assert_eq!(background(app, face), selection.background);
+            assert_eq!(raised_of(app, face), look_of(&selection.raised));
+        };
+        assert_selected(&app, first);
+        assert_eq!(app.world().get::<Outline>(first), Some(&outline));
+        assert_eq!(ink(&app, name), selection.text);
+        assert_eq!(ink(&app, digit_span), selection.text);
+        assert_eq!(
+            app.world().get::<Node>(first).unwrap().padding,
+            style.row.padding
+        );
+        let caller_ink = Color::srgb(0.6, 0.3, 0.2);
+        let caller_label = app
+            .world_mut()
+            .spawn((Text::new("caller"), TextColor(caller_ink), ChildOf(first)))
+            .id();
+
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(rows_drawn(&mut app), rows);
+        assert_selected(&app, second);
+        assert_eq!(raised_of(&app, first), RaisedNodes::default());
+        assert_eq!(ink(&app, name), style.row_text.color);
+        assert_eq!(ink(&app, digit_span), style.row_text.color);
+        assert_eq!(ink(&app, caller_label), caller_ink);
+        tap(&mut app, KeyCode::ArrowLeft);
+        assert_eq!(ink(&app, caller_label), caller_ink);
+        tap(&mut app, KeyCode::Enter);
+
+        let yes = answer(&mut app, true);
+        let yes_face = lift_face(&app, yes);
+        let yes_label = children(&app, yes_face)[0];
+        assert_selected(&app, yes_face);
+        assert_eq!(app.world().get::<Outline>(yes_face), Some(&outline));
+        assert_eq!(
+            app.world().get::<Node>(yes_face).unwrap().padding,
+            style.button.padding
+        );
+        super::super::tests::rest_on(&mut app, Some(yes));
+        press(&mut app, yes, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(yes).is_some());
+        assert_selected(&app, yes_face);
+        assert_eq!(ink(&app, yes_label), selection.text);
+        release(&mut app, yes);
+        tap(&mut app, KeyCode::ArrowRight);
+        let no = answer(&mut app, false);
+        let no_face = lift_face(&app, no);
+        let no_label = children(&app, no_face)[0];
+        assert_selected(&app, no_face);
+        assert_eq!(raised_of(&app, yes_face), look_of(&style.button_raised));
+        assert_eq!(ink(&app, yes_label), style.button_text.color);
+
+        app.world_mut()
+            .get_mut::<DialogStyle>(root)
+            .unwrap()
+            .selection = None;
+        app.update();
+        assert_eq!(answer(&mut app, false), no);
+        assert_eq!(app.world().get::<Outline>(no_face), Some(&outline));
+        assert_eq!(raised_of(&app, no_face), look_of(&style.button_lit));
+        assert_eq!(ink(&app, no_label), style.button_text.color);
     }
 
     #[test]

@@ -20,7 +20,8 @@ use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
 use super::motion::{Motion, MotionClock, Tween};
 use super::pause::SettingsHandoff;
 use super::raised::{
-    HeldBy, LiftVisual, OutlineBase, Raised, RaisedNode, lift_content, paint_outline, surface,
+    HeldBy, LiftVisual, OutlineBase, Raised, RaisedNode, SelectionLook, lift_content,
+    paint_outline, surface,
 };
 use super::{
     ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, HoverItem, Hoverable,
@@ -171,6 +172,14 @@ pub struct ScreenStyle {
     pub panel_border_width: f32,
     pub motion: Motion,
     pub raised: Raised,
+    /// Padding inside each tab's hit area.
+    pub tab_padding: UiRect,
+    /// Padding inside each value arrow's hit area.
+    pub arrow_padding: UiRect,
+    /// Padding inside each binding reset's hit area.
+    pub reset_padding: UiRect,
+    /// Padding inside value and binding rows.
+    pub row_padding: UiRect,
     /// Layout of the closing actions. The default uses the stock row layout.
     pub button_node: Node,
     /// Idle material for secondary actions, including Back and clickable tabs.
@@ -183,7 +192,11 @@ pub struct ScreenStyle {
     /// An empty material falls back to the unpressed look.
     pub button_pressed: Raised,
     pub button_primary_pressed: Option<Raised>,
-    /// Opt in to an outline for keyboard focus in place of the selected row band and ink.
+    /// Material and ink for the active tab and the selected row or action.
+    /// Hovering and pressing keep this material, with motion if enabled.
+    pub selection: Option<SelectionLook>,
+    /// Keyboard focus outline. Replaces the stock row highlight when
+    /// `selection` is absent, and accompanies the selected material otherwise.
     pub focus_outline: Option<Outline>,
     /// Flat fill for Apply and Keep. Setting it selects `on_accent` ink even
     /// when a primary gradient supplies the visible face.
@@ -214,6 +227,10 @@ impl Default for ScreenStyle {
             panel_border_width: 0.0,
             motion: Motion::default(),
             raised: Raised::default(),
+            tab_padding: UiRect::ZERO,
+            arrow_padding: UiRect::ZERO,
+            reset_padding: UiRect::ZERO,
+            row_padding: UiRect::ZERO,
             button_node: Node::default(),
             button: Raised::default(),
             button_primary: Raised::default(),
@@ -221,6 +238,7 @@ impl Default for ScreenStyle {
             button_primary_hover: None,
             button_pressed: Raised::default(),
             button_primary_pressed: None,
+            selection: None,
             focus_outline: None,
             button_background: None,
             on_accent: Color::srgb(1.0, 0.8, 0.35),
@@ -249,18 +267,21 @@ impl ScreenStyle {
             || self.button_primary != Raised::default()
             || self.button_primary_hover.is_some()
             || self.button_primary_pressed.is_some()
+            || self.selection.is_some()
             || self.focus_outline.is_some()
     }
 
     fn same_tree(&self, new: &Self) -> bool {
         if self.motion.moves_widgets() != new.motion.moves_widgets()
             || self.secondary_chrome() != new.secondary_chrome()
+            || self.selection.is_some() != new.selection.is_some()
         {
             return false;
         }
         let mut old = self.clone();
         old.motion = new.motion;
         old.focus_outline = new.focus_outline;
+        old.selection.clone_from(&new.selection);
         old.raised.clone_from(&new.raised);
         old.button.clone_from(&new.button);
         old.button_primary.clone_from(&new.button_primary);
@@ -999,7 +1020,10 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         live: hover.live,
         confirming: hover.confirming,
     };
-    if style.motion.moves_widgets() && !style_changed && screen.drawn_rows == Some(drawn) {
+    if (style.motion.moves_widgets() || style.selection.is_some())
+        && !style_changed
+        && screen.drawn_rows == Some(drawn)
+    {
         return;
     }
     let rows = menu.rows();
@@ -1256,14 +1280,13 @@ fn light_hover<A: Copy + Eq + Send + Sync + 'static>(
         return;
     }
     for (entity, &target, item, action) in &buttons {
-        let plain = match target {
-            Target::Tab(tab) if tab == screen.menu.tab() => style.selected,
-            _ => style.dim,
-        };
-        let wanted = if action && style.button_hover.is_some() {
-            style.text
-        } else {
-            small_color(hover.is_over(*item), plain, &style)
+        let wanted = match target {
+            Target::Tab(tab) if tab == screen.menu.tab() => style
+                .selection
+                .as_ref()
+                .map_or(style.selected, |look| look.text),
+            _ if action && style.button_hover.is_some() => style.text,
+            _ => small_color(hover.is_over(*item), style.dim, &style),
         };
         let face = surface(entity, &children, &visuals);
         if let Ok(parts) = children.get(face) {
@@ -1280,7 +1303,9 @@ fn light_hover<A: Copy + Eq + Send + Sync + 'static>(
 struct RowInk;
 
 fn row_colors(primary: bool, selected: bool, style: &ScreenStyle) -> (Color, Color) {
-    if let Some(fill) = style.button_background.filter(|_| primary) {
+    if selected && let Some(look) = &style.selection {
+        (look.text, look.background)
+    } else if let Some(fill) = style.button_background.filter(|_| primary) {
         (style.on_accent, fill)
     } else if selected && style.focus_outline.is_none() {
         (style.selected, style.selected.with_alpha(BAND_ALPHA))
@@ -1329,11 +1354,12 @@ impl ScreenWidgetItem<'_, '_> {
         let live = selection.live
             && !self.disabled
             && item.is_some_and(|item| item.live && item.owner == selection.root);
-        let selected = *self.target == Target::Row(selection.selected);
+        let selected_row = *self.target == Target::Row(selection.selected);
+        let selected = selected_row || *self.target == Target::Tab(selection.tab);
         PaintState {
             live,
             selected,
-            focused: live && selection.focused && selected,
+            focused: live && selection.focused && selected_row,
             hovered: live && item.is_some_and(|item| hover.is_over_widget(item)),
             pressed: live && self.pressed,
         }
@@ -1377,6 +1403,7 @@ type PaintChanges = Or<(
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PaintSelection {
     root: Entity,
+    tab: Tab,
     selected: usize,
     focused: bool,
     live: bool,
@@ -1402,6 +1429,7 @@ fn apply_pressed_look<A: Copy + Eq + Send + Sync + 'static>(
     }
     let selection = PaintSelection {
         root: screen.root,
+        tab: screen.menu.tab(),
         selected: screen.menu.selected(),
         focused: screen.focus_visible,
         live: screen.has_keys && screen.capture.is_none(),
@@ -1446,18 +1474,24 @@ fn apply_pressed_look<A: Copy + Eq + Send + Sync + 'static>(
 
         let face = surface(entity, &looks.children, &looks.visuals);
         let primary = widget.action == Some(&ActionLook::Primary);
+        let selected = style.selection.as_ref().filter(|_| state.selected);
         if row && (style.is_changed() || old.is_none_or(|old| old.selected != state.selected)) {
             looks.paint_row(entity, face, row_colors(primary, state.selected, &style));
+        } else if matches!(widget.target, Target::Tab(_))
+            && let Some(selected) = selected
+        {
+            looks.paint_band(face, selected.background);
         }
         if let Ok((outline, base)) = looks.outlines.get(face) {
             let next = state.outline(widget.action, &style);
             paint_outline(commands.entity(face), outline, base, next.as_ref());
         }
         looks.move_widget(&mut commands, &clock, (entity, face), state, &style);
-        if let Some(action) = widget.action
-            && let Ok(mut node) = looks.raised.get_mut(face)
-        {
-            node.paint(&mut commands, state.material(*action, &style));
+        if let Ok(mut node) = looks.raised.get_mut(face) {
+            let material = selected
+                .map(|look| &look.raised)
+                .or_else(|| widget.action.map(|action| state.material(*action, &style)));
+            node.paint(&mut commands, material.unwrap_or(&Raised::default()));
         }
     }
 }
@@ -1492,10 +1526,14 @@ impl ScreenLooks<'_, '_> {
         }
     }
 
-    fn paint_row(&mut self, entity: Entity, face: Entity, (ink, band): (Color, Color)) {
+    fn paint_band(&mut self, face: Entity, band: Color) {
         if let Ok(mut background) = self.bands.get_mut(face) {
             background.set_if_neq(BackgroundColor(band));
         }
+    }
+
+    fn paint_row(&mut self, entity: Entity, face: Entity, (ink, band): (Color, Color)) {
+        self.paint_band(face, band);
         for child in self.children.iter_descendants(entity) {
             if let Ok(mut color) = self.inks.get_mut(child) {
                 color.set_if_neq(TextColor(ink));
@@ -1556,8 +1594,12 @@ fn spawn_tabs(
     body.spawn(line).with_children(|line| {
         for &tab in tabs {
             let target = Target::Tab(tab);
+            let selected = style.selection.as_ref().filter(|_| tab == shown);
             let (color, underline) = if tab == shown {
-                (style.selected, style.selected)
+                (
+                    selected.map_or(style.selected, |look| look.text),
+                    style.selected,
+                )
             } else {
                 (style.dim, Color::NONE)
             };
@@ -1578,6 +1620,7 @@ fn spawn_tabs(
                 tab_border.bottom = px(TAB_UNDERLINE);
             }
             let button = Node {
+                padding: style.tab_padding,
                 border: tab_border,
                 ..default()
             };
@@ -1592,7 +1635,17 @@ fn spawn_tabs(
                 style.heading_font.as_ref(),
             );
             let mut hit = line.spawn((target, item));
-            if tab != shown && themed {
+            if let Some(selected) = selected {
+                hit.insert(PaintedWidget::default());
+                let chrome = (border, BackgroundColor(selected.background));
+                if style.motion.moves_widgets() {
+                    lift_content(&mut hit, button, chrome, |face| {
+                        face.spawn((label, Pickable::IGNORE));
+                    });
+                } else {
+                    hit.insert((button, chrome)).with_child(label);
+                }
+            } else if tab != shown && themed {
                 hit.insert((ActionLook::Secondary, PaintedWidget::default()));
                 if style.motion.moves_widgets() {
                     lift_content(&mut hit, button, border, |face| {
@@ -1759,7 +1812,10 @@ fn spawn_row(
         ..if button {
             style.button_node.clone()
         } else {
-            Node::default()
+            Node {
+                padding: style.row_padding,
+                ..default()
+            }
         }
     };
     let right = Node {
@@ -1885,6 +1941,11 @@ fn spawn_click_target(
         button.insert(PaintedWidget::default());
     }
     let layout = Node {
+        padding: match target {
+            Target::Step { .. } => style.arrow_padding,
+            Target::Reset(_) => style.reset_padding,
+            _ => UiRect::ZERO,
+        },
         border: if style.secondary_chrome() {
             style.button_node.border
         } else {
@@ -1898,7 +1959,7 @@ fn spawn_click_target(
             face.spawn((label, Pickable::IGNORE));
         });
     } else {
-        if style.secondary_chrome() {
+        if layout.padding != UiRect::ZERO || style.secondary_chrome() {
             button.insert(layout);
         }
         button.with_child(label);
@@ -2119,6 +2180,188 @@ mod tests {
             ease: [Vec2::new(0.2, 0.7), Vec2::new(0.3, 1.)],
             ..default()
         }
+    }
+
+    #[test]
+    fn selected_tab_value_and_action_keep_their_material_as_focus_and_press_change() {
+        let scratch = Scratch::new("persistent_screen_selection");
+        let selection = SelectionLook {
+            raised: Raised {
+                border: None,
+                ..raised_fixture(8.)
+            },
+            background: Color::srgb(0.7, 0.9, 0.9),
+            text: Color::BLACK,
+        };
+        let outline = Outline::new(px(1), px(2), Color::WHITE);
+        let style = ScreenStyle {
+            selection: Some(selection.clone()),
+            focus_outline: Some(outline),
+            button_primary: raised_fixture(4.),
+            button_primary_hover: Some(lit_fixture()),
+            button_primary_pressed: Some(raised_fixture(3.)),
+            motion: quick_motion(),
+            ..default()
+        };
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style.clone()));
+        open(&mut app);
+        let display = button(&mut app, Target::Tab(Tab::Display));
+        let display_face = lift_face(&app, display);
+        let mode = button(&mut app, Target::Row(0));
+        let mode_face = lift_face(&app, mode);
+        let mode_label = text_node(&mut app, "Mode");
+        let mode_value = text_node(&mut app, "windowed");
+        let step = button(
+            &mut app,
+            Target::Step {
+                row: 0,
+                forward: true,
+            },
+        );
+        let step_label = app.world().get::<Children>(lift_face(&app, step)).unwrap()[0];
+
+        assert_selected_face(&app, display_face, &selection);
+        assert_selected_face(&app, mode_face, &selection);
+        assert!(app.world().get::<Outline>(display_face).is_none());
+        assert_eq!(app.world().get::<Outline>(mode_face), Some(&outline));
+        for label in [text_node(&mut app, "Display"), mode_label, mode_value] {
+            assert_eq!(
+                app.world().get::<TextColor>(label),
+                Some(&TextColor(selection.text))
+            );
+        }
+        assert_eq!(
+            app.world().get::<TextColor>(step_label),
+            Some(&TextColor(style.dim))
+        );
+
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        assert_eq!(button(&mut app, Target::Row(0)), mode);
+        assert_eq!(raised_of(&app, mode_face), RaisedNodes::default());
+        assert_eq!(
+            app.world().get::<TextColor>(mode_label),
+            Some(&TextColor(style.text))
+        );
+        assert!(app.world().get::<Outline>(mode_face).is_none());
+        assert_selected_face(&app, display_face, &selection);
+
+        let target = Target::Row(3);
+        let apply = button(&mut app, target);
+        let apply_face = lift_face(&app, apply);
+        let apply_label = text_node(&mut app, "Apply");
+        assert_selected_face(&app, apply_face, &selection);
+        assert_eq!(app.world().get::<Outline>(apply_face), Some(&outline));
+        app.world_mut()
+            .resource_mut::<crate::ReduceMotion>()
+            .setting = true;
+        hover(&mut app, target);
+        rest_on(&mut app, Some(target));
+        assert!(app.world().get::<Outline>(apply_face).is_none());
+        assert_eq!(transform(&app, apply_face).translation.y, px(-2));
+        assert_selected_face(&app, apply_face, &selection);
+        press(&mut app, apply, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(apply).is_some());
+        assert_eq!(transform(&app, apply_face).translation.y, px(1));
+        assert_eq!(transform(&app, apply), UiTransform::IDENTITY);
+        assert_selected_face(&app, apply_face, &selection);
+        assert_eq!(
+            app.world().get::<TextColor>(apply_label),
+            Some(&TextColor(selection.text))
+        );
+        release(&mut app, apply);
+
+        tap(&mut app, KeyCode::Tab);
+        let audio = button(&mut app, Target::Tab(Tab::Audio));
+        assert_selected_face(&app, lift_face(&app, audio), &selection);
+        let display = button(&mut app, Target::Tab(Tab::Display));
+        assert_eq!(
+            raised_of(&app, lift_face(&app, display)),
+            RaisedNodes::default()
+        );
+    }
+
+    fn assert_selected_face(app: &App, face: Entity, selection: &SelectionLook) {
+        assert_eq!(raised_of(app, face), look_of(&selection.raised));
+        assert_eq!(
+            app.world().get::<BackgroundColor>(face),
+            Some(&BackgroundColor(selection.background))
+        );
+    }
+
+    #[test]
+    fn padding_extends_hit_areas_with_and_without_motion() {
+        let scratch = Scratch::new("padded_screen_hit_areas");
+        let arrow = Target::Step {
+            row: 2,
+            forward: true,
+        };
+        let controls = Target::Tab(Tab::Controls);
+        let reset = Target::Reset(1);
+        for motion in [Motion::default(), quick_motion()] {
+            let style = ScreenStyle {
+                tab_padding: UiRect::all(px(5)),
+                arrow_padding: UiRect::all(px(8)),
+                reset_padding: UiRect::all(px(9)),
+                row_padding: UiRect::all(px(3)),
+                selection: Some(SelectionLook {
+                    raised: Raised::default(),
+                    background: Color::WHITE,
+                    text: Color::BLACK,
+                }),
+                button_node: Node {
+                    padding: UiRect::all(px(7)),
+                    ..default()
+                },
+                motion,
+                ..default()
+            };
+            let mut app = styled_pointer_app(&scratch, &style);
+            open(&mut app);
+            for (target, padding) in [
+                (controls, style.tab_padding),
+                (arrow, style.arrow_padding),
+                (Target::Row(2), style.row_padding),
+                (Target::Row(3), style.button_node.padding),
+            ] {
+                assert_padding(&mut app, target, padding);
+            }
+            let first = button(&mut app, Target::Row(0));
+            let first_bounds = bounds(&app, first);
+            tap(&mut app, KeyCode::ArrowDown);
+            assert_eq!(button(&mut app, Target::Row(0)), first);
+            assert_eq!(bounds(&app, first), first_bounds);
+            let area = button_bounds(&mut app, arrow);
+            let edge = Vec2::new(area.center().x, area.min.y + 1.);
+            move_to(&mut app, edge);
+            mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+            assert_eq!(button_bounds(&mut app, arrow), area);
+            mouse(&mut app, MouseButton::Left, ButtonState::Released);
+            assert!(shows(&mut app, "off"));
+
+            let area = button_bounds(&mut app, controls);
+            press_and_release(&mut app, Vec2::new(area.min.x + 1., area.center().y));
+            assert_padding(&mut app, reset, style.reset_padding);
+            click(&mut app, Target::Row(1));
+            tap(&mut app, KeyCode::KeyJ);
+            assert!(shows(&mut app, "J"));
+            let area = button_bounds(&mut app, reset);
+            press_and_release(&mut app, Vec2::new(area.max.x - 1., area.center().y));
+            assert!(shows(&mut app, "C"));
+            assert!(!shows(&mut app, "J") && !shows(&mut app, "Press a key (Esc cancels)"));
+        }
+    }
+
+    fn assert_padding(app: &mut App, target: Target, padding: UiRect) {
+        let hit = button(app, target);
+        let layout =
+            if matches!(target, Target::Row(_)) && app.world().get::<ActionLook>(hit).is_none() {
+                hit
+            } else {
+                visual_child(app, hit).unwrap_or(hit)
+            };
+        assert_eq!(app.world().get::<Node>(layout).unwrap().padding, padding);
     }
 
     #[test]
