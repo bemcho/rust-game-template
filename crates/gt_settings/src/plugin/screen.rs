@@ -252,7 +252,11 @@ impl Default for ScreenStyle {
 
 impl ScreenStyle {
     fn styles_tabs(&self) -> bool {
-        self.secondary_chrome() || self.motion.moves_widgets()
+        self.secondary_chrome() || self.separates_surfaces()
+    }
+
+    fn separates_surfaces(&self) -> bool {
+        self.motion.moves_widgets() || self.selection.is_some()
     }
 
     fn secondary_chrome(&self) -> bool {
@@ -262,12 +266,11 @@ impl ScreenStyle {
     }
 
     fn paints_widgets(&self) -> bool {
-        self.motion.moves_widgets()
+        self.separates_surfaces()
             || self.secondary_chrome()
             || self.button_primary != Raised::default()
             || self.button_primary_hover.is_some()
             || self.button_primary_pressed.is_some()
-            || self.selection.is_some()
             || self.focus_outline.is_some()
     }
 
@@ -1005,8 +1008,13 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         }
         screen.drawn_note = Some(note);
     }
-    let style_changed = style.is_changed() && !screen.drawn_style.same_tree(&style);
-    if style_changed {
+    let scrollable = matches!(hover.tab, Tab::Controls | Tab::Game) && !screen.confirming;
+    let clearance_changed = style.is_changed()
+        && scrollable
+        && scroll_clearance(&screen.drawn_style) != scroll_clearance(&style);
+    let style_changed =
+        style.is_changed() && (!screen.drawn_style.same_tree(&style) || clearance_changed);
+    if style.is_changed() {
         screen.drawn_style.clone_from(&style);
     }
     if !std::mem::take(&mut screen.redraw) && !style_changed {
@@ -1020,14 +1028,10 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         live: hover.live,
         confirming: hover.confirming,
     };
-    if (style.motion.moves_widgets() || style.selection.is_some())
-        && !style_changed
-        && screen.drawn_rows == Some(drawn)
-    {
+    if style.separates_surfaces() && !style_changed && screen.drawn_rows == Some(drawn) {
         return;
     }
     let rows = menu.rows();
-    let scrollable = matches!(tab, Tab::Controls | Tab::Game) && !screen.confirming;
     // Let the list shrink to the available height while the tabs, note and
     // closing buttons keep their natural sizes.
     if let Ok(mut panel) = nodes.get_mut(screen.panel) {
@@ -1070,7 +1074,8 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
                 }
             }
         });
-    screen.reveal_selected |= viewport.is_some() && previous_viewport.is_none();
+    screen.reveal_selected |=
+        viewport.is_some() && (previous_viewport.is_none() || clearance_changed);
     screen.viewport = viewport;
     screen.drawn_rows = Some(drawn);
 }
@@ -1635,25 +1640,23 @@ fn spawn_tabs(
                 style.heading_font.as_ref(),
             );
             let mut hit = line.spawn((target, item));
-            if let Some(selected) = selected {
+            let secondary = tab != shown && themed;
+            if secondary {
+                hit.insert(ActionLook::Secondary);
+            }
+            if selected.is_some() || secondary {
                 hit.insert(PaintedWidget::default());
-                let chrome = (border, BackgroundColor(selected.background));
-                if style.motion.moves_widgets() {
-                    lift_content(&mut hit, button, chrome, |face| {
+            }
+            if style.separates_surfaces() && (selected.is_some() || secondary) {
+                let background = selected.map_or(Color::NONE, |look| look.background);
+                lift_content(
+                    &mut hit,
+                    button,
+                    (border, BackgroundColor(background)),
+                    |face| {
                         face.spawn((label, Pickable::IGNORE));
-                    });
-                } else {
-                    hit.insert((button, chrome)).with_child(label);
-                }
-            } else if tab != shown && themed {
-                hit.insert((ActionLook::Secondary, PaintedWidget::default()));
-                if style.motion.moves_widgets() {
-                    lift_content(&mut hit, button, border, |face| {
-                        face.spawn((label, Pickable::IGNORE));
-                    });
-                } else {
-                    hit.insert((button, border)).with_child(label);
-                }
+                    },
+                );
             } else {
                 hit.insert((button, border)).with_child(label);
             }
@@ -1802,6 +1805,8 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
         let view_top = transform.translation.y - node.size().y / 2.0;
         let view_bottom = transform.translation.y + node.size().y / 2.0;
         let clearance = scroll_clearance(&screen.drawn_style) / node.inverse_scale_factor;
+        // Keep the hit area visible if there is only room for part of its chrome.
+        let clearance = clearance.min(((node.size().y - row.size().y) / 2.0).max(0.0));
         let row_top = row_transform.translation.y - row.size().y / 2.0 - clearance;
         let row_bottom = row_transform.translation.y + row.size().y / 2.0 + clearance;
         let delta = if row_top < view_top {
@@ -1850,11 +1855,6 @@ fn spawn_row(
         } else {
             Node {
                 padding: style.row_padding,
-                border: if style.selection.is_some() {
-                    style.button_node.border
-                } else {
-                    UiRect::ZERO
-                },
                 ..default()
             }
         }
@@ -1946,9 +1946,7 @@ fn spawn_row(
             RowKind::Header | RowKind::Button | RowKind::PrimaryButton => {}
         }
     };
-    if style.selection.is_some() && !style.motion.moves_widgets() {
-        lift_content(&mut node, line, BackgroundColor(band), content);
-    } else if !style.motion.moves_widgets() {
+    if !style.separates_surfaces() {
         node.insert((line, BackgroundColor(band)))
             .with_children(content);
     } else if button {
@@ -1960,8 +1958,15 @@ fn spawn_row(
                 LiftVisual,
                 Node {
                     position_type: PositionType::Absolute,
+                    left: px(0),
+                    top: px(0),
                     width: percent(100),
                     height: percent(100),
+                    border: if style.selection.is_some() {
+                        style.button_node.border
+                    } else {
+                        UiRect::ZERO
+                    },
                     ..default()
                 },
                 BackgroundColor(band),
@@ -2237,6 +2242,10 @@ mod tests {
         let style = ScreenStyle {
             selection: Some(selection.clone()),
             focus_outline: Some(outline),
+            button_node: Node {
+                border: UiRect::all(px(1)),
+                ..default()
+            },
             button_primary: raised_fixture(4.),
             button_primary_hover: Some(lit_fixture()),
             button_primary_pressed: Some(raised_fixture(3.)),
@@ -2262,6 +2271,10 @@ mod tests {
 
         assert_selected_face(&app, display_face, &selection);
         assert_selected_face(&app, mode_face, &selection);
+        assert_eq!(app.world().get::<Node>(mode).unwrap().border, UiRect::ZERO);
+        let face_node = app.world().get::<Node>(mode_face).unwrap();
+        assert_eq!(face_node.position_type, PositionType::Absolute);
+        assert_eq!(face_node.border, style.button_node.border);
         assert!(app.world().get::<Outline>(display_face).is_none());
         assert_eq!(app.world().get::<Outline>(mode_face), Some(&outline));
         for label in [text_node(&mut app, "Display"), mode_label, mode_value] {
@@ -2303,6 +2316,7 @@ mod tests {
         assert_selected_face(&app, apply_face, &selection);
         press(&mut app, apply, PointerButton::Primary);
         assert!(app.world().get::<Pressed>(apply).is_some());
+        assert!(app.world().get::<Pressed>(apply_face).is_none());
         assert_eq!(transform(&app, apply_face).translation.y, px(1));
         assert_eq!(transform(&app, apply), UiTransform::IDENTITY);
         assert_selected_face(&app, apply_face, &selection);
@@ -2352,21 +2366,29 @@ mod tests {
         open(&mut app);
         click(&mut app, Target::Tab(Tab::Controls));
         let hit = button(&mut app, Target::Row(0));
-        let face = visual_child(&app, hit).expect("selection gets a separate visual face");
+        let face = lift_face(&app, hit);
         let hit_node = app.world().get::<Node>(hit).unwrap();
         let face_node = app.world().get::<Node>(face).unwrap();
+        assert_eq!(hit_node.padding, UiRect::all(px(8)));
+        assert_eq!(hit_node.border, UiRect::ZERO);
         assert_eq!(hit_node.border_radius, BorderRadius::ZERO);
+        assert_eq!(face_node.position_type, PositionType::Absolute);
         assert_eq!(face_node.border, UiRect::all(px(1)));
         assert_eq!(face_node.border_radius, BorderRadius::all(px(8)));
+        assert_eq!(app.world().get::<Pickable>(face), Some(&Pickable::IGNORE));
         assert!(app.world().get::<BorderGradient>(face).is_some());
 
         let hit_bounds = bounds(&app, hit);
+        assert_eq!(bounds(&app, face), hit_bounds);
         let corner = Vec2::new(hit_bounds.min.x + 1.0, hit_bounds.min.y + 1.0);
         move_to(&mut app, corner);
+        let hits = &app.world().resource::<HoverMap>()[&PointerId::Mouse];
+        assert!(hits.contains_key(&hit));
+        assert!(!hits.contains_key(&face));
         mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
-        assert!(app.world().get::<Pressed>(hit).is_some());
         assert_eq!(bounds(&app, hit), hit_bounds);
         mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        assert!(shows(&mut app, "Press a key (Esc cancels)"));
     }
 
     #[test]
@@ -2398,14 +2420,23 @@ mod tests {
             };
             let mut app = styled_pointer_app(&scratch, &style);
             open(&mut app);
-            for (target, padding) in [
-                (controls, style.tab_padding),
-                (arrow, style.arrow_padding),
-                (Target::Row(2), style.row_padding),
-                (Target::Row(3), style.button_node.padding),
+            for (target, padding, lifted) in [
+                (controls, style.tab_padding, true),
+                (arrow, style.arrow_padding, motion.moves_widgets()),
+                (Target::Row(3), style.button_node.padding, true),
             ] {
-                assert_padding(&mut app, target, padding);
+                assert_button_padding(&mut app, target, padding, lifted);
             }
+            let value = button(&mut app, Target::Row(2));
+            assert_eq!(
+                app.world().get::<Node>(value).unwrap().padding,
+                style.row_padding
+            );
+            let face = lift_face(&app, value);
+            let face_node = app.world().get::<Node>(face).unwrap();
+            assert_eq!(face_node.padding, UiRect::ZERO);
+            assert_eq!(face_node.position_type, PositionType::Absolute);
+
             let first = button(&mut app, Target::Row(0));
             let first_bounds = bounds(&app, first);
             tap(&mut app, KeyCode::ArrowDown);
@@ -2421,7 +2452,7 @@ mod tests {
 
             let area = button_bounds(&mut app, controls);
             press_and_release(&mut app, Vec2::new(area.min.x + 1., area.center().y));
-            assert_padding(&mut app, reset, style.reset_padding);
+            assert_button_padding(&mut app, reset, style.reset_padding, motion.moves_widgets());
             click(&mut app, Target::Row(1));
             tap(&mut app, KeyCode::KeyJ);
             assert!(shows(&mut app, "J"));
@@ -2432,15 +2463,20 @@ mod tests {
         }
     }
 
-    fn assert_padding(app: &mut App, target: Target, padding: UiRect) {
+    fn assert_button_padding(app: &mut App, target: Target, padding: UiRect, lifted: bool) {
         let hit = button(app, target);
-        let layout =
-            if matches!(target, Target::Row(_)) && app.world().get::<ActionLook>(hit).is_none() {
-                hit
-            } else {
-                visual_child(app, hit).unwrap_or(hit)
-            };
-        assert_eq!(app.world().get::<Node>(layout).unwrap().padding, padding);
+        let face = visual_child(app, hit);
+        assert_eq!(face.is_some(), lifted, "{target:?}");
+        assert_eq!(
+            app.world()
+                .get::<Node>(face.unwrap_or(hit))
+                .unwrap()
+                .padding,
+            padding
+        );
+        if lifted {
+            assert_eq!(app.world().get::<Node>(hit).unwrap().padding, UiRect::ZERO);
+        }
     }
 
     #[test]
@@ -2728,7 +2764,7 @@ mod tests {
     }
 
     fn lift_face(app: &App, hit: Entity) -> Entity {
-        visual_child(app, hit).expect("motion widget has a visual child")
+        visual_child(app, hit).expect("styled widget has a visual child")
     }
 
     fn motion_step(app: &mut App, frames: usize) {
@@ -3461,10 +3497,15 @@ mod tests {
 
     /// Three groups of nine actions, as in a game with a long Controls tab.
     fn long_controls(scratch: &Scratch, size: UVec2) -> App {
-        long_controls_with_style(scratch, size, ScreenStyle::default())
+        long_controls_with_style(scratch, size, ScreenStyle::default(), 1.0)
     }
 
-    fn long_controls_with_style(scratch: &Scratch, size: UVec2, style: ScreenStyle) -> App {
+    fn long_controls_with_style(
+        scratch: &Scratch,
+        size: UVec2,
+        style: ScreenStyle,
+        scale: f32,
+    ) -> App {
         let mut plugin = SettingsPlugin::new("test-game")
             .file(scratch.file())
             .defaults(crate::values::Defaults {
@@ -3501,6 +3542,7 @@ mod tests {
             }
         }
         let mut app = pointer_app_with(plugin, size);
+        app.insert_resource(UiScale(scale));
         open(&mut app);
         click(&mut app, Target::Tab(Tab::Controls));
         app
@@ -3697,38 +3739,42 @@ mod tests {
 
     #[test]
     fn selected_controls_keep_focus_and_shadow_clearance_at_both_scroll_ends() {
-        for scale in [1.0, 2.0] {
+        // Keep the list's logical height the same so the full chrome fits at both scales.
+        for (scale, size) in [(1.0, uvec2(1280, 720)), (2.0, uvec2(2560, 1440))] {
             let scratch = Scratch::new(&format!("controls_chrome_clearance_{scale}"));
-            let mut style = ScreenStyle {
+            let outline = Outline::new(px(2), px(3), Color::WHITE);
+            let style = ScreenStyle {
                 selection: Some(SelectionLook {
                     raised: raised_fixture(8.),
                     background: Color::WHITE,
                     text: Color::BLACK,
                 }),
-                focus_outline: Some(Outline::new(px(2), px(3), Color::WHITE)),
+                focus_outline: Some(outline),
                 button_node: Node {
                     border: UiRect::all(px(1)),
                     ..default()
                 },
+                motion: quick_motion(),
                 ..default()
             };
-            style.motion = quick_motion();
-            let clearance = scroll_clearance(&style);
-            let mut app = long_controls_with_style(&scratch, uvec2(1280, 720), style);
-            app.insert_resource(UiScale(scale));
-            app.update();
+            let mut app = long_controls_with_style(&scratch, size, style, scale);
 
-            let assert_clearance = |app: &mut App| {
-                let selected = app.world().resource::<Screen<usize>>().menu.selected();
-                let row = button_bounds(app, Target::Row(selected));
+            let assert_clearance = |app: &mut App, selected, clearance| {
+                assert_eq!(
+                    app.world().resource::<Screen<usize>>().menu.selected(),
+                    selected
+                );
+                let hit = button(app, Target::Row(selected));
+                let face = lift_face(app, hit);
+                assert_eq!(app.world().get::<Outline>(face), Some(&outline));
+                let row = bounds(app, hit);
                 let viewport = list_viewport(app);
                 let view = bounds(app, viewport);
-                let scale_clearance = clearance
-                    / app
-                        .world()
-                        .get::<ComputedNode>(viewport)
-                        .unwrap()
-                        .inverse_scale_factor;
+                let node = app.world().get::<ComputedNode>(viewport).unwrap();
+                assert_eq!(node.inverse_scale_factor, 1.0 / scale);
+                assert!(node.content_size().y > node.size().y);
+                let scale_clearance = clearance * scale;
+                assert!(row.height() + 2.0 * scale_clearance <= view.height());
                 assert!(
                     row.min.y - scale_clearance >= view.min.y - 1.0
                         && row.max.y + scale_clearance <= view.max.y + 1.0,
@@ -3736,14 +3782,31 @@ mod tests {
                 );
             };
 
-            while app.world().resource::<Screen<usize>>().menu.selected() > 1 {
-                tap(&mut app, KeyCode::ArrowUp);
-            }
-            assert_clearance(&mut app);
-            while app.world().resource::<Screen<usize>>().menu.selected() < 30 {
+            // Click opens Controls with mouse focus. Use navigation to reveal the first binding.
+            tap(&mut app, KeyCode::ArrowDown);
+            tap(&mut app, KeyCode::ArrowUp);
+            // The dominant shadow reaches 17 + 31 pixels, with 2 pixels of lift.
+            assert_clearance(&mut app, 1, 50.0);
+            let top_offset = scroll_y(&mut app);
+            for _ in 0..27 {
                 tap(&mut app, KeyCode::ArrowDown);
             }
-            assert_clearance(&mut app);
+            assert_clearance(&mut app, 30, 50.0);
+            assert!(scroll_y(&mut app) > top_offset);
+
+            let viewport = list_viewport(&mut app);
+            app.world_mut()
+                .resource_mut::<ScreenStyle>()
+                .selection
+                .as_mut()
+                .unwrap()
+                .raised
+                .shadows[0]
+                .blur_radius = px(35);
+            app.update();
+            app.update();
+            assert_ne!(list_viewport(&mut app), viewport);
+            assert_clearance(&mut app, 30, 54.0);
         }
     }
 

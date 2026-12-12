@@ -61,10 +61,10 @@ pub(super) fn draw_dialogs(
     }
 }
 
-/// A material or motion-token swap can repaint the live tree. Enabling or
-/// disabling quick motion changes the widget hierarchy, so rebuild in that case.
+/// A material or motion-token swap can repaint the live tree. Rebuild when
+/// widgets gain or lose their separate visual child.
 fn same_tree(old: &DialogStyle, new: &DialogStyle) -> bool {
-    if old.motion.moves_widgets() != new.motion.moves_widgets() {
+    if separates_surfaces(old) != separates_surfaces(new) {
         return false;
     }
     let mut old = old.clone();
@@ -76,6 +76,10 @@ fn same_tree(old: &DialogStyle, new: &DialogStyle) -> bool {
     old.focus_outline = new.focus_outline;
     old.motion = new.motion;
     old == *new
+}
+
+fn separates_surfaces(style: &DialogStyle) -> bool {
+    style.motion.moves_widgets() || style.selection.is_some()
 }
 
 fn spawn_panel(
@@ -147,7 +151,7 @@ fn spawn_list(
                 BackgroundColor(style.row_background),
             );
             let mut hit = list.spawn(marker);
-            if style.motion.moves_widgets() || style.selection.is_some() {
+            if separates_surfaces(style) {
                 lift_content(&mut hit, style.row.clone(), chrome, |face| {
                     spawn_row_texts(face, content, style)
                 });
@@ -289,7 +293,7 @@ fn spawn_button(
         Pickable::IGNORE,
     );
     let mut hit = buttons.spawn(marker);
-    if style.motion.moves_widgets() {
+    if separates_surfaces(style) {
         lift_content(&mut hit, style.button.clone(), chrome, |face| {
             face.spawn(label);
         });
@@ -997,6 +1001,15 @@ mod tests {
             app.world().get::<Node>(yes_face).unwrap().border_radius,
             BorderRadius::all(px(8))
         );
+        assert_eq!(app.world().get::<Node>(yes).unwrap().border, UiRect::ZERO);
+        assert_eq!(
+            app.world().get::<Node>(yes_face).unwrap().border,
+            style.button.border
+        );
+        assert_eq!(
+            app.world().get::<Pickable>(yes_face),
+            Some(&Pickable::IGNORE)
+        );
         assert_eq!(app.world().get::<Outline>(yes_face), Some(&outline));
         assert_eq!(
             app.world().get::<Node>(yes_face).unwrap().padding,
@@ -1005,13 +1018,13 @@ mod tests {
         super::super::tests::rest_on(&mut app, Some(yes));
         press(&mut app, yes, PointerButton::Primary);
         assert!(app.world().get::<Pressed>(yes).is_some());
+        assert!(app.world().get::<Pressed>(yes_face).is_none());
         assert_selected(&app, yes_face);
         assert_eq!(ink(&app, yes_label), selection.text);
         release(&mut app, yes);
         tap(&mut app, KeyCode::ArrowRight);
         let no = answer(&mut app, false);
         let no_face = lift_face(&app, no);
-        let no_label = children(&app, no_face)[0];
         assert_selected(&app, no_face);
         assert_eq!(raised_of(&app, yes_face), look_of(&style.button_raised));
         assert_eq!(ink(&app, yes_label), style.button_text.color);
@@ -1021,10 +1034,13 @@ mod tests {
             .unwrap()
             .selection = None;
         app.update();
-        assert_eq!(answer(&mut app, false), no);
-        assert_eq!(app.world().get::<Outline>(no_face), Some(&outline));
-        assert_eq!(raised_of(&app, no_face), look_of(&style.button_lit));
-        assert_eq!(ink(&app, no_label), style.button_text.color);
+        assert!(app.world().get::<Node>(no).is_none());
+        assert!(app.world().get::<Node>(no_face).is_none());
+        let no = answer(&mut app, false);
+        assert!(visual_child(&app, no).is_none());
+        assert_eq!(app.world().get::<Outline>(no), Some(&outline));
+        assert_eq!(raised_of(&app, no), look_of(&style.button_lit));
+        assert_eq!(ink(&app, children(&app, no)[0]), style.button_text.color);
     }
 
     #[test]
@@ -1305,7 +1321,7 @@ mod tests {
     }
 
     fn lift_face(app: &App, hit: Entity) -> Entity {
-        visual_child(app, hit).expect("motion widget has a visual child")
+        visual_child(app, hit).expect("styled widget has a visual child")
     }
 
     fn panel(app: &mut App) -> Entity {
