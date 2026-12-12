@@ -1,3 +1,4 @@
+use bevy::ecs::entity_disabling::Disabled;
 use bevy::ecs::query::QueryData;
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
@@ -75,9 +76,11 @@ impl RaisedNodeItem<'_, '_> {
 #[derive(Component)]
 pub(super) struct HeldBy(pub PointerId);
 
+type Holds<'w, 's> = Query<'w, 's, (Entity, &'static HeldBy), Allow<Disabled>>;
+
 pub(super) fn observe_press_end(app: &mut App) {
     app.add_observer(
-        |mut event: On<PointerRelease>, held: Query<(Entity, &HeldBy)>, mut commands: Commands| {
+        |mut event: On<PointerRelease>, held: Holds, mut commands: Commands| {
             if held.contains(event.entity) {
                 event.propagate(false);
             }
@@ -87,7 +90,7 @@ pub(super) fn observe_press_end(app: &mut App) {
         },
     )
     .add_observer(
-        |mut event: On<PointerDragEnd>, held: Query<(Entity, &HeldBy)>, mut commands: Commands| {
+        |mut event: On<PointerDragEnd>, held: Holds, mut commands: Commands| {
             if held.contains(event.entity) {
                 event.propagate(false);
             }
@@ -97,7 +100,7 @@ pub(super) fn observe_press_end(app: &mut App) {
         },
     )
     .add_observer(
-        |mut event: On<PointerCancel>, held: Query<(Entity, &HeldBy)>, mut commands: Commands| {
+        |mut event: On<PointerCancel>, held: Holds, mut commands: Commands| {
             if held.contains(event.entity) {
                 event.propagate(false);
             }
@@ -106,7 +109,7 @@ pub(super) fn observe_press_end(app: &mut App) {
     );
 }
 
-fn end_press(pointer: PointerId, held: &Query<(Entity, &HeldBy)>, commands: &mut Commands) {
+fn end_press(pointer: PointerId, held: &Holds, commands: &mut Commands) {
     for (entity, owner) in held {
         if owner.0 == pointer {
             commands.entity(entity).remove::<(Pressed, HeldBy)>();

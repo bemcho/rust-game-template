@@ -97,6 +97,7 @@ pub(crate) enum Effect<A, K> {
         value: f32,
     },
     SetDisplay(DisplaySettings),
+    SetReduceMotion(bool),
     SetPreset(usize),
     SetGameValue {
         key: String,
@@ -122,7 +123,7 @@ pub(crate) enum RowKind {
     PrimaryButton,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Row {
     pub label: String,
     pub value: String,
@@ -141,6 +142,7 @@ pub(crate) struct MenuChoices<'a> {
     pub presets: &'a [String],
     pub display: DisplayChoices,
     pub game_rows: &'a [GameRow],
+    pub reduce_motion_row: bool,
 }
 
 /// The texts of the rows and the note.
@@ -148,6 +150,7 @@ pub(crate) struct MenuTexts {
     pub mode: String,
     pub resolution: String,
     pub vsync: String,
+    pub reduce_motion: String,
     pub master: String,
     pub preset: String,
     pub reset_all: String,
@@ -172,6 +175,7 @@ impl Default for MenuTexts {
             mode: "Mode".into(),
             resolution: "Resolution".into(),
             vsync: "VSync".into(),
+            reduce_motion: "Reduce motion".into(),
             master: "Master".into(),
             preset: "Preset".into(),
             reset_all: "Reset all".into(),
@@ -196,6 +200,7 @@ enum Item {
     Mode,
     Resolution,
     VSync,
+    ReduceMotion,
     /// An index into the channels.
     Volume(usize),
     Preset,
@@ -214,6 +219,7 @@ enum Item {
 #[derive(Clone)]
 struct Draft<A, K> {
     display: DisplaySettings,
+    reduce_motion: bool,
     /// In the order of the channels.
     volumes: Vec<f32>,
     preset: usize,
@@ -228,6 +234,7 @@ pub(crate) struct Menu<A, K> {
     presets: Vec<String>,
     choices: DisplayChoices,
     game_rows: Vec<GameRow>,
+    reduce_motion_row: bool,
     key_text: fn(&K) -> String,
     texts: MenuTexts,
     /// What the screen shows.
@@ -259,6 +266,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         }
         let draft = Draft {
             display: values.display,
+            reduce_motion: values.reduce_motion.unwrap_or(false),
             volumes: channels
                 .iter()
                 .map(|(name, _)| values.volume(name).unwrap_or(1.0))
@@ -287,6 +295,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             presets: choices.presets.to_vec(),
             choices: choices.display,
             game_rows: choices.game_rows.to_vec(),
+            reduce_motion_row: choices.reduce_motion_row,
             key_text,
             texts,
             staged: draft.clone(),
@@ -430,6 +439,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             Tab::Controls => self.control_items(),
             Tab::Game => (0..self.game_rows.len()).map(Item::GameChoice).collect(),
         };
+        if self.tab == Tab::Display && self.reduce_motion_row {
+            items.push(Item::ReduceMotion);
+        }
         items.extend([Item::Apply, Item::Back]);
         items
     }
@@ -469,6 +481,14 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             Item::VSync => {
                 let switch = if display.vsync { &texts.on } else { &texts.off };
                 (&texts.vsync, switch.clone(), Value)
+            }
+            Item::ReduceMotion => {
+                let switch = if self.staged.reduce_motion {
+                    &texts.on
+                } else {
+                    &texts.off
+                };
+                (&texts.reduce_motion, switch.clone(), Value)
             }
             Item::Volume(channel) => {
                 let percent = format!("{:.0}%", self.staged.volumes[*channel] * 100.0);
@@ -624,6 +644,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             }
             Item::Resolution => self.change_resolution(forward),
             Item::VSync => self.staged.display.vsync = !self.staged.display.vsync,
+            Item::ReduceMotion => self.staged.reduce_motion = !self.staged.reduce_motion,
             Item::Volume(channel) => return self.change_volume(channel, forward),
             Item::Preset => {
                 let preset = &mut self.staged.preset;
@@ -721,6 +742,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         if self.staged.display != self.applied.display {
             self.unkept = Some(self.applied.display);
             effects.push(Effect::SetDisplay(self.staged.display));
+        }
+        if self.staged.reduce_motion != self.applied.reduce_motion {
+            effects.push(Effect::SetReduceMotion(self.staged.reduce_motion));
         }
         if self.staged.preset != self.applied.preset {
             effects.push(Effect::SetPreset(self.staged.preset));

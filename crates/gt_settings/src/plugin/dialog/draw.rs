@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use bevy::ui::{InteractionDisabled, Pressed};
 
 use super::super::hover::CursorHover;
+use super::super::motion::{MotionClock, Tween};
 use super::super::raised::{HeldBy, RaisedNode, paint_outline};
 use super::top_dialog;
 use super::{
@@ -348,13 +349,18 @@ type RaisedWidget = (
 
 type RaisedWidgets = Or<(With<DialogRowNode>, With<DialogAnswer>, With<DialogDelete>)>;
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct WidgetLooks<'w, 's> {
+    raised: Query<'w, 's, RaisedNode>,
+    transforms: Query<'w, 's, (&'static mut UiTransform, Option<&'static Tween>)>,
+}
+
 pub(super) fn paint_raised(
     dialogs: Query<(Entity, &Dialog, &DialogCursor, &DialogStyle)>,
     panels: Query<(Entity, &ChildOf), With<DialogPanel>>,
     widgets: Query<RaisedWidget, RaisedWidgets>,
-    mut looks: Query<RaisedNode>,
-    hover: Res<HoverItem>,
-    settings: Option<Res<SettingsOpen>>,
+    mut looks: WidgetLooks,
+    (clock, hover, settings): (MotionClock, Res<HoverItem>, Option<Res<SettingsOpen>>),
     mut commands: Commands,
 ) {
     let top = top_dialog(
@@ -364,7 +370,7 @@ pub(super) fn paint_raised(
     );
     for (entity, parent) in &panels {
         if let Ok((_, _, _, style)) = dialogs.get(parent.parent())
-            && let Ok(mut panel) = looks.get_mut(entity)
+            && let Ok(mut panel) = looks.raised.get_mut(entity)
         {
             panel.paint(&mut commands, &style.raised, style.panel.border_radius);
         }
@@ -402,6 +408,33 @@ pub(super) fn paint_raised(
         if (!live || !can_delete) && pressed {
             commands.entity(entity).remove::<(Pressed, HeldBy)>();
         }
+        let motion = style.motion;
+        if let Ok((mut transform, tween)) = looks.transforms.get_mut(entity)
+            && (motion.lift_px != 0.0
+                || motion.press_px != 0.0
+                || tween.is_some()
+                || transform.translation.y != px(0))
+        {
+            let hovered = item.is_some_and(|item| hover.is_over_widget(item));
+            let focused = lit && style.focus_outline.is_some() && delete.is_none();
+            let target = if pressed {
+                motion.press_px
+            } else if hovered || focused {
+                -motion.lift_px
+            } else {
+                0.0
+            };
+            if transform.translation.y != px(target) || tween.is_some() || !live {
+                clock.offset(
+                    commands.entity(entity),
+                    &mut transform,
+                    tween,
+                    motion,
+                    target,
+                    live && can_delete,
+                );
+            }
+        }
         if row.is_some() {
             continue;
         }
@@ -413,8 +446,37 @@ pub(super) fn paint_raised(
         } else {
             &style.button_raised
         };
-        if let Ok(mut node) = looks.get_mut(entity) {
+        if let Ok(mut node) = looks.raised.get_mut(entity) {
             node.paint(&mut commands, raised, style.button.border_radius);
+        }
+    }
+}
+
+pub(super) fn sample_entrances(
+    mut dialogs: Query<(Entity, &DialogStyle, &Tween, &mut BackgroundColor), With<Dialog>>,
+    mut panels: Query<(&ChildOf, &mut UiTransform), With<DialogPanel>>,
+    clock: MotionClock,
+    mut commands: Commands,
+) {
+    for (entity, style, tween, mut scrim) in &mut dialogs {
+        let (progress, done) = if style.motion.standard.is_zero() {
+            (1.0, true)
+        } else {
+            clock.entrance_progress(tween)
+        };
+        let backdrop = style.backdrop.with_alpha(style.backdrop.alpha() * progress);
+        scrim.set_if_neq(BackgroundColor(backdrop));
+        for (parent, mut panel) in &mut panels {
+            if parent.parent() == entity {
+                let mut pose = UiTransform::IDENTITY;
+                pose.translation.y = px(style.motion.rise_px * (1.0 - progress));
+                pose.scale = Vec2::splat(style.motion.scale_from.lerp(1.0, progress));
+                panel.set_if_neq(pose);
+                break;
+            }
+        }
+        if done {
+            commands.entity(entity).remove::<Tween>();
         }
     }
 }
@@ -571,6 +633,156 @@ mod tests {
         super::super::tests::click(&mut app, yes);
         app.update();
         assert_eq!(super::super::tests::chosen(&app).len(), 1);
+    }
+
+    fn step(app: &mut App, times: usize) {
+        use bevy::time::TimeUpdateStrategy;
+        let delta = std::time::Duration::from_millis(30);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(delta));
+        for _ in 0..times {
+            app.update();
+            assert_eq!(app.world().resource::<Time<Real>>().delta(), delta);
+        }
+    }
+
+    fn entrance() -> DialogStyle {
+        DialogStyle {
+            backdrop: Color::BLACK.with_alpha(0.55),
+            motion: crate::Motion {
+                standard: std::time::Duration::from_millis(180),
+                rise_px: 12.,
+                scale_from: 0.96,
+                ease: [Vec2::new(0.2, 0.7), Vec2::new(0.3, 1.)],
+                ..default()
+            },
+            ..default()
+        }
+    }
+
+    fn arm(app: &mut App, style: DialogStyle) -> (Entity, Entity) {
+        let root = app.world_mut().spawn((style_dialog(), style)).id();
+        step(app, 1);
+        (root, children(app, root)[0])
+    }
+
+    fn transform(app: &App, entity: Entity) -> UiTransform {
+        *app.world().get::<UiTransform>(entity).unwrap()
+    }
+
+    #[test]
+    fn motion_default_is_instant_and_still() {
+        let mut app = dialog_app();
+        let style = DialogStyle {
+            backdrop: Color::BLACK.with_alpha(0.55),
+            ..default()
+        };
+        let (root, panel) = arm(&mut app, style);
+        assert_eq!(background(&app, root).alpha(), 0.55);
+        assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        step(&mut app, 10);
+        assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        assert!(
+            app.world()
+                .get::<crate::plugin::motion::Tween>(root)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn dialog_motion_rises_and_scales_to_rest() {
+        let mut app = dialog_app();
+        let (root, panel) = arm(&mut app, entrance());
+        assert_eq!(background(&app, root).alpha(), 0.);
+        assert_eq!(transform(&app, root), UiTransform::IDENTITY);
+        assert_eq!(transform(&app, panel).translation.y, px(12));
+        assert_eq!(transform(&app, panel).scale, Vec2::splat(0.96));
+        step(&mut app, 3);
+        assert!((0.275..0.55).contains(&background(&app, root).alpha()));
+        let Val::Px(y) = transform(&app, panel).translation.y else {
+            panic!("expected pixels")
+        };
+        assert!(y > 0. && y < 12.);
+        assert!((0.96..1.).contains(&transform(&app, panel).scale.x));
+        step(&mut app, 3);
+        assert_eq!(background(&app, root).alpha(), 0.55);
+        assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        assert!(
+            app.world()
+                .get::<crate::plugin::motion::Tween>(root)
+                .is_none()
+        );
+        app.world_mut().get_mut::<Dialog>(root).unwrap().title = "New title".into();
+        step(&mut app, 1);
+        assert_eq!(
+            transform(&app, children(&app, root)[0]),
+            UiTransform::IDENTITY
+        );
+        assert_eq!(background(&app, root).alpha(), 0.55);
+    }
+
+    #[test]
+    fn reduce_motion_makes_the_dialog_instant() {
+        let mut app = dialog_app();
+        for (setting, forced) in [(true, false), (false, true)] {
+            app.insert_resource(crate::ReduceMotion { setting, forced });
+            let (root, panel) = arm(&mut app, entrance());
+            assert_eq!(background(&app, root).alpha(), 0.55);
+            assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        }
+    }
+
+    #[test]
+    fn reduce_motion_finishes_a_tween_in_progress() {
+        let mut app = dialog_app();
+        let (root, panel) = arm(&mut app, entrance());
+        step(&mut app, 3);
+        app.world_mut()
+            .resource_mut::<crate::ReduceMotion>()
+            .setting = true;
+        step(&mut app, 1);
+        assert_eq!(background(&app, root).alpha(), 0.55);
+        assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        assert!(
+            app.world()
+                .get::<crate::plugin::motion::Tween>(root)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn button_lift_ignores_covered_and_disabled_dialog_widgets() {
+        use bevy::picking::{hover::HoverMap, pointer::PointerId};
+        let mut app = dialog_app();
+        let mut style = entrance();
+        style.motion.quick = std::time::Duration::from_millis(120);
+        style.motion.lift_px = 2.;
+        spawn_with(&mut app, style_dialog(), style.clone());
+        tap(&mut app, KeyCode::Enter);
+        let entity = answer(&mut app, true);
+        app.world_mut()
+            .resource_mut::<HoverMap>()
+            .entry(PointerId::Mouse)
+            .or_default()
+            .insert(entity, crate::plugin::raised::tests::hit());
+        let cover = spawn_with(
+            &mut app,
+            Dialog::default(),
+            DialogStyle {
+                z: style.z + 1,
+                ..default()
+            },
+        );
+        step(&mut app, 4);
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+        app.world_mut().despawn(cover);
+        step(&mut app, 1);
+        step(&mut app, 4);
+        assert_eq!(transform(&app, entity).translation.y, px(-2));
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(InteractionDisabled);
+        step(&mut app, 1);
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
     }
 
     /// A style with a delete button, the names in a column and the hint under

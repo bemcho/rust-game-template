@@ -172,3 +172,14 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Found:** 2026-12-11, narrow check of fix round 2 of the UI style hooks (Aetherfall's template prerequisite), by source tracing; not reproduced.
 - **Why it is left:** it needs a downstream hook that edits the style's font before the theme resolves, which no starter or game does; redesigning the explicit/implicit split again would add more machinery than the case is worth.
 - **Fix if it ever matters (directions, not a finished design):** carry the implicit flag in the private marker itself instead of in a public field, or move explicit overrides to a separate `DialogStyleOverride` component. Either must still tell an explicit style from an implicit one (today the marker is required even when a `DialogStyle` is given) and keep the theme resolved before the `Add`/`Insert` observers.
+
+## gt_settings and gt_hud: real-time tween sampling is duplicated
+
+Template UI elevation Task 3 added private tweens in
+`crates/gt_settings/src/plugin/motion.rs` and
+`crates/gt_hud/src/plugin/notice.rs`. Both translate elapsed real time through
+Bevy's cubic Bézier easing and resolve their own endpoints. A change to sampling
+or completion can diverge between dialogs and buttons, and HUD notices. Keep
+the two small implementations aligned when changing motion. If another crate
+needs this primitive, consider a shared Bevy-facing helper that preserves the
+independence of the two plugins.

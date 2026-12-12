@@ -15,10 +15,11 @@ use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
 use bevy::ui::{InteractionDisabled, Pressed};
 
-use draw::{Drawn, draw_dialogs, hide_dialogs, light_dialogs, paint_raised};
+use draw::{Drawn, draw_dialogs, hide_dialogs, light_dialogs, paint_raised, sample_entrances};
 
 use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
 use super::keys::menu_keys;
+use super::motion::{Motion, MotionClock};
 use super::raised::HeldBy;
 use super::screen::stop_pointer_events;
 use super::{HoverItem, MenuMoved, SettingsOpen, WidgetMoved, WidgetSystems};
@@ -36,6 +37,7 @@ impl Plugin for DialogPlugin {
             .add_message::<MenuMoved>()
             .add_message::<WidgetMoved>()
             .init_resource::<DialogDefaults>()
+            .init_resource::<super::ReduceMotion>()
             .init_resource::<DialogInputs>()
             .configure_sets(
                 Update,
@@ -56,7 +58,13 @@ impl Plugin for DialogPlugin {
                     run_dialogs
                         .in_set(DialogSystems::Input)
                         .in_set(WidgetSystems::Moved),
-                    (open_dialogs, draw_dialogs, light_dialogs, paint_raised)
+                    (
+                        open_dialogs,
+                        draw_dialogs,
+                        light_dialogs,
+                        paint_raised,
+                        sample_entrances,
+                    )
                         .chain()
                         .in_set(DialogSystems::Draw),
                 ),
@@ -159,6 +167,7 @@ pub struct DialogStyle {
     pub panel_border: Color,
     pub panel_background: Color,
     pub raised: Raised,
+    pub motion: Motion,
     /// `None` is Bevy's default font.
     pub font: Option<Handle<Font>>,
     /// The title font. Falls back to the body font when absent.
@@ -270,6 +279,7 @@ impl Default for DialogStyle {
             panel_border: dim,
             panel_background: Color::srgba(0.08, 0.08, 0.1, 0.99),
             raised: Raised::default(),
+            motion: Motion::default(),
             font: None,
             heading_font: None,
             button_font: None,
@@ -512,7 +522,7 @@ fn note_press(
             .rows
             .get(cursor.0.lit())
             .is_some_and(|row| row.enabled && row.delete.is_some());
-    if style.button_pressed != Raised::default()
+    if (style.motion.press_px != 0.0 || style.button_pressed != Raised::default())
         && can_delete
         && item.is_some_and(|item| item.live)
         && top_dialog(
@@ -626,6 +636,7 @@ fn open_dialogs(
     mut commands: Commands,
     dialogs: Query<(Entity, Ref<DialogStyle>), With<Dialog>>,
     added: Query<(), Added<Dialog>>,
+    clock: MotionClock,
 ) {
     for (dialog, style) in &dialogs {
         if !style.is_changed() {
@@ -645,6 +656,9 @@ fn open_dialogs(
             BackgroundColor(style.backdrop),
         ));
         if added.contains(dialog) {
+            if let Some(tween) = clock.entrance(style.motion) {
+                root.insert(tween);
+            }
             stop_pointer_events(&mut root);
         }
     }

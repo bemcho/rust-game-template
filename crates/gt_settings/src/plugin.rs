@@ -11,6 +11,8 @@ mod hover;
 mod keys;
 mod menu_sound;
 #[cfg(feature = "screen")]
+mod motion;
+#[cfg(feature = "screen")]
 mod raised;
 #[cfg(feature = "screen")]
 mod screen;
@@ -55,6 +57,8 @@ pub use keys::{Binding, Capture, CaptureStart, capture_binding, display_name, me
 use keys::{binding_name, parse_binding};
 pub use menu_sound::{MenuSoundPlugin, MenuSoundSystems, MenuSounds};
 #[cfg(feature = "screen")]
+pub use motion::Motion;
+#[cfg(feature = "screen")]
 pub use raised::Raised;
 #[cfg(feature = "screen")]
 pub use screen::{ScreenStyle, ScreenTexts};
@@ -68,6 +72,23 @@ const AUTO: &str = "Auto";
 const FILE_NAME: &str = "settings.txt";
 /// The agent playtest's quit key: never an action's.
 const RESERVED: [Binding; 1] = [Binding::Key(KeyCode::F12)];
+
+/// The player's motion preference and a game or platform accessibility override.
+#[derive(Resource, Default)]
+pub struct ReduceMotion {
+    pub setting: bool,
+    pub forced: bool,
+}
+
+impl ReduceMotion {
+    pub fn on(&self) -> bool {
+        self.setting || self.forced
+    }
+}
+
+/// Apply and persist a new player motion preference.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetReduceMotion(pub bool);
 
 /// Set a volume channel (`"master"` included), from 0 to 1.
 #[derive(Message, Clone, Debug, PartialEq)]
@@ -369,6 +390,8 @@ pub struct SettingsPlugin<A> {
     /// The built-in screen's style, or `None` for no screen.
     #[cfg(feature = "screen")]
     screen: Option<ScreenStyle>,
+    #[cfg(feature = "screen")]
+    reduce_motion_row: bool,
 }
 
 impl<A> SettingsPlugin<A> {
@@ -384,6 +407,8 @@ impl<A> SettingsPlugin<A> {
             defaults: Defaults::default(),
             #[cfg(feature = "screen")]
             screen: Some(ScreenStyle::default()),
+            #[cfg(feature = "screen")]
+            reduce_motion_row: false,
         }
     }
 
@@ -489,6 +514,13 @@ impl<A> SettingsPlugin<A> {
 
     pub fn defaults(mut self, defaults: Defaults) -> Self {
         self.defaults = defaults;
+        self
+    }
+
+    /// Include a Reduce motion value on the built-in screen's Display tab.
+    #[cfg(feature = "screen")]
+    pub fn reduce_motion_row(mut self, on: bool) -> Self {
+        self.reduce_motion_row = on;
         self
     }
 
@@ -671,6 +703,9 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
         for warning in &loaded.warnings {
             warn!("{warning}");
         }
+        app.init_resource::<ReduceMotion>();
+        app.world_mut().resource_mut::<ReduceMotion>().setting =
+            loaded.settings.values.reduce_motion.unwrap_or(false);
         app.insert_resource(loaded.settings)
             .insert_resource(loaded.bindings)
             .insert_resource(loaded.file)
@@ -683,6 +718,7 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             // Also Bevy's window plugin's to add.
             .add_message::<WindowResized>()
             .add_message::<SetVolume>()
+            .add_message::<SetReduceMotion>()
             .add_message::<SetPreset>()
             .add_message::<SetGameValue>()
             .add_message::<PresetChanged>()
@@ -719,6 +755,7 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
                 (
                     (
                         apply_volume,
+                        apply_reduce_motion,
                         apply_preset,
                         apply_game_value,
                         // In this order, so "reset all, then bind" works in one frame.
@@ -747,7 +784,7 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
         {
             app.init_resource::<GameRows>();
             if let Some(style) = &self.screen {
-                screen::add::<A>(app, style.clone());
+                screen::add::<A>(app, style.clone(), self.reduce_motion_row);
             }
         }
     }
@@ -756,6 +793,21 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
 /// So the game sets up the stored preset the same way as a changed one.
 fn announce_preset(settings: Res<Settings>, mut changed: MessageWriter<PresetChanged>) {
     changed.write(PresetChanged(settings.preset()));
+}
+
+fn apply_reduce_motion(
+    mut requests: MessageReader<SetReduceMotion>,
+    mut settings: ResMut<Settings>,
+    mut motion: ResMut<ReduceMotion>,
+    mut dirty: ResMut<Dirty>,
+) {
+    for &SetReduceMotion(value) in requests.read() {
+        if settings.values.reduce_motion != Some(value) {
+            settings.values.reduce_motion = Some(value);
+            motion.setting = value;
+            dirty.0 = true;
+        }
+    }
 }
 
 fn apply_volume(
@@ -1050,6 +1102,17 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|&item| item.into()).collect()
+    }
+
+    #[test]
+    fn forced_reduce_motion_beats_the_setting() {
+        for (setting, forced, expected) in [
+            (false, true, true),
+            (true, false, true),
+            (false, false, false),
+        ] {
+            assert_eq!(crate::ReduceMotion { setting, forced }.on(), expected);
+        }
     }
 
     #[test]

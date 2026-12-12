@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use bevy::camera::visibility::VisibilitySystems;
+use bevy::curve::CubicSegment;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource};
 use bevy::ui::{ShadowStyle, UiSystems};
@@ -49,6 +50,59 @@ pub struct NoticeStyle {
     pub border: Option<Gradient>,
     pub radius: Option<Val>,
     pub border_px: f32,
+    pub motion: NoticeMotion,
+}
+
+/// A real-time slide from the right when a notice begins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoticeMotion {
+    pub duration: Duration,
+    pub slide_px: f32,
+    pub ease: [Vec2; 2],
+    pub reduce: bool,
+}
+
+impl Default for NoticeMotion {
+    fn default() -> Self {
+        Self {
+            duration: Duration::ZERO,
+            slide_px: 0.0,
+            ease: [Vec2::ZERO, Vec2::ONE],
+            reduce: false,
+        }
+    }
+}
+
+/// Order systems that set the reduced motion preference before this in Update.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NoticeSystems {
+    Motion,
+}
+
+#[derive(Component)]
+struct Tween {
+    start: f32,
+    rest: Val,
+    since: Duration,
+    duration: Duration,
+    ease: CubicSegment<Vec2>,
+}
+
+impl Tween {
+    fn offset(&self, now: Duration) -> Option<f32> {
+        let elapsed = now.saturating_sub(self.since);
+        (elapsed < self.duration).then(|| {
+            let progress = elapsed.as_secs_f32() / self.duration.as_secs_f32();
+            self.start * (1.0 - self.ease.ease(progress))
+        })
+    }
+
+    fn translation(&self, offset: f32) -> Val {
+        match self.rest {
+            Val::Px(rest) => px(rest + offset),
+            _ => px(offset),
+        }
+    }
 }
 
 #[derive(Component)]
@@ -60,14 +114,15 @@ struct NoticeState {
 }
 
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(
-        PostUpdate,
-        (prepare_notices, restart, run_down)
-            .chain()
-            .in_set(HudSystems::Notices)
-            .before(UiSystems::Prepare)
-            .before(VisibilitySystems::VisibilityPropagate),
-    );
+    app.add_systems(Update, sample_slide.in_set(NoticeSystems::Motion))
+        .add_systems(
+            PostUpdate,
+            (prepare_notices, restart, run_down)
+                .chain()
+                .in_set(HudSystems::Notices)
+                .before(UiSystems::Prepare)
+                .before(VisibilitySystems::VisibilityPropagate),
+        );
 }
 
 fn prepare_notices(
@@ -111,14 +166,72 @@ fn prepare_notices(
 }
 
 /// The alpha is `run_down`'s, which runs next: full, as the whole time is left.
-fn restart(mut notices: Query<(&Notice, &Text, &mut NoticeState, &mut Visibility), Changed<Text>>) {
-    for (notice, text, mut state, mut visibility) in &mut notices {
+type RestartNotice = (
+    Entity,
+    &'static Notice,
+    &'static Text,
+    &'static mut NoticeState,
+    &'static mut Visibility,
+    &'static mut UiTransform,
+    Option<&'static Tween>,
+);
+
+fn restart(
+    mut notices: Query<RestartNotice, Changed<Text>>,
+    time: Res<Time<Real>>,
+    style: Res<NoticeStyle>,
+    mut commands: Commands,
+) {
+    let motion = style.motion;
+    let now = time.elapsed();
+    for (entity, notice, text, mut state, mut visibility, mut transform, current) in &mut notices {
         if text.is_empty() {
             state.left = 0.0;
             visibility.set_if_neq(Visibility::Hidden);
         } else {
             state.left = (notice.hold + notice.fade).as_secs_f32();
             visibility.set_if_neq(Visibility::Inherited);
+        }
+        if text.is_empty() || motion.reduce || motion.duration.is_zero() || motion.slide_px == 0.0 {
+            if let Some(tween) = current {
+                transform.translation.x = tween.rest;
+                commands.entity(entity).remove::<Tween>();
+            }
+            continue;
+        }
+        let tween = Tween {
+            start: current
+                .and_then(|tween| tween.offset(now))
+                .unwrap_or(motion.slide_px),
+            rest: current.map_or(transform.translation.x, |tween| tween.rest),
+            since: now,
+            duration: motion.duration,
+            ease: CubicSegment::new_bezier_easing(motion.ease[0], motion.ease[1]),
+        };
+        transform.translation.x = tween.translation(tween.start);
+        commands.entity(entity).insert(tween);
+    }
+}
+
+fn sample_slide(
+    mut notices: Query<(Entity, &Tween, &Visibility, &mut UiTransform), With<Notice>>,
+    time: Res<Time<Real>>,
+    style: Res<NoticeStyle>,
+    mut commands: Commands,
+) {
+    for (entity, tween, visibility, mut transform) in &mut notices {
+        if !style.motion.reduce
+            && !style.motion.duration.is_zero()
+            && *visibility != Visibility::Hidden
+            && let Some(offset) = tween.offset(time.elapsed())
+        {
+            let x = tween.translation(offset);
+            if transform.translation.x != x {
+                transform.translation.x = x;
+            }
+        } else {
+            transform.translation.x = tween.rest;
+            commands.entity(entity).remove::<Tween>();
         }
     }
 }
@@ -227,6 +340,95 @@ mod tests {
         assert_eq!(raised_of(&app, notice), expected);
         let (app, notice) = app_with_style("Ready", font, ink, Some(style(0.)));
         assert_eq!(raised_of(&app, notice).border, None);
+    }
+
+    fn motion_fixture(reduce: bool) -> (App, Entity) {
+        let (font, ink) = caller_look();
+        app_with_style(
+            "",
+            font,
+            ink,
+            Some(NoticeStyle {
+                motion: NoticeMotion {
+                    duration: Duration::from_millis(240),
+                    slide_px: 48.,
+                    ease: [Vec2::new(0.2, 0.7), Vec2::new(0.3, 1.)],
+                    reduce,
+                },
+                ..default()
+            }),
+        )
+    }
+
+    fn step(app: &mut App, times: usize) {
+        let delta = Duration::from_millis(40);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(delta));
+        for _ in 0..times {
+            app.update();
+            assert_eq!(app.world().resource::<Time<Real>>().delta(), delta);
+        }
+    }
+
+    fn transform(app: &App, entity: Entity) -> UiTransform {
+        *app.world().get::<UiTransform>(entity).unwrap()
+    }
+
+    #[test]
+    fn motion_default_is_instant_and_still() {
+        let motion = NoticeMotion::default();
+        assert_eq!(motion.duration, Duration::ZERO);
+        assert_eq!(motion.slide_px, 0.);
+        assert_eq!(motion.ease, [Vec2::ZERO, Vec2::ONE]);
+        let (mut app, entity) = app_with("Ready");
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            300,
+        )));
+        app.update();
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+        assert!(app.world().get::<Tween>(entity).is_none());
+    }
+
+    #[test]
+    fn notice_motion_slides_in_from_the_right() {
+        let (mut app, entity) = motion_fixture(false);
+        let (font, ink) = caller_look();
+        let (mut stock, control) = app_with_style("", font, ink, None);
+        write(&mut app, entity, "Ready");
+        write(&mut stock, control, "Ready");
+        step(&mut app, 1);
+        assert_eq!(transform(&app, entity).translation.x, px(48));
+        step(&mut app, 3);
+        let Val::Px(x) = transform(&app, entity).translation.x else {
+            panic!("expected pixels")
+        };
+        assert!(x > 0. && x < 24.);
+        step(&mut app, 3);
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+        assert!(app.world().get::<Tween>(entity).is_none());
+        step(&mut stock, 7);
+        for _ in 0..85 {
+            assert_eq!(shown_alpha(&app, entity), shown_alpha(&stock, control));
+            assert_eq!(visibility(&app, entity), visibility(&stock, control));
+            step(&mut app, 1);
+            step(&mut stock, 1);
+        }
+        let (mut app, entity) = motion_fixture(true);
+        write(&mut app, entity, "Ready");
+        step(&mut app, 1);
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+    }
+
+    #[test]
+    fn reduce_motion_finishes_a_tween_in_progress() {
+        let (mut app, entity) = motion_fixture(false);
+        write(&mut app, entity, "Ready");
+        step(&mut app, 4);
+        assert_ne!(transform(&app, entity), UiTransform::IDENTITY);
+        app.world_mut().resource_mut::<NoticeStyle>().motion.reduce = true;
+        step(&mut app, 1);
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+        assert!(app.world().get::<Tween>(entity).is_none());
     }
 
     const FRAME: Duration = Duration::from_millis(250);

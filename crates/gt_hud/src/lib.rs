@@ -16,5 +16,6 @@ mod stack;
 
 pub use plugin::{
     Floating, HudPlugin, HudSystems, KeepClear, KeepClearPlugin, KeepClearSystems, Notice,
-    NoticeStyle, WorldInput, clear_of, keys_on_world, pointer_on_world, text_bounds,
+    NoticeMotion, NoticeStyle, NoticeSystems, WorldInput, clear_of, keys_on_world,
+    pointer_on_world, text_bounds,
 };
