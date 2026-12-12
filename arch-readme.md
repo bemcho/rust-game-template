@@ -304,7 +304,7 @@ faster per query, and the two can differ in the last bit on the same function
 
 | | |
 |---|---|
-| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
+| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
 | Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
@@ -367,9 +367,24 @@ faster per query, and the two can differ in the last bit on the same function
   buttons. `button_primary` sets Apply and Keep. With `button_background` set,
   Apply and Keep use `on_accent` ink under a primary gradient as well as over a
   flat fill. Both roles use `button_pressed` unless the primary role supplies
-  `button_primary_pressed`. Quick motion moves decorative children while the
-  hit targets stay fixed. A material swap on the live tree restores caller
-  chrome when an override is removed.
+  `button_primary_pressed`. Set `button_hover` and `button_primary_hover` for
+  hover. Removing an override restores the caller's styling.
+- **Depth and focus are opt-in.** A stock game writes nothing. On `ScreenStyle`
+  and `DialogStyle`, `raised` dresses the panel. It and the button looks use
+  `Raised` (back-to-front `shadows`, optional `fill` and `border` gradients and
+  `radius`, all empty by default). Set `focus_outline` to an `Outline` for
+  keyboard focus in place of the usual highlight. The template tracks Bevy's
+  `Pressed` on eligible buttons by pointer, clearing it on primary release,
+  drag end or cancellation even elsewhere. Click still activates the button.
+- **Motion.** Both styles' `motion` takes `Motion`. Durations default to zero.
+  On `Time<Real>`, `quick` lifts a non-pickable visual child on hover or focus
+  (`lift_px`) and sinks it on press (`press_px`). The hit target stays still.
+  Over `standard` the dialog scrim fades in while the panel rises by `rise_px`
+  and scales from `scale_from`. The panel itself never fades.
+  `ReduceMotion::on()` (`setting || forced`, both initially false) finishes
+  even active transitions instantly. `.reduce_motion_row(true)` adds the
+  Display choice after VSync. Apply saves `display.reduce_motion` through
+  `SetReduceMotion(bool)`. See `gt_hud` below for notices.
 - **What a preset means.** The crate stores the choice (by its label; `Auto` is
   always first, at index 0) and sends `PresetChanged`. In dataviz a named preset
   caps `gt_gpu`'s `QualityCeiling` and `Auto` lifts it.
@@ -447,7 +462,8 @@ faster per query, and the two can differ in the last bit on the same function
   covered widgets send no widget cues.
   Navigation and accepted activations carry the menu root. The Settings screen
   also sends `Confirm` for accepted Enter or clicks and `Back` for
-  accepted Escape. `MenuSoundPlugin` continues to read `MenuMoved`.
+  accepted Escape. Use this separate stream for your own sounds. The stock
+  `MenuSoundPlugin` still reads the unchanged `MenuMoved` stream.
 - **Hover: the pointer lights and ticks every clickable item.** Rows and
   answers that a cursor lights (a dialog's rows and its two answers, the
   settings screen's rows) move that cursor when the pointer *moves* onto them
@@ -554,7 +570,9 @@ faster per query, and the two can differ in the last bit on the same function
   digits and falls back to `font`. The labels let the pointer through. The tree
   is rebuilt when the `Dialog`, the question asked or a layout-affecting style
   field changes. Material swaps repaint the live nodes and restore caller
-  chrome as overrides are removed. Quick motion moves decorative children.
+  chrome as overrides are removed. Use `button_raised` for idle buttons,
+  `button_lit` for lit ones and `button_pressed` for held answers or Delete.
+  While a question is open only the focused answer gets the outline.
   The lit row and buttons use `lit_background`. If set, `lit_text` colors lit
   enabled rows and lit buttons, including the row detail.
   While `SettingsOpen` exists the panel is `Hidden` (in `PostUpdate`, so in the
@@ -1229,6 +1247,14 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   color the game spawned. Each fade and restart uses the resulting color's
   alpha as its starting value. Notice chrome also follows `NoticeStyle` on
   existing nodes. Clearing an override restores the caller's property.
+  Set `shadows`, `fill`, `border` and `radius` directly. `border_px` defaults to
+  zero (keep the original width). A border gradient needs at least 1 px.
+- `NoticeStyle.motion` takes `NoticeMotion`. Set `slide_px`, `duration` (both
+  zero by default) and `ease` to slide in from the right on `Time<Real>`.
+  Only the text fades, on game time. In `Update` before `NoticeSystems::Motion`,
+  compare `ReduceMotion::on()` with `motion.reduce` (default false) and assign
+  only when different. True finishes the slide immediately. Redundant writes
+  mark the style changed and clone gradients and shadows for every live notice.
 - **Keep-clear** (`KeepClearPlugin { gap }`, not part of `HudPlugin`, so an app
   that does not float a panel gains no system): put `KeepClear` on the text
   nodes a panel must stay off (the text node itself: its rendered glyph bounds,
