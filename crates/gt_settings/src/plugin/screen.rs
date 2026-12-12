@@ -2424,7 +2424,13 @@ mod tests {
             *app.world().get::<UiGlobalTransform>(arrow).unwrap(),
             arrow_transform
         );
+        // The live outline change preserves Back, including its disabled state.
         let back = button(&mut app, target);
+        assert_eq!(back, entity);
+        assert!(app.world().get::<InteractionDisabled>(back).is_some());
+        app.world_mut()
+            .entity_mut(back)
+            .remove::<InteractionDisabled>();
         for _ in 0..4 {
             tap(&mut app, KeyCode::ArrowDown);
         }
@@ -2432,6 +2438,8 @@ mod tests {
         assert_eq!(button(&mut app, target), back);
         assert_eq!(transform(&app, lift_face(&app, row)), UiTransform::IDENTITY);
         assert_eq!(transform(&app, lift_face(&app, back)).translation.y, px(-2));
+        assert_eq!(transform(&app, back), UiTransform::IDENTITY);
+        assert_eq!(app.world().get::<Node>(back), Some(&layout));
         assert_eq!(
             app.world().get::<Outline>(lift_face(&app, back)),
             Some(&outline)
