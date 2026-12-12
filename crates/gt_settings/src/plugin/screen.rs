@@ -1742,7 +1742,8 @@ fn scroll_clearance(style: &ScreenStyle) -> f32 {
             .iter()
             .map(|shadow| {
                 val_px(shadow.y_offset).abs()
-                    + val_px(shadow.blur_radius).max(0.0)
+                    // Bevy draws three blur radii on each side of the shadow.
+                    + 3.0 * val_px(shadow.blur_radius).max(0.0)
                     + val_px(shadow.spread_radius).max(0.0)
             })
             .fold(0.0, f32::max)
@@ -3785,13 +3786,13 @@ mod tests {
             // Click opens Controls with mouse focus. Use navigation to reveal the first binding.
             tap(&mut app, KeyCode::ArrowDown);
             tap(&mut app, KeyCode::ArrowUp);
-            // The dominant shadow reaches 17 + 31 pixels, with 2 pixels of lift.
-            assert_clearance(&mut app, 1, 50.0);
+            // The dominant shadow reaches 17 + 3 * 31 pixels, with 2 pixels of lift.
+            assert_clearance(&mut app, 1, 112.0);
             let top_offset = scroll_y(&mut app);
             for _ in 0..27 {
                 tap(&mut app, KeyCode::ArrowDown);
             }
-            assert_clearance(&mut app, 30, 50.0);
+            assert_clearance(&mut app, 30, 112.0);
             assert!(scroll_y(&mut app) > top_offset);
 
             let viewport = list_viewport(&mut app);
@@ -3806,7 +3807,7 @@ mod tests {
             app.update();
             app.update();
             assert_ne!(list_viewport(&mut app), viewport);
-            assert_clearance(&mut app, 30, 54.0);
+            assert_clearance(&mut app, 30, 124.0);
         }
     }
 
