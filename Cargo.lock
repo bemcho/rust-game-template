@@ -3332,6 +3332,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_select"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "gt_settings"
 version = "0.1.0"
 dependencies = [
