@@ -317,7 +317,7 @@ struct Screen<A: Send + Sync + 'static> {
     #[cfg(test)]
     note_builds: std::sync::atomic::AtomicUsize,
     drawn_rows: Option<DrawnRows>,
-    drawn_style: Option<ScreenStyle>,
+    drawn_style: ScreenStyle,
     /// The active tab's scrolling viewport, whose offset survives redraws.
     viewport: Option<(Tab, Entity)>,
     /// A keyboard input (not mouse hover or wheel) wants its row in view.
@@ -505,7 +505,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         #[cfg(test)]
         note_builds: default(),
         drawn_rows: None,
-        drawn_style: None,
+        drawn_style: (*style).clone(),
         viewport: None,
         reveal_selected: false,
         just_opened: true,
@@ -972,13 +972,9 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         }
         screen.drawn_note = Some(note);
     }
-    let style_changed = style.is_changed()
-        && screen
-            .drawn_style
-            .as_ref()
-            .is_none_or(|old| !old.same_tree(&style));
+    let style_changed = style.is_changed() && !screen.drawn_style.same_tree(&style);
     if style_changed {
-        screen.drawn_style = Some((*style).clone());
+        screen.drawn_style.clone_from(&style);
     }
     if !std::mem::take(&mut screen.redraw) && !style_changed {
         return;
@@ -2219,6 +2215,7 @@ mod tests {
         let focus = Outline::new(px(2), px(3), Color::WHITE);
         app.world_mut().resource_mut::<ScreenStyle>().focus_outline = Some(focus);
         app.update();
+        assert_eq!(button(&mut app, Target::Row(3)), apply);
         assert_eq!(app.world().get::<Outline>(apply), Some(&focus));
 
         // Exercise the painter on the same nodes. A flat keyboard redraw
@@ -2280,7 +2277,7 @@ mod tests {
     #[test]
     fn elevation_review_style_removal_restores_live_screen_chrome() {
         let scratch = Scratch::new("elevation_review_style_removal");
-        let mut app = screen_app_with(plugin_for_test(&scratch));
+        let mut app = screen_app(&scratch);
         open(&mut app);
         let hit = button(&mut app, Target::Row(3));
         let face = visual_child(&app, hit).unwrap_or(hit);
@@ -2288,6 +2285,7 @@ mod tests {
         app.world_mut().entity_mut(face).insert(shadow.clone());
         app.world_mut().resource_mut::<ScreenStyle>().button_primary = raised_fixture(8.);
         app.update();
+        assert_eq!(button(&mut app, Target::Row(3)), hit);
         assert_ne!(app.world().get::<BoxShadow>(face), Some(&shadow));
         assert!(raised_of(&app, face).fill.is_some());
         app.world_mut().resource_mut::<ScreenStyle>().button_primary = default();
