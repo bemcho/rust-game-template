@@ -108,7 +108,9 @@ fn finish_pause(
                 // Keep gameplay held for this frame; it resumes on the next one.
                 frame.0 = true;
             }
-            PauseAction::Quit => exit.write(AppExit::Success),
+            PauseAction::Quit => {
+                exit.write(AppExit::Success);
+            }
             PauseAction::GameRow(_) => {}
         }
     }

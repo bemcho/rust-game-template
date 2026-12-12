@@ -12,7 +12,7 @@ use gt_map::{
     MapPointer, MapSystems, Minimap, OpenFullMap, SetMapBackground,
 };
 use gt_path::{MoveOrder, PathSystems};
-use gt_settings::{Actions, PauseMenu, settings_closed};
+use gt_settings::{Actions, settings_closed};
 use gt_terrain::{Ground, Layout, TerrainHeights};
 
 use crate::buildings::Building;
@@ -216,7 +216,7 @@ mod tests {
     use bevy::window::PrimaryWindow;
     use gt_cutscene::CutscenePlaying;
     use gt_map::MapStats;
-    use gt_settings::SettingsOpen;
+    use gt_settings::{PauseMenu, SettingsOpen};
 
     #[test]
     fn map_colour_follows_height_and_slope() {
