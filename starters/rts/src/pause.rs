@@ -18,7 +18,7 @@ struct Paused {
 }
 
 #[derive(Resource, Default)]
-struct PauseFrame(bool);
+pub(crate) struct PauseFrame(bool);
 
 pub(crate) fn add_pause(app: &mut App) {
     app.add_plugins(PauseMenuPlugin)

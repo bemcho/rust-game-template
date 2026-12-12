@@ -41,7 +41,7 @@ pub const BUILD_SIZE: [f32; 2] = [20.0, 12.0];
 
 /// The screen rectangle and where its drag began.
 #[derive(Component, Default)]
-struct DragBox(Option<Vec2>);
+pub(crate) struct DragBox(Option<Vec2>);
 
 /// Aims the pointer at the terrain, then applies the player's interactions.
 pub(crate) fn add_input(app: &mut App) {
