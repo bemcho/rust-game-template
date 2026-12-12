@@ -250,6 +250,9 @@ pub(crate) struct Menu<A, K> {
     /// The display to show again if the applied one is not kept.
     unkept: Option<DisplaySettings>,
     note: Option<String>,
+    row_revision: usize,
+    #[cfg(test)]
+    row_builds: std::sync::atomic::AtomicUsize,
 }
 
 impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
@@ -306,6 +309,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             confirm: None,
             unkept: None,
             note: None,
+            row_revision: 0,
+            #[cfg(test)]
+            row_builds: Default::default(),
         }
     }
 
@@ -334,9 +340,25 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         self.confirm.unwrap_or(self.row)
     }
 
+    pub(crate) fn row_revision(&self) -> usize {
+        self.row_revision
+    }
+
+    fn rows_changed(&mut self) {
+        self.row_revision = self.row_revision.wrapping_add(1);
+    }
+
     /// The tab's rows, or Keep and Revert while a display change waits.
     pub(crate) fn rows(&self) -> Vec<Row> {
+        #[cfg(test)]
+        self.row_builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.items().iter().map(|item| self.draw(item)).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row_builds(&self) -> usize {
+        self.row_builds.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// What the last input has to tell the player.
@@ -373,30 +395,14 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
 
     /// An activation can edit the draft without returning an effect.
     pub(crate) fn activate(&mut self, input: MenuInput) -> (Vec<Effect<A, K>>, bool) {
-        let display = self.staged.display;
-        let preset = self.staged.preset;
-        let side = matches!(input, MenuInput::Left | MenuInput::Right);
-        let choices = side.then(|| self.staged.game_choices.clone());
-        let keys = matches!(
-            input,
-            MenuInput::Enter | MenuInput::Row(_) | MenuInput::Delete
-        )
-        .then(|| {
-            self.staged
-                .table
-                .bound()
-                .map(|(_, key)| key)
-                .collect::<Vec<_>>()
-        });
+        let revision = self.row_revision;
+        let reduce_motion = self.staged.reduce_motion;
         let effects = self.input(input);
-        let changed = self.staged.display != display
-            || self.staged.preset != preset
-            || choices.is_some_and(|choices| choices != self.staged.game_choices)
-            || keys.is_some_and(|keys| {
-                keys.into_iter()
-                    .ne(self.staged.table.bound().map(|(_, key)| key))
-            });
-        (effects, changed)
+        // The reduce-motion toggle has no activation cue.
+        (
+            effects,
+            revision != self.row_revision && reduce_motion == self.staged.reduce_motion,
+        )
     }
 
     /// The press the capture read, or `None` if it was cancelled.
@@ -619,7 +625,16 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
                 vec![Effect::StartCapture]
             }
             Item::ResetAll => {
-                self.staged.table.reset(None);
+                if self
+                    .staged
+                    .table
+                    .defs()
+                    .iter()
+                    .any(|def| self.staged.table.binding(def.action) != Some(def.default))
+                {
+                    self.staged.table.reset(None);
+                    self.rows_changed();
+                }
                 Vec::new()
             }
             Item::Apply => self.apply(),
@@ -636,25 +651,41 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
 
     /// Left or right on a value. Only a volume takes effect at once.
     fn change(&mut self, forward: bool) -> Vec<Effect<A, K>> {
-        match self.selected_item() {
+        let changed = match self.selected_item() {
             Item::Mode => {
                 let mode = &mut self.staged.display.mode;
                 *mode = MODES[step(*mode as usize, MODES.len(), forward)];
                 self.offer_size();
+                true
             }
-            Item::Resolution => self.change_resolution(forward),
-            Item::VSync => self.staged.display.vsync = !self.staged.display.vsync,
-            Item::ReduceMotion => self.staged.reduce_motion = !self.staged.reduce_motion,
+            Item::Resolution => {
+                let old = self.staged.display.size;
+                self.change_resolution(forward);
+                old != self.staged.display.size
+            }
+            Item::VSync => {
+                self.staged.display.vsync = !self.staged.display.vsync;
+                true
+            }
+            Item::ReduceMotion => {
+                self.staged.reduce_motion = !self.staged.reduce_motion;
+                true
+            }
             Item::Volume(channel) => return self.change_volume(channel, forward),
             Item::Preset => {
                 let preset = &mut self.staged.preset;
-                *preset = step(*preset, self.presets.len(), forward);
+                let next = step(*preset, self.presets.len(), forward);
+                std::mem::replace(preset, next) != next
             }
             Item::GameChoice(index) => {
                 let choice = &mut self.staged.game_choices[index];
-                *choice = step(*choice, self.game_rows[index].choices.len(), forward);
+                let next = step(*choice, self.game_rows[index].choices.len(), forward);
+                std::mem::replace(choice, next) != next
             }
-            _ => {}
+            _ => false,
+        };
+        if changed {
+            self.rows_changed();
         }
         Vec::new()
     }
@@ -708,6 +739,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             return Vec::new();
         }
         self.staged.volumes[channel] = value;
+        self.rows_changed();
         vec![self.set_volume(channel, value)]
     }
 
@@ -721,10 +753,16 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
     /// Stages `key` for `action`, and says so if another action gave it up.
     fn bind(&mut self, action: A, key: K) {
         // A reserved key or invalid swap is refused, leaving bindings as they were.
-        let Ok(Some(other)) = self.staged.table.rebind(action, key) else {
+        let old = self.staged.table.binding(action);
+        let Ok(other) = self.staged.table.rebind(action, key) else {
             return;
         };
-        if let Some(def) = self.staged.table.defs().iter().find(|d| d.action == other) {
+        if old != Some(key) {
+            self.rows_changed();
+        }
+        if let Some(other) = other
+            && let Some(def) = self.staged.table.defs().iter().find(|d| d.action == other)
+        {
             self.note = Some(self.texts.swapped.replace("{label}", &def.label));
         }
     }

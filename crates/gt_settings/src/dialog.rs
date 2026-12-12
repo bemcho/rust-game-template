@@ -304,8 +304,12 @@ impl DialogState {
         Some(DialogChoice::Row(self.lit))
     }
 
+    pub(crate) fn can_delete(&self, rows: &[DialogRow]) -> bool {
+        self.asking.is_none() && rows.get(self.lit).is_some_and(|row| row.delete.is_some())
+    }
+
     fn ask_delete(&mut self, rows: &[DialogRow]) {
-        if rows.get(self.lit).is_some_and(|row| row.delete.is_some()) {
+        if self.can_delete(rows) {
             self.ask(Asked::Delete);
         }
     }

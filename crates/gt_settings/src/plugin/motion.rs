@@ -30,6 +30,12 @@ impl Default for Motion {
     }
 }
 
+impl Motion {
+    pub(super) fn moves_widgets(self) -> bool {
+        !self.quick.is_zero() && (self.lift_px != 0.0 || self.press_px != 0.0)
+    }
+}
+
 #[derive(Component)]
 pub(super) struct Tween {
     start: f32,
@@ -60,6 +66,9 @@ pub(super) struct MotionClock<'w> {
 }
 
 impl MotionClock<'_> {
+    pub(super) fn preference_changed(&self) -> bool {
+        self.reduce.is_changed()
+    }
     fn arm(&self, start: f32, end: f32, duration: Duration, ease: [Vec2; 2]) -> Tween {
         Tween {
             start,
@@ -86,7 +95,7 @@ impl MotionClock<'_> {
     pub(super) fn offset(
         &self,
         mut entity: EntityCommands,
-        transform: &mut UiTransform,
+        mut transform: Mut<UiTransform>,
         tween: Option<&Tween>,
         motion: Motion,
         target: f32,
@@ -106,12 +115,8 @@ impl MotionClock<'_> {
                 entity.remove::<Tween>();
             }
             target
-        } else if let Some(tween) = tween.filter(|tween| tween.end == target) {
-            let (value, done) = tween.sample(self.time.elapsed());
-            if done {
-                entity.remove::<Tween>();
-            }
-            value
+        } else if tween.is_some_and(|tween| tween.end == target) {
+            return;
         } else {
             let start = tween.map_or(current, |tween| tween.sample(self.time.elapsed()).0);
             if start != target {
@@ -123,6 +128,22 @@ impl MotionClock<'_> {
         };
         if current != value {
             transform.translation.y = px(value);
+        }
+    }
+}
+
+pub(super) fn sample_lifts(
+    mut visuals: Query<(Entity, &Tween, &mut UiTransform), With<super::raised::LiftVisual>>,
+    time: Res<Time<Real>>,
+    mut commands: Commands,
+) {
+    for (entity, tween, mut transform) in &mut visuals {
+        let (y, done) = tween.sample(time.elapsed());
+        if transform.translation.y != px(y) {
+            transform.translation.y = px(y);
+        }
+        if done {
+            commands.entity(entity).remove::<Tween>();
         }
     }
 }

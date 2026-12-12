@@ -363,6 +363,13 @@ faster per query, and the two can differ in the last bit on the same function
   20 px gray text and 6 px between rows. The gold selection has a faint row
   fill at 6% opacity. By default `button_background` is `None` and `on_accent`
   is the stock selection color.
+  `button` sets the secondary material for Back, clickable tabs and the small
+  buttons. `button_primary` sets Apply and Keep. With `button_background` set,
+  Apply and Keep use `on_accent` ink under a primary gradient as well as over a
+  flat fill. Both roles use `button_pressed` unless the primary role supplies
+  `button_primary_pressed`. Quick motion moves decorative children while the
+  hit targets stay fixed. A material swap on the live tree restores caller
+  chrome when an override is removed.
 - **What a preset means.** The crate stores the choice (by its label; `Auto` is
   always first, at index 0) and sends `PresetChanged`. In dataviz a named preset
   caps `gt_gpu`'s `QualityCeiling` and `Auto` lifts it.
@@ -545,7 +552,9 @@ faster per query, and the two can differ in the last bit on the same function
   answers and Delete. Both fall back to `font`. `name` defaults to `None`, so
   only the row name shows. When a row shows detail, `mono_font` sets its ASCII
   digits and falls back to `font`. The labels let the pointer through. The tree
-  is rebuilt only when the `Dialog`, its style or the question asked changes.
+  is rebuilt when the `Dialog`, the question asked or a layout-affecting style
+  field changes. Material swaps repaint the live nodes and restore caller
+  chrome as overrides are removed. Quick motion moves decorative children.
   The lit row and buttons use `lit_background`. If set, `lit_text` colors lit
   enabled rows and lit buttons, including the row detail.
   While `SettingsOpen` exists the panel is `Hidden` (in `PostUpdate`, so in the
@@ -1218,7 +1227,8 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   (in px) and `text` (color) override the new notice's text node before it
   starts to fade. All three default to `None`, which keeps the font, size and
   color the game spawned. Each fade and restart uses the resulting color's
-  alpha as its starting value.
+  alpha as its starting value. Notice chrome also follows `NoticeStyle` on
+  existing nodes. Clearing an override restores the caller's property.
 - **Keep-clear** (`KeepClearPlugin { gap }`, not part of `HudPlugin`, so an app
   that does not float a panel gains no system): put `KeepClear` on the text
   nodes a panel must stay off (the text node itself: its rendered glyph bounds,

@@ -37,7 +37,9 @@ impl Default for Notice {
     }
 }
 
-/// Optional text and chrome overrides applied when a notice is added, before it fades.
+/// Optional notice styling. Font and text overrides apply when the notice is
+/// added. Chrome updates on existing notices and restores the caller's values
+/// as each override is removed.
 #[derive(Resource, Default)]
 pub struct NoticeStyle {
     pub font: Option<Handle<Font>>,
@@ -117,7 +119,7 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(Update, sample_slide.in_set(NoticeSystems::Motion))
         .add_systems(
             PostUpdate,
-            (prepare_notices, restart, run_down)
+            (prepare_notices, paint_chrome, restart, run_down)
                 .chain()
                 .in_set(HudSystems::Notices)
                 .before(UiSystems::Prepare)
@@ -128,9 +130,9 @@ pub(super) fn plugin(app: &mut App) {
 fn prepare_notices(
     mut commands: Commands,
     style: Res<NoticeStyle>,
-    mut notices: Query<(Entity, &mut TextFont, &mut TextColor, &mut Node), Added<Notice>>,
+    mut notices: Query<(Entity, &mut TextFont, &mut TextColor), Added<Notice>>,
 ) {
-    for (entity, mut font, mut color, mut node) in &mut notices {
+    for (entity, mut font, mut color) in &mut notices {
         if let Some(handle) = &style.font {
             font.font = FontSource::Handle(handle.clone());
         }
@@ -140,28 +142,136 @@ fn prepare_notices(
         if let Some(ink) = style.text {
             color.set_if_neq(TextColor(ink));
         }
-        let mut entity = commands.entity(entity);
-        if !style.shadows.is_empty() {
-            entity.insert(BoxShadow(style.shadows.clone()));
-        }
-        if let Some(fill) = &style.fill {
-            entity.insert(BackgroundGradient(vec![fill.clone()]));
-        }
-        if let Some(radius) = style.radius {
-            node.border_radius = BorderRadius::all(radius);
-        }
-        if style.border_px > 0.0 {
-            node.border = UiRect::all(px(style.border_px));
-        }
-        if style.border_px >= 1.0
-            && let Some(border) = &style.border
-        {
-            entity.insert(BorderGradient(vec![border.clone()]));
-        }
-        entity.insert(NoticeState {
+        commands.entity(entity).insert(NoticeState {
             full: color.0.alpha(),
             left: 0.0,
         });
+    }
+}
+
+/// A missing field is unowned. A saved `None` means the component was absent.
+#[derive(Component, Default, PartialEq)]
+struct ChromeBase {
+    shadow: Option<Option<BoxShadow>>,
+    fill: Option<Option<BackgroundGradient>>,
+    bevel: Option<Option<BorderGradient>>,
+    radius: Option<BorderRadius>,
+    border: Option<UiRect>,
+}
+
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+struct NoticeChrome {
+    entity: Entity,
+    node: &'static mut Node,
+    shadow: Option<&'static BoxShadow>,
+    fill: Option<&'static BackgroundGradient>,
+    bevel: Option<&'static BorderGradient>,
+    base: Option<&'static mut ChromeBase>,
+}
+
+fn paint_chrome(
+    mut commands: Commands,
+    style: Res<NoticeStyle>,
+    mut notices: Query<NoticeChrome, With<Notice>>,
+    added: Query<Entity, Added<Notice>>,
+) {
+    if style.is_changed() {
+        for notice in &mut notices {
+            notice.paint(&mut commands, &style);
+        }
+    } else {
+        let mut new_notices = notices.iter_many_mut(&added);
+        while let Some(notice) = new_notices.fetch_next() {
+            if let Ok(notice) = notice {
+                notice.paint(&mut commands, &style);
+            }
+        }
+    }
+}
+
+impl NoticeChromeItem<'_, '_> {
+    fn paint(mut self, commands: &mut Commands, style: &NoticeStyle) {
+        let mut new_base = ChromeBase::default();
+        let base = self.base.as_deref_mut().unwrap_or(&mut new_base);
+        let mut entity = commands.entity(self.entity);
+        paint_override(
+            &mut entity,
+            self.shadow,
+            &mut base.shadow,
+            (!style.shadows.is_empty()).then(|| BoxShadow(style.shadows.clone())),
+        );
+        paint_override(
+            &mut entity,
+            self.fill,
+            &mut base.fill,
+            style
+                .fill
+                .as_ref()
+                .map(|fill| BackgroundGradient(vec![fill.clone()])),
+        );
+        let radius = if let Some(radius) = style.radius {
+            base.radius.get_or_insert(self.node.border_radius);
+            Some(BorderRadius::all(radius))
+        } else {
+            base.radius.take()
+        };
+        if let Some(radius) = radius
+            && self.node.border_radius != radius
+        {
+            self.node.border_radius = radius;
+        }
+        let border = if style.border_px > 0.0 {
+            base.border.get_or_insert(self.node.border);
+            Some(UiRect::all(px(style.border_px)))
+        } else {
+            base.border.take()
+        };
+        if let Some(border) = border
+            && self.node.border != border
+        {
+            self.node.border = border;
+        }
+        paint_override(
+            &mut entity,
+            self.bevel,
+            &mut base.bevel,
+            style
+                .border
+                .as_ref()
+                .filter(|_| style.border_px >= 1.0)
+                .map(|gradient| BorderGradient(vec![gradient.clone()])),
+        );
+        if let Some(base) = self.base {
+            if *base == ChromeBase::default() {
+                entity.remove::<ChromeBase>();
+            }
+        } else if new_base != ChromeBase::default() {
+            entity.insert(new_base);
+        }
+    }
+}
+
+fn paint_override<T: Component + Clone + PartialEq>(
+    entity: &mut EntityCommands,
+    current: Option<&T>,
+    base: &mut Option<Option<T>>,
+    next: Option<T>,
+) {
+    let value = if let Some(next) = next {
+        base.get_or_insert_with(|| current.cloned());
+        Some(next)
+    } else if let Some(original) = base.take() {
+        original
+    } else {
+        return;
+    };
+    if current != value.as_ref() {
+        if let Some(value) = value {
+            entity.insert(value);
+        } else {
+            entity.remove::<T>();
+        }
     }
 }
 
@@ -263,7 +373,7 @@ mod tests {
 
     use bevy::ui::{ColorStop, ShadowStyle};
 
-    #[derive(Debug, Default, PartialEq)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     struct RaisedNodes {
         shadows: Vec<ShadowStyle>,
         fill: Option<Gradient>,
@@ -293,6 +403,83 @@ mod tests {
     fn raised_default_keeps_stock_nodes() {
         let (app, notice) = app_with("Ready");
         assert_eq!(raised_of(&app, notice), RaisedNodes::default());
+    }
+
+    #[test]
+    fn elevation_review_notice_swaps_and_restores_live_chrome() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, HudPlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        let gradient = Gradient::Linear(LinearGradient::to_bottom(vec![
+            ColorStop::percent(Color::BLACK, 0.),
+            ColorStop::percent(Color::WHITE, 100.),
+        ]));
+        let original = Node {
+            border: UiRect::all(px(2)),
+            border_radius: BorderRadius::all(px(3)),
+            ..default()
+        };
+        let notice = app
+            .world_mut()
+            .spawn((
+                Notice::default(),
+                Text::new("Ready"),
+                original.clone(),
+                BoxShadow(vec![ShadowStyle::default()]),
+                BackgroundGradient(vec![gradient.clone()]),
+                BorderGradient(vec![gradient.clone()]),
+            ))
+            .id();
+        app.update();
+        let caller = raised_of(&app, notice);
+        let override_fill = Gradient::Linear(LinearGradient::to_bottom(vec![
+            ColorStop::percent(Color::WHITE, 0.),
+            ColorStop::percent(Color::BLACK, 100.),
+        ]));
+        let override_shadows = vec![ShadowStyle {
+            y_offset: px(7),
+            ..default()
+        }];
+        app.insert_resource(NoticeStyle {
+            shadows: override_shadows.clone(),
+            fill: Some(override_fill.clone()),
+            border: Some(override_fill.clone()),
+            radius: Some(px(9)),
+            border_px: 4.,
+            ..default()
+        });
+        app.update();
+        assert_eq!(
+            raised_of(&app, notice),
+            RaisedNodes {
+                shadows: override_shadows,
+                fill: Some(override_fill.clone()),
+                border: Some(override_fill),
+                radius: BorderRadius::all(px(9)),
+            },
+        );
+        assert_eq!(
+            app.world().get::<Node>(notice).unwrap().border,
+            UiRect::all(px(4))
+        );
+        app.insert_resource(NoticeStyle {
+            radius: Some(px(11)),
+            ..default()
+        });
+        app.update();
+        assert_eq!(
+            raised_of(&app, notice),
+            RaisedNodes {
+                radius: BorderRadius::all(px(11)),
+                ..caller.clone()
+            }
+        );
+        app.insert_resource(NoticeStyle::default());
+        write(&mut app, notice, "Ready again");
+        app.update();
+        assert_eq!(app.world().get::<Node>(notice), Some(&original));
+        assert_eq!(raised_of(&app, notice), caller);
+        assert_eq!(visibility(&app, notice), Visibility::Inherited);
     }
 
     #[test]

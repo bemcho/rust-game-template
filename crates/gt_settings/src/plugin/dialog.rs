@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
 use bevy::ui::{InteractionDisabled, Pressed};
 
-use draw::{Drawn, draw_dialogs, hide_dialogs, light_dialogs, paint_raised, sample_entrances};
+use draw::{Drawn, draw_dialogs, hide_dialogs, paint_raised, sample_entrances};
 
 use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
 use super::keys::menu_keys;
@@ -58,13 +58,7 @@ impl Plugin for DialogPlugin {
                     run_dialogs
                         .in_set(DialogSystems::Input)
                         .in_set(WidgetSystems::Moved),
-                    (
-                        open_dialogs,
-                        draw_dialogs,
-                        light_dialogs,
-                        paint_raised,
-                        sample_entrances,
-                    )
+                    (open_dialogs, draw_dialogs, paint_raised, sample_entrances)
                         .chain()
                         .in_set(DialogSystems::Draw),
                 ),
@@ -154,8 +148,17 @@ pub struct TextLook {
     pub layout: TextLayout,
 }
 
+impl PartialEq for TextLook {
+    fn eq(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.color == other.color
+            && self.layout.justify == other.layout.justify
+            && self.layout.linebreak == other.layout.linebreak
+    }
+}
+
 /// How a dialog looks. The defaults are neutral, as the settings screen's.
-#[derive(Component, Clone, Debug)]
+#[derive(Component, Clone, Debug, PartialEq)]
 pub struct DialogStyle {
     /// The dialog with the highest `z` has the keys and the pointer: give
     /// dialogs that may be open together different values.
@@ -197,12 +200,14 @@ pub struct DialogStyle {
     pub name: Option<Node>,
     /// The row of buttons under the list.
     pub buttons: Node,
+    /// Layout of the answers and Delete. Their idle material is `button_raised`.
     pub button: Node,
     pub button_border: Color,
     pub button_background: Color,
     pub button_text: TextLook,
     pub button_raised: Raised,
     pub button_lit: Raised,
+    /// Held material for either answer and Delete. Empty keeps the unpressed look.
     pub button_pressed: Raised,
     /// Replaces the flat highlight on the selected row or answer.
     pub focus_outline: Option<Outline>,
@@ -253,6 +258,16 @@ fn resolve_dialog_defaults(mut world: DeferredWorld, HookContext { entity, .. }:
         *style = defaults;
     } else {
         style.mono_font = None;
+    }
+}
+
+impl DialogStyle {
+    fn paints_widgets(&self) -> bool {
+        self.motion.moves_widgets()
+            || self.button_raised != Raised::default()
+            || self.button_lit != Raised::default()
+            || self.button_pressed != Raised::default()
+            || self.focus_outline.is_some()
     }
 }
 
@@ -517,12 +532,9 @@ fn note_press(
     let Ok((_, dialog, cursor, style)) = dialogs.get(owner) else {
         return;
     };
-    let can_delete = delete.is_none()
-        || dialog
-            .rows
-            .get(cursor.0.lit())
-            .is_some_and(|row| row.enabled && row.delete.is_some());
-    if (style.motion.press_px != 0.0 || style.button_pressed != Raised::default())
+    let can_delete = delete.is_none() || cursor.0.can_delete(&dialog.rows);
+    if ((style.motion.moves_widgets() && style.motion.press_px != 0.0)
+        || style.button_pressed != Raised::default())
         && can_delete
         && item.is_some_and(|item| item.live)
         && top_dialog(
@@ -576,7 +588,12 @@ fn run_dialogs(
         let (input, entry) = match input {
             QueuedInput::Menu(input, entry) => (input, entry),
             QueuedInput::HoverDelete(widget) => {
-                if widget_active && cursor.asking().is_none() {
+                if widget_active
+                    && cursor.asking().is_none()
+                    && styles.get(dialog).is_ok_and(|(_, style)| {
+                        !style.paints_widgets() || cursor.0.can_delete(&content.rows)
+                    })
+                {
                     widgets.write(WidgetMoved {
                         widget,
                         kind: MenuMove::Hover,
@@ -1213,7 +1230,7 @@ pub(super) mod tests {
     }
 
     /// The hover map says the pointer rests on `entity` (or on nothing).
-    fn rest_on(app: &mut App, entity: Option<Entity>) {
+    pub(super) fn rest_on(app: &mut App, entity: Option<Entity>) {
         let mut map = app.world_mut().resource_mut::<HoverMap>();
         map.clear();
         if let Some(entity) = entity {

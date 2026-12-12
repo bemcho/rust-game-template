@@ -96,6 +96,10 @@ impl Plugin for HoverPlugin {
             .init_resource::<HoverMap>()
             .init_resource::<HoverItem>()
             .add_systems(Update, track_hover.in_set(HoverSystems::Track))
+            .add_systems(
+                PostUpdate,
+                super::motion::sample_lifts.before(bevy::ui::UiSystems::Prepare),
+            )
             .add_observer(tick_hover);
     }
 }

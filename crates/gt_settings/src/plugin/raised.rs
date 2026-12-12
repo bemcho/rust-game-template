@@ -13,6 +13,23 @@ pub struct Raised {
     pub radius: Option<Val>,
 }
 
+#[derive(Component, Default)]
+struct ChromeBase {
+    shadow: Option<Option<BoxShadow>>,
+    fill: Option<Option<BackgroundGradient>>,
+    border: Option<Option<BorderGradient>>,
+    radius: Option<BorderRadius>,
+}
+
+impl ChromeBase {
+    fn is_empty(&self) -> bool {
+        self.shadow.is_none()
+            && self.fill.is_none()
+            && self.border.is_none()
+            && self.radius.is_none()
+    }
+}
+
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub(super) struct RaisedNode {
@@ -21,54 +38,134 @@ pub(super) struct RaisedNode {
     shadow: Option<&'static BoxShadow>,
     fill: Option<&'static BackgroundGradient>,
     border: Option<&'static BorderGradient>,
+    base: Option<&'static mut ChromeBase>,
 }
 
 impl RaisedNodeItem<'_, '_> {
-    pub(super) fn paint(
-        &mut self,
-        commands: &mut Commands,
-        raised: &Raised,
-        flat_radius: BorderRadius,
-    ) {
-        let radius = raised.radius.map_or(flat_radius, BorderRadius::all);
-        if self.node.border_radius != radius {
+    pub(super) fn paint(&mut self, commands: &mut Commands, raised: &Raised) {
+        if self.base.is_none() && *raised == Raised::default() {
+            return;
+        }
+        let had_base = self.base.is_some();
+        let mut new_base = ChromeBase::default();
+        let base = self.base.as_deref_mut().unwrap_or(&mut new_base);
+        let radius = if let Some(radius) = raised.radius {
+            base.radius.get_or_insert(self.node.border_radius);
+            Some(BorderRadius::all(radius))
+        } else {
+            base.radius.take()
+        };
+        if let Some(radius) = radius
+            && self.node.border_radius != radius
+        {
             self.node.border_radius = radius;
         }
+
         let border = self.node.border;
         let has_border = [border.top, border.right, border.bottom, border.left]
             .into_iter()
             .any(|side| matches!(side, Val::Px(px) if px >= 1.0));
-        let fill = raised.fill.as_ref();
-        let border = raised.border.as_ref().filter(|_| has_border);
         let mut entity = commands.entity(self.entity);
-        if raised.shadows.is_empty() {
-            if self.shadow.is_some() {
-                entity.remove::<BoxShadow>();
-            }
-        } else if self.shadow.is_none_or(|shadow| shadow.0 != raised.shadows) {
-            entity.insert(BoxShadow(raised.shadows.clone()));
-        }
-        if let Some(fill) = fill {
-            if self
+        paint_override(
+            &mut entity,
+            self.shadow,
+            &mut base.shadow,
+            (!raised.shadows.is_empty()).then(|| BoxShadow(raised.shadows.clone())),
+        );
+        paint_override(
+            &mut entity,
+            self.fill,
+            &mut base.fill,
+            raised
                 .fill
-                .is_none_or(|old| old.0.as_slice() != std::slice::from_ref(fill))
-            {
-                entity.insert(BackgroundGradient(vec![fill.clone()]));
-            }
-        } else if self.fill.is_some() {
-            entity.remove::<BackgroundGradient>();
-        }
-        if let Some(border) = border {
-            if self
+                .as_ref()
+                .map(|fill| BackgroundGradient(vec![fill.clone()])),
+        );
+        paint_override(
+            &mut entity,
+            self.border,
+            &mut base.border,
+            raised
                 .border
-                .is_none_or(|old| old.0.as_slice() != std::slice::from_ref(border))
-            {
-                entity.insert(BorderGradient(vec![border.clone()]));
-            }
-        } else if self.border.is_some() {
-            entity.remove::<BorderGradient>();
+                .as_ref()
+                .filter(|_| has_border)
+                .map(|border| BorderGradient(vec![border.clone()])),
+        );
+        if had_base && base.is_empty() {
+            entity.remove::<ChromeBase>();
+        } else if !had_base && !new_base.is_empty() {
+            entity.insert(new_base);
         }
     }
+}
+
+fn paint_override<T: Component + Clone + PartialEq>(
+    entity: &mut EntityCommands,
+    current: Option<&T>,
+    base: &mut Option<Option<T>>,
+    next: Option<T>,
+) {
+    let value = if let Some(next) = next {
+        base.get_or_insert_with(|| current.cloned());
+        Some(next)
+    } else if let Some(original) = base.take() {
+        original
+    } else {
+        return;
+    };
+    if current != value.as_ref() {
+        if let Some(value) = value {
+            entity.insert(value);
+        } else {
+            entity.remove::<T>();
+        }
+    }
+}
+
+/// A decorative child holds the animated surface while its parent handles input.
+#[derive(Component)]
+#[require(Node, Pickable = Pickable::IGNORE)]
+pub(super) struct LiftVisual;
+
+pub(super) fn surface(
+    hit: Entity,
+    children: &Query<&Children>,
+    visuals: &Query<(), With<LiftVisual>>,
+) -> Entity {
+    children
+        .get(hit)
+        .ok()
+        .and_then(|children| children.iter().find(|child| visuals.contains(*child)))
+        .unwrap_or(hit)
+}
+
+/// Preserve the hit node's size and placement. Its visual child lays out the
+/// content and supplies the padding and border that contribute to natural size.
+pub(super) fn lift_content(
+    hit: &mut EntityCommands,
+    mut layout: Node,
+    chrome: impl Bundle,
+    content: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    let visual = Node {
+        flex_direction: layout.flex_direction,
+        flex_wrap: layout.flex_wrap,
+        justify_content: layout.justify_content,
+        align_items: layout.align_items,
+        align_content: layout.align_content,
+        row_gap: layout.row_gap,
+        column_gap: layout.column_gap,
+        padding: std::mem::replace(&mut layout.padding, UiRect::ZERO),
+        border: std::mem::replace(&mut layout.border, UiRect::ZERO),
+        border_radius: std::mem::replace(&mut layout.border_radius, BorderRadius::ZERO),
+        flex_grow: 1.0,
+        align_self: AlignSelf::Stretch,
+        ..default()
+    };
+    hit.insert(layout).with_children(|hit| {
+        hit.spawn((LiftVisual, visual, chrome))
+            .with_children(content);
+    });
 }
 
 /// The pointer that owns the template's press. A release can be delivered to
@@ -117,18 +214,25 @@ fn end_press(pointer: PointerId, held: &Holds, commands: &mut Commands) {
     }
 }
 
+#[derive(Component)]
+pub(super) struct OutlineBase(Option<Outline>);
+
 pub(super) fn paint_outline(
     mut entity: EntityCommands,
     current: Option<&Outline>,
+    base: Option<&OutlineBase>,
     next: Option<&Outline>,
 ) {
-    if current == next {
-        return;
-    }
-    if let Some(outline) = next {
-        entity.insert(*outline);
-    } else {
-        entity.remove::<Outline>();
+    let mut original = base.map(|base| base.0);
+    paint_override(&mut entity, current, &mut original, next.copied());
+    match (base, original) {
+        (None, Some(original)) => {
+            entity.insert(OutlineBase(original));
+        }
+        (Some(_), None) => {
+            entity.remove::<OutlineBase>();
+        }
+        _ => {}
     }
 }
 #[cfg(test)]
@@ -143,7 +247,7 @@ pub(super) mod tests {
     #[derive(Debug, Default, PartialEq)]
     pub(crate) struct RaisedNodes {
         shadows: Vec<ShadowStyle>,
-        fill: Option<Gradient>,
+        pub(crate) fill: Option<Gradient>,
         border: Option<Gradient>,
         radius: BorderRadius,
     }
