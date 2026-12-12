@@ -6,4 +6,4 @@ license.workspace = true
 
 [dependencies]
 # `ui_picking` is not needed to compile, but without it no panel covers the world.
-bevy = { workspace = true, features = ["bevy_input_focus", "bevy_log", "bevy_picking", "bevy_text", "bevy_ui", "bevy_window", "ui_picking"] }
+bevy = { workspace = true, features = ["bevy_curve", "bevy_input_focus", "bevy_log", "bevy_picking", "bevy_text", "bevy_ui", "bevy_window", "ui_picking"] }

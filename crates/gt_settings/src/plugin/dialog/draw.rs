@@ -2,8 +2,14 @@
 //! the settings screen.
 
 use bevy::prelude::*;
+use bevy::ui::{InteractionDisabled, Pressed};
 
 use super::super::hover::CursorHover;
+use super::super::motion::{MotionClock, Tween};
+use super::super::raised::{
+    HeldBy, LiftVisual, OutlineBase, RaisedNode, lift_content, paint_outline, surface,
+};
+use super::top_dialog;
 use super::{
     Dialog, DialogAnswer, DialogCursor, DialogDelete, DialogHint, DialogPanel, DialogRowNode,
     DialogStyle, DialogTitle, TextLook,
@@ -16,6 +22,7 @@ use crate::plugin::{HoverItem, Hoverable, SettingsOpen};
 #[derive(Component)]
 pub(super) struct Drawn {
     asking: Option<(usize, Asked)>,
+    style: DialogStyle,
 }
 
 /// Builds a dialog's children afresh when the dialog, its style or its question
@@ -34,16 +41,39 @@ pub(super) fn draw_dialogs(
         }
         let question = state.question(&dialog.rows);
         let asking = state.asking();
-        let drawn_asking = drawn.get(root).ok().map(|drawn| drawn.asking);
-        if !dialog.is_changed() && !style.is_changed() && drawn_asking == Some(asking) {
+        let previous = drawn.get(root).ok();
+        if !dialog.is_changed()
+            && previous.is_some_and(|drawn| {
+                drawn.asking == asking && (!style.is_changed() || same_tree(&drawn.style, &style))
+            })
+        {
             continue;
         }
         commands
             .entity(root)
             .despawn_children()
             .with_children(|root_node| spawn_panel(root_node, root, &dialog, &style, question))
-            .insert(Drawn { asking });
+            .insert(Drawn {
+                asking,
+                style: (*style).clone(),
+            });
     }
+}
+
+/// A material or motion-token swap can repaint the live tree. Enabling or
+/// disabling quick motion changes the widget hierarchy, so rebuild in that case.
+fn same_tree(old: &DialogStyle, new: &DialogStyle) -> bool {
+    if old.motion.moves_widgets() != new.motion.moves_widgets() {
+        return false;
+    }
+    let mut old = old.clone();
+    old.raised.clone_from(&new.raised);
+    old.button_raised.clone_from(&new.button_raised);
+    old.button_lit.clone_from(&new.button_lit);
+    old.button_pressed.clone_from(&new.button_pressed);
+    old.focus_outline = new.focus_outline;
+    old.motion = new.motion;
+    old == *new
 }
 
 fn spawn_panel(
@@ -103,18 +133,26 @@ fn spawn_list(
     };
     panel.spawn(list).with_children(|list| {
         for (row, content) in dialog.rows.iter().enumerate() {
-            let node = (
+            let marker = (
                 DialogRowNode { dialog: root, row },
                 CursorHover(Hoverable {
                     live: content.enabled,
                     ..Hoverable::new(root, row as u32 + 3)
                 }),
-                style.row.clone(),
+            );
+            let chrome = (
                 BorderColor::all(style.row_border),
                 BackgroundColor(style.row_background),
             );
-            list.spawn(node)
-                .with_children(|line| spawn_row_texts(line, content, style));
+            let mut hit = list.spawn(marker);
+            if style.motion.moves_widgets() {
+                lift_content(&mut hit, style.row.clone(), chrome, |face| {
+                    spawn_row_texts(face, content, style)
+                });
+            } else {
+                hit.insert((style.row.clone(), chrome))
+                    .with_children(|line| spawn_row_texts(line, content, style));
+            }
         }
     });
 }
@@ -225,15 +263,20 @@ fn spawn_button(
     word: &str,
     style: &DialogStyle,
 ) {
-    let button = (
-        marker,
-        style.button.clone(),
+    let chrome = (
         BorderColor::all(style.button_border),
         BackgroundColor(style.button_background),
     );
     let font = style.button_font.as_ref().or(style.font.as_ref());
     let label = (text(word, &style.button_text, font), Pickable::IGNORE);
-    buttons.spawn(button).with_child(label);
+    let mut hit = buttons.spawn(marker);
+    if style.motion.moves_widgets() {
+        lift_content(&mut hit, style.button.clone(), chrome, |face| {
+            face.spawn(label);
+        });
+    } else {
+        hit.insert((style.button.clone(), chrome)).with_child(label);
+    }
 }
 
 fn text(content: &str, look: &TextLook, handle: Option<&Handle<Font>>) -> impl Bundle {
@@ -253,80 +296,296 @@ fn text_font(look: &TextLook, handle: Option<&Handle<Font>>) -> TextFont {
     font
 }
 
-/// The delete button, which the pointer lights.
-type DeleteButton = (
-    Entity,
-    &'static DialogDelete,
-    &'static Hoverable,
-    &'static mut BackgroundColor,
-);
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+pub(super) struct DialogWidget {
+    entity: Entity,
+    row: Option<&'static DialogRowNode>,
+    answer: Option<&'static DialogAnswer>,
+    delete: Option<&'static DialogDelete>,
+    cursor_item: Option<&'static CursorHover>,
+    item: Option<&'static Hoverable>,
+    pressed: Has<Pressed>,
+    disabled: Has<InteractionDisabled>,
+    painted: Option<&'static mut PaintedWidget>,
+}
 
-/// Lights the row under the cursor and the lit answer, and the delete button
-/// while the pointer is over it; the others wear their own background. Nothing
-/// is rebuilt, and colors that are right are not written.
-pub(super) fn light_dialogs(
-    dialogs: Query<(&Dialog, &DialogCursor, &DialogStyle)>,
-    hover: Res<HoverItem>,
-    mut rows: Query<(Entity, &DialogRowNode, &mut BackgroundColor)>,
-    mut answers: Query<(Entity, &DialogAnswer, &mut BackgroundColor), Without<DialogRowNode>>,
-    mut deletes: Query<DeleteButton, (Without<DialogRowNode>, Without<DialogAnswer>)>,
-    children: Query<&Children>,
-    mut inks: Query<&mut TextColor>,
+impl DialogWidgetItem<'_, '_> {
+    fn owner(&self) -> Option<Entity> {
+        self.row
+            .map(|row| row.dialog)
+            .or_else(|| self.answer.map(|answer| answer.dialog))
+            .or_else(|| self.delete.map(|delete| delete.dialog))
+    }
+
+    fn state(
+        &self,
+        dialog: &Dialog,
+        cursor: &DialogCursor,
+        style: &DialogStyle,
+        hover: &HoverItem,
+        coverage: Coverage,
+    ) -> PaintedWidget {
+        let item = self
+            .item
+            .copied()
+            .or_else(|| self.cursor_item.map(|item| item.0));
+        let active = !coverage.settings_open && coverage.top == self.owner() && !self.disabled;
+        let live = active
+            && item.is_some_and(|item| item.live)
+            && (self.delete.is_none() || cursor.0.can_delete(&dialog.rows));
+        let (lit, focused) = if let Some(row) = self.row {
+            let selected = row.row == cursor.lit();
+            let focused = active
+                && selected
+                && cursor.asking().is_none()
+                && (live || cursor.0.can_delete(&dialog.rows));
+            (selected, focused)
+        } else if let Some(answer) = self.answer {
+            let selected = answer.yes == cursor.yes_lit();
+            (selected, live && selected)
+        } else {
+            // Stock Delete retains its hover look even when input is blocked.
+            let over = item.is_some_and(|item| hover.is_over(item));
+            (over && (!style.paints_widgets() || live), false)
+        };
+        PaintedWidget {
+            live,
+            lit,
+            focused,
+            hovered: live && item.is_some_and(|item| hover.is_over_widget(item)),
+            pressed: live && self.pressed,
+        }
+    }
+}
+
+type DialogWidgets = Or<(With<DialogRowNode>, With<DialogAnswer>, With<DialogDelete>)>;
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PaintedWidget {
+    live: bool,
+    lit: bool,
+    focused: bool,
+    hovered: bool,
+    pressed: bool,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct WidgetLooks<'w, 's> {
+    added_panels: Query<'w, 's, (), Added<DialogPanel>>,
+    raised: Query<'w, 's, RaisedNode>,
+    children: Query<'w, 's, &'static Children>,
+    visuals: Query<'w, 's, (), With<LiftVisual>>,
+    outlines: Query<'w, 's, (Option<&'static Outline>, Option<&'static OutlineBase>)>,
+    transforms: Query<'w, 's, (&'static mut UiTransform, Option<&'static Tween>), With<LiftVisual>>,
+    bands: Query<'w, 's, &'static mut BackgroundColor>,
+    inks: Query<'w, 's, &'static mut TextColor>,
+}
+
+type WidgetChanges = Or<(
+    Added<DialogRowNode>,
+    Added<DialogAnswer>,
+    Added<DialogDelete>,
+    Changed<Pressed>,
+    Changed<InteractionDisabled>,
+    Changed<Hoverable>,
+    Changed<CursorHover>,
+)>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Coverage {
+    top: Option<Entity>,
+    settings_open: bool,
+}
+
+pub(super) fn paint_raised(
+    dialogs: Query<(Entity, &Dialog, Ref<DialogCursor>, Ref<DialogStyle>)>,
+    panels: Query<(Entity, &ChildOf, Ref<DialogPanel>)>,
+    (mut widgets, dirty): (
+        Query<DialogWidget, DialogWidgets>,
+        Query<(), (DialogWidgets, WidgetChanges)>,
+    ),
+    mut looks: WidgetLooks,
+    (clock, hover, settings): (MotionClock, Res<HoverItem>, Option<Res<SettingsOpen>>),
+    (mut releases, mut enabled): (
+        RemovedComponents<Pressed>,
+        RemovedComponents<InteractionDisabled>,
+    ),
+    (mut previous, mut commands): (Local<Option<Coverage>>, Commands),
 ) {
-    for (entity, delete, item, mut background) in &mut deletes {
-        if let Ok((_, _, style)) = dialogs.get(delete.dialog) {
-            let lit = hover.is_over(*item);
-            let color = if lit {
-                style.lit_background
-            } else {
-                style.button_background
-            };
-            background.set_if_neq(BackgroundColor(color));
-            if let Some(lit_text) = style.lit_text {
-                let ink = if lit {
-                    lit_text
-                } else {
-                    style.button_text.color
-                };
-                paint_text(entity, ink, &children, &mut inks);
-            }
-        }
-    }
-    for (entity, node, mut background) in &mut rows {
-        if let Ok((dialog, cursor, style)) = dialogs.get(node.dialog) {
-            let lit = node.row == cursor.lit();
-            let color = if lit {
-                style.lit_background
-            } else {
-                style.row_background
-            };
-            background.set_if_neq(BackgroundColor(color));
-            if let Some(lit_text) = style.lit_text
-                && let Some(row) = dialog.rows.get(node.row)
-                && row.enabled
+    let top = top_dialog(
+        dialogs
+            .iter()
+            .map(|(entity, _, _, style)| (entity, style.z)),
+    );
+    let coverage = Coverage {
+        top,
+        settings_open: settings.is_some(),
+    };
+    let coverage_changed = previous.replace(coverage) != Some(coverage);
+    let removed = releases.read().count() + enabled.read().count();
+    let preference_changed = clock.preference_changed();
+    let style_changed = dialogs.iter().any(|(_, _, _, style)| style.is_changed());
+    if style_changed || !looks.added_panels.is_empty() {
+        for (entity, parent, panel) in &panels {
+            if let Ok((_, _, _, style)) = dialogs.get(parent.parent())
+                && (panel.is_added() || style.is_changed())
+                && let Ok(mut node) = looks.raised.get_mut(entity)
             {
-                let ink = if lit { lit_text } else { style.row_text.color };
-                paint_text(entity, ink, &children, &mut inks);
+                node.paint(&mut commands, &style.raised);
             }
         }
     }
-    for (entity, answer, mut background) in &mut answers {
-        if let Ok((_, cursor, style)) = dialogs.get(answer.dialog) {
-            let lit = answer.yes == cursor.yes_lit();
-            let color = if lit {
+    if !coverage_changed
+        && !style_changed
+        && !preference_changed
+        && !hover.is_changed()
+        && removed == 0
+        && dirty.is_empty()
+        && !dialogs.iter().any(|(_, _, cursor, _)| cursor.is_changed())
+    {
+        return;
+    }
+
+    for widget in &mut widgets {
+        let Some(owner) = widget.owner() else {
+            continue;
+        };
+        let Ok((_, dialog, cursor, style)) = dialogs.get(owner) else {
+            continue;
+        };
+        let opted_in = style.paints_widgets();
+        let state = widget.state(dialog, &cursor, &style, &hover, coverage);
+        let entity = widget.entity;
+        if opted_in && !state.live && widget.pressed {
+            commands.entity(entity).remove::<(Pressed, HeldBy)>();
+        }
+        let face = surface(entity, &looks.children, &looks.visuals);
+        let old = widget.painted.as_deref();
+        if !opted_in || old.is_none_or(|old| old.lit != state.lit) || style.is_changed() {
+            looks.paint_colors(face, widget.row, dialog, &style, state);
+        }
+        if !opted_in && old.is_none() {
+            continue;
+        }
+        if old == Some(&state) && !style.is_changed() && !preference_changed {
+            continue;
+        }
+        if !opted_in {
+            commands.entity(entity).remove::<PaintedWidget>();
+        } else if let Some(mut painted) = widget.painted {
+            painted.set_if_neq(state);
+        } else {
+            commands.entity(entity).insert(state);
+        }
+        if let Ok((outline, base)) = looks.outlines.get(face) {
+            paint_outline(commands.entity(face), outline, base, state.focus(&style));
+        }
+        if let Ok((transform, tween)) = looks.transforms.get_mut(face) {
+            clock.offset(
+                commands.entity(face),
+                transform,
+                tween,
+                style.motion,
+                state.offset(&style),
+                state.live,
+            );
+        }
+        if widget.row.is_none()
+            && let Ok(mut node) = looks.raised.get_mut(face)
+        {
+            node.paint(&mut commands, state.material(&style));
+        }
+    }
+}
+
+impl WidgetLooks<'_, '_> {
+    fn paint_colors(
+        &mut self,
+        face: Entity,
+        row: Option<&DialogRowNode>,
+        dialog: &Dialog,
+        style: &DialogStyle,
+        state: PaintedWidget,
+    ) {
+        let (background, ink) = if row.is_some() {
+            (style.row_background, style.row_text.color)
+        } else {
+            (style.button_background, style.button_text.color)
+        };
+        let flat = state.lit && style.focus_outline.is_none();
+        if let Ok(mut band) = self.bands.get_mut(face) {
+            let color = if flat {
                 style.lit_background
             } else {
-                style.button_background
+                background
             };
-            background.set_if_neq(BackgroundColor(color));
-            if let Some(lit_text) = style.lit_text {
-                let ink = if lit {
-                    lit_text
-                } else {
-                    style.button_text.color
-                };
-                paint_text(entity, ink, &children, &mut inks);
+            band.set_if_neq(BackgroundColor(color));
+        }
+        if let Some(lit) = style.lit_text
+            && row.is_none_or(|row| dialog.rows.get(row.row).is_some_and(|row| row.enabled))
+        {
+            paint_text(
+                face,
+                if flat { lit } else { ink },
+                &self.children,
+                &mut self.inks,
+            );
+        }
+    }
+}
+
+impl PaintedWidget {
+    fn focus(self, style: &DialogStyle) -> Option<&Outline> {
+        style.focus_outline.as_ref().filter(|_| self.focused)
+    }
+
+    fn offset(self, style: &DialogStyle) -> f32 {
+        if self.pressed {
+            style.motion.press_px
+        } else if self.hovered || self.focus(style).is_some() {
+            -style.motion.lift_px
+        } else {
+            0.0
+        }
+    }
+
+    fn material(self, style: &DialogStyle) -> &crate::Raised {
+        if self.pressed && style.button_pressed != Default::default() {
+            &style.button_pressed
+        } else if self.lit && style.button_lit != Default::default() {
+            &style.button_lit
+        } else {
+            &style.button_raised
+        }
+    }
+}
+
+pub(super) fn sample_entrances(
+    mut dialogs: Query<(Entity, &DialogStyle, &Tween, &mut BackgroundColor), With<Dialog>>,
+    mut panels: Query<(&ChildOf, &mut UiTransform), With<DialogPanel>>,
+    clock: MotionClock,
+    mut commands: Commands,
+) {
+    for (entity, style, tween, mut scrim) in &mut dialogs {
+        let (progress, done) = if style.motion.standard.is_zero() {
+            (1.0, true)
+        } else {
+            clock.entrance_progress(tween)
+        };
+        let backdrop = style.backdrop.with_alpha(style.backdrop.alpha() * progress);
+        scrim.set_if_neq(BackgroundColor(backdrop));
+        for (parent, mut panel) in &mut panels {
+            if parent.parent() == entity {
+                let mut pose = UiTransform::IDENTITY;
+                pose.translation.y = px(style.motion.rise_px * (1.0 - progress));
+                pose.scale = Vec2::splat(style.motion.scale_from.lerp(1.0, progress));
+                panel.set_if_neq(pose);
+                break;
             }
+        }
+        if done {
+            commands.entity(entity).remove::<Tween>();
         }
     }
 }
@@ -373,6 +632,465 @@ mod tests {
     use super::super::{DialogDefaults, DialogSystems};
     use super::*;
     use crate::plugin::SettingsOpen;
+
+    use crate::plugin::raised::tests::{
+        RaisedNodes, cancel, drag_end, lit_fixture, look_of, press, raised_fixture, raised_of,
+        release,
+    };
+    use bevy::ui::Pressed;
+
+    #[test]
+    fn raised_default_keeps_stock_nodes() {
+        let mut app = dialog_app();
+        spawn_with(&mut app, style_dialog(), DialogStyle::default());
+        tap(&mut app, KeyCode::Enter);
+        let mut nodes = rows_drawn(&mut app);
+        nodes.push(panel(&mut app));
+        nodes.push(answer(&mut app, true));
+        nodes.push(answer(&mut app, false));
+        for entity in nodes {
+            assert_eq!(raised_of(&app, entity), RaisedNodes::default());
+        }
+    }
+
+    #[test]
+    fn elevation_review_stock_dialog_preserves_caller_chrome_and_pose() {
+        let mut app = dialog_app();
+        spawn_with(&mut app, style_dialog(), DialogStyle::default());
+        tap(&mut app, KeyCode::Enter);
+        let hit = answer(&mut app, true);
+        let panel = panel(&mut app);
+        let labels = children(&app, hit);
+        let gradient = raised_fixture(8.).fill.unwrap();
+        let shadow = BoxShadow(raised_fixture(8.).shadows);
+        let pose = UiTransform::from_translation(Val2::px(4., 7.));
+        for entity in [panel, hit] {
+            app.world_mut().entity_mut(entity).insert((
+                shadow.clone(),
+                BackgroundGradient(vec![gradient.clone()]),
+                pose,
+            ));
+        }
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(children(&app, hit), labels);
+        assert_eq!(labels.len(), 1);
+        assert!(app.world().get::<Text>(labels[0]).is_some());
+        for entity in [panel, hit] {
+            assert_eq!(app.world().get::<BoxShadow>(entity), Some(&shadow));
+            assert_eq!(raised_of(&app, entity).fill.as_ref(), Some(&gradient));
+            assert_eq!(transform(&app, entity), pose);
+        }
+    }
+
+    #[test]
+    fn elevation_review_style_removal_restores_live_dialog_chrome() {
+        let mut app = dialog_app();
+        let stock = DialogStyle {
+            focus_outline: Some(Outline::new(px(1), px(2), Color::WHITE)),
+            ..default()
+        };
+        let root = spawn_with(&mut app, style_dialog(), stock.clone());
+        tap(&mut app, KeyCode::Enter);
+        let hit = answer(&mut app, true);
+        let panel_node = panel(&mut app);
+        let caller = BoxShadow(vec![bevy::ui::ShadowStyle::default()]);
+        for entity in [panel_node, hit] {
+            app.world_mut().entity_mut(entity).insert(caller.clone());
+        }
+        let raised = raised_fixture(8.);
+        app.world_mut().entity_mut(root).insert(DialogStyle {
+            raised: raised.clone(),
+            button_raised: raised.clone(),
+            ..stock.clone()
+        });
+        app.update();
+        for entity in [panel_node, hit] {
+            assert_eq!(raised_of(&app, entity), look_of(&raised));
+        }
+        app.world_mut().entity_mut(root).insert(stock);
+        app.update();
+        assert_eq!(panel(&mut app), panel_node);
+        assert_eq!(answer(&mut app, true), hit);
+        for entity in [panel_node, hit] {
+            assert_eq!(app.world().get::<BoxShadow>(entity), Some(&caller));
+            assert_eq!(raised_of(&app, entity).fill, None);
+        }
+    }
+
+    fn assert_only_ring(app: &mut App, ring: Outline, focused: Entity) {
+        let rings: Vec<_> = all::<Outline>(app)
+            .into_iter()
+            .filter(|&entity| app.world().get::<Outline>(entity) == Some(&ring))
+            .collect();
+        assert_eq!(rings, [focused]);
+    }
+
+    fn focus_style(ring: Outline) -> DialogStyle {
+        DialogStyle {
+            focus_outline: Some(ring),
+            motion: crate::Motion {
+                quick: std::time::Duration::from_millis(120),
+                lift_px: 2.,
+                press_px: 1.,
+                ..default()
+            },
+            ..default()
+        }
+    }
+
+    #[test]
+    fn disabled_deletable_row_shares_one_ring_with_the_delete_question() {
+        let mut app = dialog_app();
+        let ring = Outline::new(px(2), px(3), Color::WHITE);
+        let style = focus_style(ring);
+        let dim = style.dim;
+        let mut dialog = list_dialog(rows(2));
+        dialog.rows[1].enabled = false;
+        dialog.rows[1].delete = Some(question());
+        spawn_with(&mut app, dialog, style);
+        let first = rows_drawn(&mut app)[0];
+        let first_face = lift_face(&app, first);
+        assert_only_ring(&mut app, ring, first_face);
+
+        let assert_disabled = |app: &mut App, choice: Option<bool>| {
+            let row = rows_drawn(app)[1];
+            let face = lift_face(app, row);
+            let hit = choice.map_or(row, |yes| answer(app, yes));
+            assert_only_ring(app, ring, lift_face(app, hit));
+            assert_eq!(transform(app, face), UiTransform::IDENTITY);
+            assert!(app.world().get::<Tween>(face).is_none());
+            assert!(app.world().get::<Pressed>(row).is_none());
+            assert_eq!(
+                app.world()
+                    .get::<TextColor>(children(app, face)[0])
+                    .unwrap()
+                    .0,
+                dim
+            );
+        };
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_disabled(&mut app, None);
+        let row = rows_drawn(&mut app)[1];
+        super::super::tests::rest_on(&mut app, Some(row));
+        assert_disabled(&mut app, None);
+        press(&mut app, row, PointerButton::Primary);
+        assert_disabled(&mut app, None);
+        release(&mut app, row);
+        tap(&mut app, KeyCode::Delete);
+        assert_disabled(&mut app, Some(true));
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_disabled(&mut app, Some(false));
+        tap(&mut app, KeyCode::Enter);
+        assert_disabled(&mut app, None);
+    }
+
+    #[test]
+    fn elevation_review_confirmation_moves_one_focus_ring_between_row_and_answers() {
+        let mut app = dialog_app();
+        let ring = Outline::new(px(2), px(3), Color::WHITE);
+        spawn_with(&mut app, style_dialog(), focus_style(ring));
+        let assert_focus = |app: &mut App, choice: Option<bool>| {
+            let row = rows_drawn(app)[0];
+            let hit = choice.map_or(row, |yes| answer(app, yes));
+            let focused = lift_face(app, hit);
+            assert_only_ring(app, ring, focused);
+            step(app, 5);
+            assert_eq!(transform(app, focused).translation.y, px(-2));
+            if choice.is_some() {
+                assert_eq!(transform(app, lift_face(app, row)), UiTransform::IDENTITY);
+            }
+        };
+        assert_focus(&mut app, None);
+        tap(&mut app, KeyCode::Enter);
+        assert_focus(&mut app, Some(true));
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_focus(&mut app, Some(false));
+        tap(&mut app, KeyCode::Enter);
+        assert_focus(&mut app, None);
+    }
+
+    #[test]
+    fn elevation_review_delete_unlights_when_selection_loses_delete() {
+        let mut app = dialog_app();
+        let style = DialogStyle {
+            button_raised: raised_fixture(6.),
+            button_lit: lit_fixture(),
+            button_pressed: raised_fixture(3.),
+            motion: crate::Motion {
+                quick: std::time::Duration::from_millis(120),
+                lift_px: 2.,
+                press_px: 1.,
+                ..default()
+            },
+            ..default()
+        };
+        let root = spawn_with(&mut app, style_dialog(), style.clone());
+        let hit = all::<DialogDelete>(&mut app)[0];
+        let face = visual_child(&app, hit).unwrap_or(hit);
+        step(&mut app, 1);
+        super::super::tests::rest_on(&mut app, Some(hit));
+        step(&mut app, 4);
+        assert_eq!(raised_of(&app, face), look_of(&style.button_lit));
+        assert_eq!(transform(&app, face).translation.y, px(-2));
+        press(&mut app, hit, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(hit).is_some());
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(raised_of(&app, face), look_of(&style.button_raised));
+        assert_eq!(transform(&app, face), UiTransform::IDENTITY);
+        assert!(app.world().get::<Pressed>(hit).is_none());
+        super::super::tests::click(&mut app, hit);
+        app.update();
+        assert!(
+            app.world()
+                .get::<DialogCursor>(root)
+                .unwrap()
+                .asking()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn dialog_style_raised_reaches_panel_and_buttons() {
+        let style = DialogStyle {
+            raised: raised_fixture(9.),
+            button_raised: raised_fixture(6.),
+            button_lit: lit_fixture(),
+            ..themed_style()
+        };
+        let mut app = dialog_app();
+        spawn_with(&mut app, style_dialog(), style.clone());
+        tap(&mut app, KeyCode::Enter);
+        let panel = panel(&mut app);
+        assert_eq!(raised_of(&app, panel), look_of(&style.raised));
+        let yes = answer(&mut app, true);
+        let no = answer(&mut app, false);
+        assert_eq!(raised_of(&app, yes), look_of(&style.button_lit));
+        assert_eq!(raised_of(&app, no), look_of(&style.button_raised));
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(raised_of(&app, yes), look_of(&style.button_raised));
+        assert_eq!(raised_of(&app, no), look_of(&style.button_lit));
+    }
+
+    #[test]
+    fn dialog_style_raised_explicit_beats_resource() {
+        let mut app = dialog_app();
+        let style = DialogStyle {
+            raised: raised_fixture(9.),
+            ..default()
+        };
+        app.insert_resource(DialogDefaults(style.clone()));
+        let root = spawn_with(&mut app, style_dialog(), DialogStyle::default());
+        let stock = panel(&mut app);
+        assert_eq!(raised_of(&app, stock), RaisedNodes::default());
+        app.world_mut().entity_mut(root).insert(style.clone());
+        app.update();
+        let restyled = panel(&mut app);
+        assert_eq!(raised_of(&app, restyled), look_of(&style.raised));
+    }
+
+    #[test]
+    fn pressed_button_wears_the_pressed_look() {
+        let mut app = dialog_app();
+        let style = DialogStyle {
+            button_raised: raised_fixture(6.),
+            button_lit: lit_fixture(),
+            button_pressed: raised_fixture(3.),
+            ..default()
+        };
+        let root = spawn_with(&mut app, style_dialog(), style.clone());
+        let delete = all::<DialogDelete>(&mut app)[0];
+        press(&mut app, delete, PointerButton::Primary);
+        assert_eq!(raised_of(&app, delete), look_of(&style.button_pressed));
+        release(&mut app, delete);
+        tap(&mut app, KeyCode::Enter);
+        for (yes, rest) in [(true, &style.button_lit), (false, &style.button_raised)] {
+            let entity = answer(&mut app, yes);
+            press(&mut app, entity, PointerButton::Secondary);
+            assert!(app.world().get::<Pressed>(entity).is_none());
+            for clear in [release, cancel, drag_end] {
+                press(&mut app, entity, PointerButton::Primary);
+                assert!(app.world().get::<Pressed>(entity).is_some());
+                assert_eq!(raised_of(&app, entity), look_of(&style.button_pressed));
+                clear(&mut app, entity);
+                assert!(app.world().get::<Pressed>(entity).is_none());
+                assert_eq!(raised_of(&app, entity), look_of(rest));
+            }
+        }
+        let yes = answer(&mut app, true);
+        let cover = spawn_with(
+            &mut app,
+            Dialog::default(),
+            DialogStyle {
+                z: style.z + 1,
+                ..default()
+            },
+        );
+        press(&mut app, yes, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(yes).is_none());
+        app.world_mut().despawn(cover);
+        app.world_mut()
+            .entity_mut(root)
+            .insert(DialogStyle::default());
+        app.update();
+        let yes = answer(&mut app, true);
+        press(&mut app, yes, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(yes).is_none());
+        super::super::tests::click(&mut app, yes);
+        app.update();
+        assert_eq!(super::super::tests::chosen(&app).len(), 1);
+    }
+
+    fn step(app: &mut App, times: usize) {
+        use bevy::time::TimeUpdateStrategy;
+        let delta = std::time::Duration::from_millis(30);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(delta));
+        for _ in 0..times {
+            app.update();
+            assert_eq!(app.world().resource::<Time<Real>>().delta(), delta);
+        }
+    }
+
+    fn entrance() -> DialogStyle {
+        DialogStyle {
+            backdrop: Color::BLACK.with_alpha(0.55),
+            motion: crate::Motion {
+                standard: std::time::Duration::from_millis(180),
+                rise_px: 12.,
+                scale_from: 0.96,
+                ease: [Vec2::new(0.2, 0.7), Vec2::new(0.3, 1.)],
+                ..default()
+            },
+            ..default()
+        }
+    }
+
+    fn arm(app: &mut App, style: DialogStyle) -> (Entity, Entity) {
+        let root = app.world_mut().spawn((style_dialog(), style)).id();
+        step(app, 1);
+        (root, children(app, root)[0])
+    }
+
+    fn transform(app: &App, entity: Entity) -> UiTransform {
+        *app.world().get::<UiTransform>(entity).unwrap()
+    }
+
+    #[test]
+    fn motion_default_is_instant_and_still() {
+        let mut app = dialog_app();
+        let style = DialogStyle {
+            backdrop: Color::BLACK.with_alpha(0.55),
+            ..default()
+        };
+        let (root, panel) = arm(&mut app, style);
+        assert_eq!(background(&app, root).alpha(), 0.55);
+        assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        step(&mut app, 10);
+        assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        assert!(
+            app.world()
+                .get::<crate::plugin::motion::Tween>(root)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn dialog_motion_rises_and_scales_to_rest() {
+        let mut app = dialog_app();
+        let (root, panel) = arm(&mut app, entrance());
+        assert_eq!(background(&app, root).alpha(), 0.);
+        assert_eq!(transform(&app, root), UiTransform::IDENTITY);
+        assert_eq!(transform(&app, panel).translation.y, px(12));
+        assert_eq!(transform(&app, panel).scale, Vec2::splat(0.96));
+        step(&mut app, 3);
+        assert!((0.275..0.55).contains(&background(&app, root).alpha()));
+        let Val::Px(y) = transform(&app, panel).translation.y else {
+            panic!("expected pixels")
+        };
+        assert!(y > 0. && y < 12.);
+        assert!((0.96..1.).contains(&transform(&app, panel).scale.x));
+        step(&mut app, 3);
+        assert_eq!(background(&app, root).alpha(), 0.55);
+        assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        assert!(
+            app.world()
+                .get::<crate::plugin::motion::Tween>(root)
+                .is_none()
+        );
+        app.world_mut().get_mut::<Dialog>(root).unwrap().title = "New title".into();
+        step(&mut app, 1);
+        assert_eq!(
+            transform(&app, children(&app, root)[0]),
+            UiTransform::IDENTITY
+        );
+        assert_eq!(background(&app, root).alpha(), 0.55);
+    }
+
+    #[test]
+    fn reduce_motion_makes_the_dialog_instant() {
+        let mut app = dialog_app();
+        for (setting, forced) in [(true, false), (false, true)] {
+            app.insert_resource(crate::ReduceMotion { setting, forced });
+            let (root, panel) = arm(&mut app, entrance());
+            assert_eq!(background(&app, root).alpha(), 0.55);
+            assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        }
+    }
+
+    #[test]
+    fn reduce_motion_finishes_a_tween_in_progress() {
+        let mut app = dialog_app();
+        let (root, panel) = arm(&mut app, entrance());
+        step(&mut app, 3);
+        app.world_mut()
+            .resource_mut::<crate::ReduceMotion>()
+            .setting = true;
+        step(&mut app, 1);
+        assert_eq!(background(&app, root).alpha(), 0.55);
+        assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        assert!(
+            app.world()
+                .get::<crate::plugin::motion::Tween>(root)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn button_lift_ignores_covered_and_disabled_dialog_widgets() {
+        use bevy::picking::{hover::HoverMap, pointer::PointerId};
+        let mut app = dialog_app();
+        let mut style = entrance();
+        style.motion.quick = std::time::Duration::from_millis(120);
+        style.motion.lift_px = 2.;
+        spawn_with(&mut app, style_dialog(), style.clone());
+        tap(&mut app, KeyCode::Enter);
+        let entity = answer(&mut app, true);
+        let face = lift_face(&app, entity);
+        app.world_mut()
+            .resource_mut::<HoverMap>()
+            .entry(PointerId::Mouse)
+            .or_default()
+            .insert(entity, crate::plugin::raised::tests::hit());
+        let cover = spawn_with(
+            &mut app,
+            Dialog::default(),
+            DialogStyle {
+                z: style.z + 1,
+                ..default()
+            },
+        );
+        step(&mut app, 4);
+        assert_eq!(transform(&app, face), UiTransform::IDENTITY);
+        app.world_mut().despawn(cover);
+        step(&mut app, 1);
+        step(&mut app, 4);
+        assert_eq!(transform(&app, face).translation.y, px(-2));
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(InteractionDisabled);
+        step(&mut app, 1);
+        assert_eq!(transform(&app, face), UiTransform::IDENTITY);
+    }
 
     /// A style with a delete button, the names in a column and the hint under
     /// the list.
@@ -422,6 +1140,16 @@ mod tests {
     fn children(app: &App, entity: Entity) -> Vec<Entity> {
         let children = app.world().get::<Children>(entity);
         children.map_or_else(Vec::new, |children| children.to_vec())
+    }
+
+    fn visual_child(app: &App, hit: Entity) -> Option<Entity> {
+        children(app, hit)
+            .into_iter()
+            .find(|&child| app.world().get::<LiftVisual>(child).is_some())
+    }
+
+    fn lift_face(app: &App, hit: Entity) -> Entity {
+        visual_child(app, hit).expect("motion widget has a visual child")
     }
 
     fn panel(app: &mut App) -> Entity {

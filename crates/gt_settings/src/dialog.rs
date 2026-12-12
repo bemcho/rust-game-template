@@ -304,8 +304,12 @@ impl DialogState {
         Some(DialogChoice::Row(self.lit))
     }
 
+    pub(crate) fn can_delete(&self, rows: &[DialogRow]) -> bool {
+        self.asking.is_none() && rows.get(self.lit).is_some_and(|row| row.delete.is_some())
+    }
+
     fn ask_delete(&mut self, rows: &[DialogRow]) {
-        if rows.get(self.lit).is_some_and(|row| row.delete.is_some()) {
+        if self.can_delete(rows) {
             self.ask(Asked::Delete);
         }
     }
@@ -608,13 +612,15 @@ mod tests {
             delete: Some(question()),
             ..plain("a")
         };
-        let rows = [disabled];
+        let rows = [plain("first"), disabled];
         let mut state = DialogState::default();
+        key(&mut state, &rows, MenuKey::Down);
+        assert_eq!(state.lit(), 1);
         assert_eq!(key(&mut state, &rows, MenuKey::Confirm), None);
-        assert_eq!(feed(&mut state, &rows, Column, DialogInput::Click(0)), None);
-        assert_eq!(state, DialogState::default());
+        assert_eq!(feed(&mut state, &rows, Column, DialogInput::Click(1)), None);
+        assert_eq!(state, DialogState::at(1));
         key(&mut state, &rows, MenuKey::Delete);
-        assert_eq!(state.asking(), Some((0, Asked::Delete)));
+        assert_eq!(state.asking(), Some((1, Asked::Delete)));
     }
 
     #[test]

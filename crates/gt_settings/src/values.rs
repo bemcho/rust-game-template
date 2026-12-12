@@ -129,6 +129,7 @@ pub(crate) struct Schema {
 #[derive(Clone)]
 pub(crate) struct Values {
     pub display: DisplaySettings,
+    pub reduce_motion: Option<bool>,
     /// Master first, then the schema's channels in its order.
     pub volumes: Vec<(String, f32)>,
     /// An index into the schema's presets.
@@ -171,6 +172,9 @@ impl Values {
             entry("display.size", self.display.size.to_string()),
             entry("display.vsync", switch_text(self.display.vsync)),
         ];
+        if let Some(reduce) = self.reduce_motion {
+            entries.push(entry("display.reduce_motion", switch_text(reduce)));
+        }
         entries.extend(
             self.volumes
                 .iter()
@@ -255,6 +259,7 @@ impl Values {
         volumes.extend(schema.channels.iter().map(|name| (name.clone(), 1.0)));
         Self {
             display: schema.defaults.display,
+            reduce_motion: None,
             volumes,
             preset: schema.defaults.preset,
             keys: Vec::new(),
@@ -278,6 +283,11 @@ impl Values {
                 size.to_string()
             }),
             "display.vsync" => set(&mut self.display.vsync, parse_switch(value), switch_text),
+            "display.reduce_motion" => set(
+                &mut self.reduce_motion,
+                parse_switch(value).map(Some),
+                |value| switch_text(value.unwrap_or(false)),
+            ),
             "graphics.preset" => {
                 let found = schema.presets.iter().position(|label| label == value);
                 set(&mut self.preset, found.ok_or("not a preset"), |preset| {
@@ -439,6 +449,33 @@ game.language = en
         assert_eq!(values.game, entries(&[("language", "en")]));
         assert!(values.other.is_empty(), "{:?}", values.other);
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn motion_preference_round_trips_and_an_absent_key_stays_absent() {
+        let key = "display.reduce_motion";
+        for (text, expected) in [("on", Some(true)), ("off", Some(false)), ("maybe", None)] {
+            let (values, warnings) = read(&[(key, text)]);
+            assert_eq!(values.reduce_motion, expected);
+            let saved = values.to_entries(&schema(), &[]);
+            assert_eq!(
+                saved
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.as_str()),
+                expected.map(|_| text)
+            );
+            assert_eq!(warnings.len(), usize::from(expected.is_none()));
+        }
+        let (values, warnings) = read(&[]);
+        assert!(warnings.is_empty());
+        assert_eq!(values.reduce_motion, None);
+        assert!(
+            values
+                .to_entries(&schema(), &[])
+                .iter()
+                .all(|(name, _)| name != key)
+        );
     }
 
     #[test]

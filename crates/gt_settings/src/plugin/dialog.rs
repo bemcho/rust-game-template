@@ -13,13 +13,17 @@ use bevy::ecs::schedule::common_conditions::any_with_component;
 use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
+use bevy::ui::{InteractionDisabled, Pressed};
 
-use draw::{Drawn, draw_dialogs, hide_dialogs, light_dialogs};
+use draw::{Drawn, draw_dialogs, hide_dialogs, paint_raised, sample_entrances};
 
-use super::hover::{self, HoverSystems, WidgetHover};
+use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
 use super::keys::menu_keys;
+use super::motion::{Motion, MotionClock};
+use super::raised::HeldBy;
 use super::screen::stop_pointer_events;
 use super::{HoverItem, MenuMoved, SettingsOpen, WidgetMoved, WidgetSystems};
+use crate::Raised;
 use crate::dialog::{DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuMove};
 
 /// What a game has of the dialogs: add it beside the settings plugin. No dialog
@@ -33,6 +37,7 @@ impl Plugin for DialogPlugin {
             .add_message::<MenuMoved>()
             .add_message::<WidgetMoved>()
             .init_resource::<DialogDefaults>()
+            .init_resource::<super::ReduceMotion>()
             .init_resource::<DialogInputs>()
             .configure_sets(
                 Update,
@@ -53,7 +58,7 @@ impl Plugin for DialogPlugin {
                     run_dialogs
                         .in_set(DialogSystems::Input)
                         .in_set(WidgetSystems::Moved),
-                    (open_dialogs, draw_dialogs, light_dialogs)
+                    (open_dialogs, draw_dialogs, paint_raised, sample_entrances)
                         .chain()
                         .in_set(DialogSystems::Draw),
                 ),
@@ -69,7 +74,8 @@ impl Plugin for DialogPlugin {
             .add_observer(hover_delete)
             .add_observer(click_row)
             .add_observer(click_answer)
-            .add_observer(click_delete);
+            .add_observer(click_delete)
+            .add_observer(note_press);
     }
 }
 
@@ -142,8 +148,17 @@ pub struct TextLook {
     pub layout: TextLayout,
 }
 
+impl PartialEq for TextLook {
+    fn eq(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.color == other.color
+            && self.layout.justify == other.layout.justify
+            && self.layout.linebreak == other.layout.linebreak
+    }
+}
+
 /// How a dialog looks. The defaults are neutral, as the settings screen's.
-#[derive(Component, Clone, Debug)]
+#[derive(Component, Clone, Debug, PartialEq)]
 pub struct DialogStyle {
     /// The dialog with the highest `z` has the keys and the pointer: give
     /// dialogs that may be open together different values.
@@ -154,6 +169,8 @@ pub struct DialogStyle {
     pub panel: Node,
     pub panel_border: Color,
     pub panel_background: Color,
+    pub raised: Raised,
+    pub motion: Motion,
     /// `None` is Bevy's default font.
     pub font: Option<Handle<Font>>,
     /// The title font. Falls back to the body font when absent.
@@ -183,10 +200,17 @@ pub struct DialogStyle {
     pub name: Option<Node>,
     /// The row of buttons under the list.
     pub buttons: Node,
+    /// Layout of the answers and Delete. Their idle material is `button_raised`.
     pub button: Node,
     pub button_border: Color,
     pub button_background: Color,
     pub button_text: TextLook,
+    pub button_raised: Raised,
+    pub button_lit: Raised,
+    /// Held material for either answer and Delete. Empty keeps the unpressed look.
+    pub button_pressed: Raised,
+    /// Replaces the flat highlight on the selected row or answer.
+    pub focus_outline: Option<Outline>,
 }
 
 #[derive(Component, Default)]
@@ -237,6 +261,16 @@ fn resolve_dialog_defaults(mut world: DeferredWorld, HookContext { entity, .. }:
     }
 }
 
+impl DialogStyle {
+    fn paints_widgets(&self) -> bool {
+        self.motion.moves_widgets()
+            || self.button_raised != Raised::default()
+            || self.button_lit != Raised::default()
+            || self.button_pressed != Raised::default()
+            || self.focus_outline.is_some()
+    }
+}
+
 impl Default for DialogStyle {
     fn default() -> Self {
         let text = Color::srgb(0.88, 0.88, 0.88);
@@ -259,6 +293,8 @@ impl Default for DialogStyle {
             },
             panel_border: dim,
             panel_background: Color::srgba(0.08, 0.08, 0.1, 0.99),
+            raised: Raised::default(),
+            motion: Motion::default(),
             font: None,
             heading_font: None,
             button_font: None,
@@ -297,6 +333,10 @@ impl Default for DialogStyle {
             button_border: dim,
             button_background: Color::NONE,
             button_text: look(20.0, text),
+            button_raised: Raised::default(),
+            button_lit: Raised::default(),
+            button_pressed: Raised::default(),
+            focus_outline: None,
         }
     }
 }
@@ -460,6 +500,56 @@ fn click_delete(
     }
 }
 
+type PressTargets = (
+    Option<&'static DialogAnswer>,
+    Option<&'static DialogDelete>,
+    Option<&'static CursorHover>,
+    Option<&'static super::Hoverable>,
+);
+
+fn note_press(
+    mut press: On<PointerPress>,
+    buttons: Query<PressTargets, Without<InteractionDisabled>>,
+    dialogs: Query<(Entity, &Dialog, &DialogCursor, &DialogStyle)>,
+    settings: Option<Res<SettingsOpen>>,
+    mut commands: Commands,
+) {
+    if press.button != PointerButton::Primary || settings.is_some() {
+        return;
+    }
+    let Ok((answer, delete, cursor_hover, hoverable)) = buttons.get(press.entity) else {
+        return;
+    };
+    let Some(owner) = answer
+        .map(|a| a.dialog)
+        .or_else(|| delete.map(|d| d.dialog))
+    else {
+        return;
+    };
+    let item = hoverable
+        .copied()
+        .or_else(|| cursor_hover.map(|item| item.0));
+    let Ok((_, dialog, cursor, style)) = dialogs.get(owner) else {
+        return;
+    };
+    let can_delete = delete.is_none() || cursor.0.can_delete(&dialog.rows);
+    if ((style.motion.moves_widgets() && style.motion.press_px != 0.0)
+        || style.button_pressed != Raised::default())
+        && can_delete
+        && item.is_some_and(|item| item.live)
+        && top_dialog(
+            dialogs
+                .iter()
+                .map(|(entity, _, _, style)| (entity, style.z)),
+        ) == Some(owner)
+    {
+        press.propagate(false);
+        commands
+            .entity(press.entity)
+            .insert((Pressed, HeldBy(press.pointer.id)));
+    }
+}
+
 /// Queues the menu keys of the frame for the top dialog.
 fn read_dialog_keys(
     keys: Res<ButtonInput<KeyCode>>,
@@ -498,7 +588,12 @@ fn run_dialogs(
         let (input, entry) = match input {
             QueuedInput::Menu(input, entry) => (input, entry),
             QueuedInput::HoverDelete(widget) => {
-                if widget_active && cursor.asking().is_none() {
+                if widget_active
+                    && cursor.asking().is_none()
+                    && styles.get(dialog).is_ok_and(|(_, style)| {
+                        !style.paints_widgets() || cursor.0.can_delete(&content.rows)
+                    })
+                {
                     widgets.write(WidgetMoved {
                         widget,
                         kind: MenuMove::Hover,
@@ -558,6 +653,7 @@ fn open_dialogs(
     mut commands: Commands,
     dialogs: Query<(Entity, Ref<DialogStyle>), With<Dialog>>,
     added: Query<(), Added<Dialog>>,
+    clock: MotionClock,
 ) {
     for (dialog, style) in &dialogs {
         if !style.is_changed() {
@@ -577,6 +673,9 @@ fn open_dialogs(
             BackgroundColor(style.backdrop),
         ));
         if added.contains(dialog) {
+            if let Some(tween) = clock.entrance(style.motion) {
+                root.insert(tween);
+            }
             stop_pointer_events(&mut root);
         }
     }
@@ -678,7 +777,7 @@ pub(super) mod tests {
             .lit()
     }
 
-    fn chosen(app: &App) -> Vec<DialogChoice> {
+    pub(super) fn chosen(app: &App) -> Vec<DialogChoice> {
         app.world().resource::<Chosen>().0.clone()
     }
 
@@ -1131,7 +1230,7 @@ pub(super) mod tests {
     }
 
     /// The hover map says the pointer rests on `entity` (or on nothing).
-    fn rest_on(app: &mut App, entity: Option<Entity>) {
+    pub(super) fn rest_on(app: &mut App, entity: Option<Entity>) {
         let mut map = app.world_mut().resource_mut::<HoverMap>();
         map.clear();
         if let Some(entity) = entity {

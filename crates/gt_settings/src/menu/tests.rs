@@ -34,6 +34,7 @@ fn table() -> BindingTable<u8, char> {
 fn values() -> Values {
     Values {
         display: DisplaySettings::default(),
+        reduce_motion: None,
         volumes: vec![("master".into(), 0.8), ("music".into(), 0.6)],
         preset: 0,
         keys: Vec::new(),
@@ -64,6 +65,7 @@ fn open_with_game_rows(
         values,
         table,
         MenuChoices {
+            reduce_motion_row: false,
             channels: &channels,
             presets: &presets,
             display: choices,
@@ -877,6 +879,7 @@ fn the_texts_can_be_replaced() {
         &values(),
         &table(),
         MenuChoices {
+            reduce_motion_row: false,
             channels: &channels,
             presets: &["Auto".to_owned()],
             display: choices,

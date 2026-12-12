@@ -19,7 +19,7 @@ use crate::stack::pointer_is_worlds;
 pub use keep_clear::{
     Floating, KeepClear, KeepClearPlugin, KeepClearSystems, clear_of, text_bounds,
 };
-pub use notice::{Notice, NoticeStyle};
+pub use notice::{Notice, NoticeMotion, NoticeStyle, NoticeSystems};
 
 /// Keeps [`WorldInput`] up to date and times the [`Notice`]s. It needs Bevy's
 /// picking, with window picking, for the pointer and input focus for the keys;

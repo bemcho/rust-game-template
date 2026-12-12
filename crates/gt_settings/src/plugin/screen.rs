@@ -11,12 +11,16 @@ use bevy::input::mouse::MouseScrollPixelsPerLine;
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus, InputFocusSystems};
 use bevy::prelude::*;
-use bevy::ui::{FocusPolicy, UiGlobalTransform, UiSystems};
+use bevy::ui::{FocusPolicy, InteractionDisabled, Pressed, UiGlobalTransform, UiSystems};
 use bevy::window::{Monitor, OnMonitor, PrimaryMonitor, PrimaryWindow};
 
 use super::dialog::DialogSystems;
 use super::display::window_monitor;
 use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
+use super::motion::{Motion, MotionClock, Tween};
+use super::raised::{
+    HeldBy, LiftVisual, OutlineBase, Raised, RaisedNode, lift_content, paint_outline, surface,
+};
 use super::{
     ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, HoverItem, Hoverable,
     KeepDisplay, MenuMoved, OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay,
@@ -38,7 +42,7 @@ const BAND_ALPHA: f32 = 0.06;
 const TAB_UNDERLINE: f32 = 3.0;
 
 /// Every text the built-in screen shows. The defaults are neutral English.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScreenTexts {
     pub display: String,
     pub audio: String,
@@ -49,6 +53,7 @@ pub struct ScreenTexts {
     pub mode: String,
     pub resolution: String,
     pub vsync: String,
+    pub reduce_motion: String,
     pub preset: String,
     /// The resolution of a borderless window.
     pub monitor: String,
@@ -85,6 +90,7 @@ impl Default for ScreenTexts {
             mode: "Mode".into(),
             resolution: "Resolution".into(),
             vsync: "VSync".into(),
+            reduce_motion: "Reduce motion".into(),
             preset: "Preset".into(),
             monitor: "Monitor".into(),
             on: "on".into(),
@@ -113,6 +119,7 @@ impl ScreenTexts {
             mode: self.mode.clone(),
             resolution: self.resolution.clone(),
             vsync: self.vsync.clone(),
+            reduce_motion: self.reduce_motion.clone(),
             master: self.master.clone(),
             preset: self.preset.clone(),
             reset_all: self.reset_all.clone(),
@@ -142,7 +149,7 @@ impl ScreenTexts {
 }
 
 /// How the built-in settings screen looks, and what it says.
-#[derive(Resource, Clone, Debug)]
+#[derive(Resource, Clone, Debug, PartialEq)]
 pub struct ScreenStyle {
     /// `None` is Bevy's default font (its `default_font` feature).
     pub font: Option<Handle<Font>>,
@@ -161,9 +168,26 @@ pub struct ScreenStyle {
     pub panel_border: Color,
     /// In logical pixels.
     pub panel_border_width: f32,
-    /// Persistent fill for Apply and Keep. `None` uses the ordinary row style.
+    pub motion: Motion,
+    pub raised: Raised,
+    /// Layout of the closing actions. The default uses the stock row layout.
+    pub button_node: Node,
+    /// Idle material for secondary actions, including Back and clickable tabs.
+    pub button: Raised,
+    /// Idle material for Apply and Keep.
+    pub button_primary: Raised,
+    pub button_hover: Option<Raised>,
+    pub button_primary_hover: Option<Raised>,
+    /// Held material for both roles unless `button_primary_pressed` overrides it.
+    /// An empty material falls back to the unpressed look.
+    pub button_pressed: Raised,
+    pub button_primary_pressed: Option<Raised>,
+    /// Opt in to an outline for keyboard focus in place of the selected row band and ink.
+    pub focus_outline: Option<Outline>,
+    /// Flat fill for Apply and Keep. Setting it selects `on_accent` ink even
+    /// when a primary gradient supplies the visible face.
     pub button_background: Option<Color>,
-    /// Text on `button_background`.
+    /// Apply and Keep ink when `button_background` is set.
     pub on_accent: Color,
     pub text: Color,
     /// The selected row and tab: their text, the row's faint band and the
@@ -187,6 +211,16 @@ impl Default for ScreenStyle {
             panel: Color::srgba(0.08, 0.08, 0.1, 0.99),
             panel_border: Color::NONE,
             panel_border_width: 0.0,
+            motion: Motion::default(),
+            raised: Raised::default(),
+            button_node: Node::default(),
+            button: Raised::default(),
+            button_primary: Raised::default(),
+            button_hover: None,
+            button_primary_hover: None,
+            button_pressed: Raised::default(),
+            button_primary_pressed: None,
+            focus_outline: None,
             button_background: None,
             on_accent: Color::srgb(1.0, 0.8, 0.35),
             text: Color::srgb(0.88, 0.88, 0.88),
@@ -194,6 +228,48 @@ impl Default for ScreenStyle {
             dim: Color::srgb(0.55, 0.55, 0.6),
             texts: ScreenTexts::default(),
         }
+    }
+}
+
+impl ScreenStyle {
+    fn styles_tabs(&self) -> bool {
+        self.secondary_chrome() || self.motion.moves_widgets()
+    }
+
+    fn secondary_chrome(&self) -> bool {
+        self.button != Raised::default()
+            || self.button_hover.is_some()
+            || self.button_pressed != Raised::default()
+    }
+
+    fn paints_widgets(&self) -> bool {
+        self.motion.moves_widgets()
+            || self.secondary_chrome()
+            || self.button_primary != Raised::default()
+            || self.button_primary_hover.is_some()
+            || self.button_primary_pressed.is_some()
+            || self.focus_outline.is_some()
+    }
+
+    fn same_tree(&self, new: &Self) -> bool {
+        if self.motion.moves_widgets() != new.motion.moves_widgets()
+            || self.secondary_chrome() != new.secondary_chrome()
+        {
+            return false;
+        }
+        let mut old = self.clone();
+        old.motion = new.motion;
+        old.focus_outline = new.focus_outline;
+        old.raised.clone_from(&new.raised);
+        old.button.clone_from(&new.button);
+        old.button_primary.clone_from(&new.button_primary);
+        old.button_hover.clone_from(&new.button_hover);
+        old.button_primary_hover
+            .clone_from(&new.button_primary_hover);
+        old.button_pressed.clone_from(&new.button_pressed);
+        old.button_primary_pressed
+            .clone_from(&new.button_primary_pressed);
+        old == *new
     }
 }
 
@@ -238,6 +314,10 @@ struct Screen<A: Send + Sync + 'static> {
     /// The line under the rows.
     note: Entity,
     drawn_note: Option<Note>,
+    #[cfg(test)]
+    note_builds: std::sync::atomic::AtomicUsize,
+    drawn_rows: Option<DrawnRows>,
+    drawn_style: ScreenStyle,
     /// The active tab's scrolling viewport, whose offset survives redraws.
     viewport: Option<(Tab, Entity)>,
     /// A keyboard input (not mouse hover or wheel) wants its row in view.
@@ -246,6 +326,7 @@ struct Screen<A: Send + Sync + 'static> {
     just_opened: bool,
     /// False while a layer over the screen holds the input focus.
     has_keys: bool,
+    focus_visible: bool,
     capture: Option<CaptureStart>,
     /// Pointer inputs in the order the observers received them.
     pointer: Vec<ScreenInput>,
@@ -257,6 +338,7 @@ struct Screen<A: Send + Sync + 'static> {
 /// The messages the screen sends.
 #[derive(SystemParam)]
 struct Outbox<'w, A: Send + Sync + 'static> {
+    reduce_motion: MessageWriter<'w, super::SetReduceMotion>,
     volume: MessageWriter<'w, SetVolume>,
     display: MessageWriter<'w, SetDisplay>,
     preset: MessageWriter<'w, SetPreset>,
@@ -299,6 +381,9 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
             Effect::SetVolume { channel, value } => {
                 self.volume.write(SetVolume { channel, value });
             }
+            Effect::SetReduceMotion(value) => {
+                self.reduce_motion.write(super::SetReduceMotion(value));
+            }
             Effect::SetDisplay(display) => {
                 self.display.write(SetDisplay(display));
             }
@@ -326,10 +411,19 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
 }
 
 /// Adds the screen for the game's actions `A`.
-pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: ScreenStyle) {
+#[derive(Resource)]
+struct ShowReduceMotion(bool);
+
+pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
+    app: &mut App,
+    style: ScreenStyle,
+    reduce_motion_row: bool,
+) {
     hover::ensure(app);
     app.insert_resource(style)
+        .insert_resource(ShowReduceMotion(reduce_motion_row))
         .add_observer(note_click::<A>)
+        .add_observer(note_press::<A>)
         .add_observer(note_hover::<A>)
         .add_observer(close_screen::<A>)
         .add_systems(
@@ -349,6 +443,7 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: Sc
                     run_screen::<A>.in_set(WidgetSystems::Moved),
                     draw_screen::<A>,
                     light_hover::<A>,
+                    apply_pressed_look::<A>,
                 )
                     .chain()
                     .after(open_screen::<A>),
@@ -360,7 +455,11 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(app: &mut App, style: Sc
 fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     mut requests: MessageReader<OpenSettings>,
     screen: Option<Res<Screen<A>>>,
-    (settings, pending): (Res<Settings>, Option<Res<PendingDisplay>>),
+    (settings, pending, reduce_motion): (
+        Res<Settings>,
+        Option<Res<PendingDisplay>>,
+        Res<ShowReduceMotion>,
+    ),
     (bindings, style, game_rows): (Res<Bindings<A>>, Res<ScreenStyle>, Res<GameRows>),
     monitor: WindowMonitor,
     mut focus: Option<ResMut<InputFocus>>,
@@ -382,6 +481,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
             presets: &presets,
             display: choices,
             game_rows: &game_rows.0,
+            reduce_motion_row: reduce_motion.0,
         },
         |binding: &Binding| display_name(*binding),
         texts.menu_texts(),
@@ -402,10 +502,15 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         body,
         note,
         drawn_note: None,
+        #[cfg(test)]
+        note_builds: default(),
+        drawn_rows: None,
+        drawn_style: (*style).clone(),
         viewport: None,
         reveal_selected: false,
         just_opened: true,
         has_keys: true,
+        focus_visible: true,
         capture: None,
         pointer: Vec::new(),
         confirming: false,
@@ -454,6 +559,39 @@ fn note_click<A: Send + Sync + 'static>(
             target,
             hoverable.is_none_or(|item| item.live),
         ));
+    }
+}
+
+type PressTargets = (
+    Option<&'static ActionLook>,
+    Option<&'static CursorHover>,
+    Option<&'static Hoverable>,
+);
+
+fn note_press<A: Send + Sync + 'static>(
+    mut press: On<PointerPress>,
+    targets: Query<PressTargets, (With<Target>, Without<InteractionDisabled>)>,
+    screen: Option<Res<Screen<A>>>,
+    style: Res<ScreenStyle>,
+    mut commands: Commands,
+) {
+    let Ok((Some(action), cursor, item)) = targets.get(press.entity) else {
+        return;
+    };
+    let Some(screen) = screen else { return };
+    let item = item.copied().or_else(|| cursor.map(|cursor| cursor.0));
+    if press.button == PointerButton::Primary
+        && screen.has_keys
+        && screen.capture.is_none()
+        && !screen.just_opened
+        && item.is_some_and(|item| item.live && item.owner == screen.root)
+        && ((style.motion.moves_widgets() && style.motion.press_px != 0.0)
+            || action.pressed_look(&style) != &Raised::default())
+    {
+        press.propagate(false);
+        commands
+            .entity(press.entity)
+            .insert((Pressed, HeldBy(press.pointer.id)));
     }
 }
 
@@ -558,6 +696,7 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         let Some(row) = target.row() else {
             continue;
         };
+        screen.focus_visible = false;
         let before = screen.menu.focus();
         screen.menu.input(MenuInput::Select(row));
         let after = screen.menu.focus();
@@ -610,6 +749,7 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
             continue;
         }
         let mut accepted = false;
+        screen.focus_visible = matches!(input, ScreenInput::Key(_));
         for input in [Some(first), next].into_iter().flatten() {
             screen.redraw = true;
             screen.reveal_selected |= matches!(input, MenuInput::Tab(_) | MenuInput::Row(_));
@@ -824,8 +964,7 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         tab: screen.menu.tab(),
         confirming: screen.confirming,
     };
-    let note = note(&screen, &style, pending.as_deref());
-    if style.is_changed() || screen.drawn_note.as_ref() != Some(&note) {
+    if let Some(note) = changed_note(&screen, &style, pending.as_deref(), style.is_changed()) {
         if let Ok((mut text, mut font, mut color)) = texts.get_mut(screen.note) {
             font.set_if_neq(text_font(&style, None));
             color.set_if_neq(TextColor(style.text));
@@ -833,15 +972,39 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         }
         screen.drawn_note = Some(note);
     }
-    if !std::mem::take(&mut screen.redraw) {
+    let style_changed = style.is_changed() && !screen.drawn_style.same_tree(&style);
+    if style_changed {
+        screen.drawn_style.clone_from(&style);
+    }
+    if !std::mem::take(&mut screen.redraw) && !style_changed {
         return;
     }
     let menu = &screen.menu;
     let tab = menu.tab();
+    let drawn = DrawnRows {
+        tab,
+        revision: menu.row_revision(),
+        live: hover.live,
+        confirming: hover.confirming,
+    };
+    if style.motion.moves_widgets() && !style_changed && screen.drawn_rows == Some(drawn) {
+        return;
+    }
+    let rows = menu.rows();
     let scrollable = matches!(tab, Tab::Controls | Tab::Game) && !screen.confirming;
     // Let the list shrink to the available height while the tabs, note and
     // closing buttons keep their natural sizes.
     if let Ok(mut panel) = nodes.get_mut(screen.panel) {
+        if style_changed {
+            panel.width = px(style.panel_width);
+            panel.padding = UiRect::all(px(style.font_size));
+            panel.row_gap = px(style.font_size);
+            panel.border = UiRect::all(px(style.panel_border_width));
+            commands.entity(screen.panel).insert((
+                BackgroundColor(style.panel),
+                BorderColor::all(style.panel_border),
+            ));
+        }
         panel.max_height = if scrollable { percent(100) } else { Val::Auto };
     }
     if let Ok(mut body) = nodes.get_mut(screen.body) {
@@ -862,7 +1025,6 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         .with_children(|body| {
             spawn_tabs(body, &menu.tabs(), tab, &style, hover, scrollable);
             let selected = menu.selected();
-            let rows = menu.rows();
             if scrollable {
                 let list = spawn_scrollable_rows(body, rows, selected, &style, hover, offset);
                 viewport = Some((tab, list));
@@ -874,6 +1036,15 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         });
     screen.reveal_selected |= viewport.is_some() && previous_viewport.is_none();
     screen.viewport = viewport;
+    screen.drawn_rows = Some(drawn);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DrawnRows {
+    tab: Tab,
+    revision: usize,
+    live: bool,
+    confirming: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -883,23 +1054,32 @@ enum Note {
 }
 
 /// The capture prompt, the confirm countdown, or what the last input has to say.
-fn note<A: Copy + Eq + Send + Sync + 'static>(
+fn changed_note<A: Copy + Eq + Send + Sync + 'static>(
     screen: &Screen<A>,
     style: &ScreenStyle,
     pending: Option<&PendingDisplay>,
-) -> Note {
-    if screen.capture.is_some() {
-        Note::Plain(style.texts.press_a_key.clone())
-    } else if let Some(pending) = pending {
+    style_changed: bool,
+) -> Option<Note> {
+    let previous = screen.drawn_note.as_ref().filter(|_| !style_changed);
+    if screen.capture.is_none()
+        && let Some(pending) = pending
+    {
         let seconds = pending.seconds_left();
-        if style.mono_font.is_some() {
-            Note::Countdown(seconds)
-        } else {
-            Note::Plain(style.texts.confirm.replace("{n}", &seconds.to_string()))
-        }
-    } else {
-        Note::Plain(screen.menu.note().unwrap_or_default().to_owned())
+        return (previous != Some(&Note::Countdown(seconds))).then_some(Note::Countdown(seconds));
     }
+    let words = if screen.capture.is_some() {
+        &style.texts.press_a_key
+    } else {
+        screen.menu.note().unwrap_or_default()
+    };
+    if matches!(previous, Some(Note::Plain(old)) if old == words) {
+        return None;
+    }
+    #[cfg(test)]
+    screen
+        .note_builds
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(Note::Plain(words.to_owned()))
 }
 
 fn draw_note(
@@ -913,6 +1093,9 @@ fn draw_note(
     entity.despawn_children();
     match note {
         Note::Plain(words) => text.0.clone_from(words),
+        Note::Countdown(seconds) if style.mono_font.is_none() => {
+            text.0 = style.texts.confirm.replace("{n}", &seconds.to_string());
+        }
         Note::Countdown(seconds) => {
             let mut pieces = style.texts.confirm.split("{n}");
             text.0 = pieces.next().unwrap_or_default().to_owned();
@@ -1019,7 +1202,7 @@ pub(super) fn stop_pointer_events(root: &mut EntityCommands) {
 
 /// What the small buttons need of the hover when they are drawn: whose they
 /// are, and whether they are live (not while a key is awaited). The painting is
-/// `light_hover`'s, every frame.
+/// `light_hover`'s, when hover or the targets change.
 #[derive(Clone, Copy)]
 struct Hovering {
     root: Entity,
@@ -1047,24 +1230,299 @@ fn small_color(lit: bool, plain: Color, style: &ScreenStyle) -> Color {
 /// frame, so a button drawn again under the pointer is never seen dim.
 fn light_hover<A: Copy + Eq + Send + Sync + 'static>(
     screen: Option<Res<Screen<A>>>,
-    hover: Res<HoverItem>,
-    style: Res<ScreenStyle>,
-    buttons: Query<(&Target, &Hoverable, &Children)>,
+    (hover, style): (Res<HoverItem>, Res<ScreenStyle>),
+    buttons: Query<(Entity, &Target, &Hoverable, Has<ActionLook>)>,
+    new_buttons: Query<(), (With<Target>, Changed<Hoverable>)>,
+    children: Query<&Children>,
+    visuals: Query<(), With<LiftVisual>>,
     mut labels: Query<&mut TextColor>,
 ) {
     let Some(screen) = screen else {
         return;
     };
-    for (&target, item, children) in &buttons {
+    if !hover.is_changed() && !style.is_changed() && new_buttons.is_empty() {
+        return;
+    }
+    for (entity, &target, item, action) in &buttons {
         let plain = match target {
             Target::Tab(tab) if tab == screen.menu.tab() => style.selected,
             _ => style.dim,
         };
-        let wanted = small_color(hover.is_over(*item), plain, &style);
-        for &child in children {
-            if let Ok(mut color) = labels.get_mut(child) {
-                color.set_if_neq(TextColor(wanted));
+        let wanted = if action && style.button_hover.is_some() {
+            style.text
+        } else {
+            small_color(hover.is_over(*item), plain, &style)
+        };
+        let face = surface(entity, &children, &visuals);
+        if let Ok(parts) = children.get(face) {
+            for &child in parts {
+                if let Ok(mut color) = labels.get_mut(child) {
+                    color.set_if_neq(TextColor(wanted));
+                }
             }
+        }
+    }
+}
+
+#[derive(Component)]
+struct RowInk;
+
+fn row_colors(primary: bool, selected: bool, style: &ScreenStyle) -> (Color, Color) {
+    if let Some(fill) = style.button_background.filter(|_| primary) {
+        (style.on_accent, fill)
+    } else if selected && style.focus_outline.is_none() {
+        (style.selected, style.selected.with_alpha(BAND_ALPHA))
+    } else {
+        (style.text, Color::NONE)
+    }
+}
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum ActionLook {
+    Primary,
+    Secondary,
+}
+
+impl ActionLook {
+    fn pressed_look(self, style: &ScreenStyle) -> &Raised {
+        match self {
+            Self::Primary => style
+                .button_primary_pressed
+                .as_ref()
+                .unwrap_or(&style.button_pressed),
+            Self::Secondary => &style.button_pressed,
+        }
+    }
+}
+
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+struct ScreenWidget {
+    entity: Entity,
+    target: &'static Target,
+    action: Option<&'static ActionLook>,
+    cursor: Option<&'static CursorHover>,
+    item: Option<&'static Hoverable>,
+    pressed: Has<Pressed>,
+    disabled: Has<InteractionDisabled>,
+    painted: Option<&'static mut PaintedWidget>,
+}
+
+impl ScreenWidgetItem<'_, '_> {
+    fn state(&self, selection: PaintSelection, hover: &HoverItem) -> PaintState {
+        let item = self
+            .item
+            .copied()
+            .or_else(|| self.cursor.map(|cursor| cursor.0));
+        let live = selection.live
+            && !self.disabled
+            && item.is_some_and(|item| item.live && item.owner == selection.root);
+        let selected = *self.target == Target::Row(selection.selected);
+        PaintState {
+            live,
+            selected,
+            focused: live && selection.focused && selected,
+            hovered: live && item.is_some_and(|item| hover.is_over_widget(item)),
+            pressed: live && self.pressed,
+        }
+    }
+}
+
+#[derive(Component, Default, PartialEq, Eq)]
+struct PaintedWidget(Option<PaintState>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PaintState {
+    live: bool,
+    selected: bool,
+    focused: bool,
+    hovered: bool,
+    pressed: bool,
+}
+
+#[derive(SystemParam)]
+struct ScreenLooks<'w, 's> {
+    dirty: Query<'w, 's, (), (With<PaintedWidget>, PaintChanges)>,
+    raised: Query<'w, 's, RaisedNode>,
+    outlines: Query<'w, 's, (Option<&'static Outline>, Option<&'static OutlineBase>)>,
+    visuals: Query<'w, 's, (), With<LiftVisual>>,
+    transforms: Query<'w, 's, (&'static mut UiTransform, Option<&'static Tween>), With<LiftVisual>>,
+    bands: Query<'w, 's, &'static mut BackgroundColor>,
+    inks: Query<'w, 's, &'static mut TextColor, With<RowInk>>,
+    children: Query<'w, 's, &'static Children>,
+}
+
+type PaintChanges = Or<(
+    // A widget is born with its target. Reading Added<PaintedWidget>
+    // here would conflict with the painter's mutable widget query.
+    Added<Target>,
+    Changed<Pressed>,
+    Changed<InteractionDisabled>,
+    Changed<Hoverable>,
+    Changed<CursorHover>,
+)>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PaintSelection {
+    root: Entity,
+    selected: usize,
+    focused: bool,
+    live: bool,
+}
+
+fn apply_pressed_look<A: Copy + Eq + Send + Sync + 'static>(
+    screen: Option<Res<Screen<A>>>,
+    (style, hover): (Res<ScreenStyle>, Res<HoverItem>),
+    mut widgets: Query<ScreenWidget>,
+    (mut releases, mut enabled): (
+        RemovedComponents<Pressed>,
+        RemovedComponents<InteractionDisabled>,
+    ),
+    mut looks: ScreenLooks,
+    clock: MotionClock,
+    (mut previous, mut commands): (Local<Option<PaintSelection>>, Commands),
+) {
+    let Some(screen) = screen else { return };
+    if (style.is_changed() || previous.is_none_or(|prev| prev.root != screen.root))
+        && let Ok(mut panel) = looks.raised.get_mut(screen.panel)
+    {
+        panel.paint(&mut commands, &style.raised);
+    }
+    let selection = PaintSelection {
+        root: screen.root,
+        selected: screen.menu.selected(),
+        focused: screen.focus_visible,
+        live: screen.has_keys && screen.capture.is_none(),
+    };
+    let selection_changed = previous.replace(selection) != Some(selection);
+    let opted_in = style.paints_widgets();
+    if !opted_in && !style.is_changed() {
+        return;
+    }
+    let removed = releases.read().count() + enabled.read().count();
+    let preference_changed = style.motion.moves_widgets() && clock.preference_changed();
+    if !style.is_changed()
+        && !hover.is_changed()
+        && !selection_changed
+        && !preference_changed
+        && removed == 0
+        && looks.dirty.is_empty()
+    {
+        return;
+    }
+    for widget in &mut widgets {
+        let row = matches!(widget.target, Target::Row(_));
+        if widget.painted.is_none() && (!opted_in || !row) {
+            continue;
+        }
+        let entity = widget.entity;
+        let state = widget.state(selection, &hover);
+        if !state.live && widget.pressed {
+            commands.entity(entity).remove::<(Pressed, HeldBy)>();
+        }
+        let old = widget.painted.as_deref().and_then(|painted| painted.0);
+        if old == Some(state) && !preference_changed && !style.is_changed() {
+            continue;
+        }
+        if !opted_in {
+            commands.entity(entity).remove::<PaintedWidget>();
+        } else if let Some(mut painted) = widget.painted {
+            painted.set_if_neq(PaintedWidget(Some(state)));
+        } else {
+            commands.entity(entity).insert(PaintedWidget(Some(state)));
+        }
+
+        let face = surface(entity, &looks.children, &looks.visuals);
+        let primary = widget.action == Some(&ActionLook::Primary);
+        if row && (style.is_changed() || old.is_none_or(|old| old.selected != state.selected)) {
+            looks.paint_row(entity, face, row_colors(primary, state.selected, &style));
+        }
+        if let Ok((outline, base)) = looks.outlines.get(face) {
+            let next = state.outline(widget.action, &style);
+            paint_outline(commands.entity(face), outline, base, next.as_ref());
+        }
+        looks.move_widget(&mut commands, &clock, (entity, face), state, &style);
+        if let Some(action) = widget.action
+            && let Ok(mut node) = looks.raised.get_mut(face)
+        {
+            node.paint(&mut commands, state.material(*action, &style));
+        }
+    }
+}
+
+impl ScreenLooks<'_, '_> {
+    fn move_widget(
+        &mut self,
+        commands: &mut Commands,
+        clock: &MotionClock,
+        (entity, face): (Entity, Entity),
+        state: PaintState,
+        style: &ScreenStyle,
+    ) {
+        if style.motion.moves_widgets() {
+            let row_ink = self
+                .children
+                .iter_descendants(entity)
+                .filter(|&child| self.inks.contains(child));
+            let target = state.offset(style);
+            for visual in std::iter::once(face).chain(row_ink) {
+                if let Ok((transform, tween)) = self.transforms.get_mut(visual) {
+                    clock.offset(
+                        commands.entity(visual),
+                        transform,
+                        tween,
+                        style.motion,
+                        target,
+                        state.live,
+                    );
+                }
+            }
+        }
+    }
+
+    fn paint_row(&mut self, entity: Entity, face: Entity, (ink, band): (Color, Color)) {
+        if let Ok(mut background) = self.bands.get_mut(face) {
+            background.set_if_neq(BackgroundColor(band));
+        }
+        for child in self.children.iter_descendants(entity) {
+            if let Ok(mut color) = self.inks.get_mut(child) {
+                color.set_if_neq(TextColor(ink));
+            }
+        }
+    }
+}
+
+impl PaintState {
+    fn outline(self, action: Option<&ActionLook>, style: &ScreenStyle) -> Option<Outline> {
+        if let Some(focus) = style.focus_outline {
+            return self.focused.then_some(focus);
+        }
+        (self.selected && action == Some(&ActionLook::Primary) && style.button_background.is_some())
+            .then(|| Outline::new(px(1), px(1), style.selected))
+    }
+
+    fn offset(self, style: &ScreenStyle) -> f32 {
+        if self.pressed {
+            style.motion.press_px
+        } else if self.hovered || (self.focused && style.focus_outline.is_some()) {
+            -style.motion.lift_px
+        } else {
+            0.0
+        }
+    }
+
+    fn material(self, action: ActionLook, style: &ScreenStyle) -> &Raised {
+        let (idle, over) = match action {
+            ActionLook::Primary => (&style.button_primary, &style.button_primary_hover),
+            ActionLook::Secondary => (&style.button, &style.button_hover),
+        };
+        let held = action.pressed_look(style);
+        if self.pressed && held != &Raised::default() {
+            held
+        } else if self.hovered {
+            over.as_ref().unwrap_or(idle)
+        } else {
+            idle
         }
     }
 }
@@ -1091,27 +1549,49 @@ fn spawn_tabs(
             } else {
                 (style.dim, Color::NONE)
             };
-            // The shown tab is lit already: hovering it changes nothing, so it
-            // neither ticks nor lights.
+            let themed = style.styles_tabs();
             let item = Hoverable {
-                live: hover.live && tab != shown,
+                live: hover.live && tab != shown && (!themed || !hover.confirming),
                 ..hover.item(target)
             };
-            // Every tab has the border's room, so switching moves nothing.
+            // Reserve the same space on both tabs so switching moves nothing.
+            let mut tab_border = if themed {
+                style.button_node.border
+            } else {
+                UiRect::bottom(px(TAB_UNDERLINE))
+            };
+            if matches!(tab_border.bottom, Val::Px(px) if px < TAB_UNDERLINE)
+                || tab_border.bottom == Val::ZERO
+            {
+                tab_border.bottom = px(TAB_UNDERLINE);
+            }
             let button = Node {
-                border: UiRect::bottom(px(TAB_UNDERLINE)),
+                border: tab_border,
                 ..default()
             };
             let border = BorderColor {
                 bottom: underline,
                 ..BorderColor::DEFAULT
             };
-            line.spawn((target, item, button, border)).with_child(label(
+            let label = label(
                 style.texts.tab(tab),
                 color,
                 style,
                 style.heading_font.as_ref(),
-            ));
+            );
+            let mut hit = line.spawn((target, item));
+            if tab != shown && themed {
+                hit.insert((ActionLook::Secondary, PaintedWidget::default()));
+                if style.motion.moves_widgets() {
+                    lift_content(&mut hit, button, border, |face| {
+                        face.spawn((label, Pickable::IGNORE));
+                    });
+                } else {
+                    hit.insert((button, border)).with_child(label);
+                }
+            } else {
+                hit.insert((button, border)).with_child(label);
+            }
         }
     });
 }
@@ -1257,35 +1737,30 @@ fn spawn_row(
         return;
     }
     let button = matches!(row.kind, RowKind::Button | RowKind::PrimaryButton);
-    let primary_fill = style
-        .button_background
-        .filter(|_| row.kind == RowKind::PrimaryButton);
-    let (color, band) = if let Some(fill) = primary_fill {
-        (style.on_accent, fill)
-    } else if selected {
-        (style.selected, style.selected.with_alpha(BAND_ALPHA))
-    } else {
-        (style.text, Color::NONE)
-    };
+    let (color, band) = row_colors(row.kind == RowKind::PrimaryButton, selected, style);
     let line = Node {
         justify_content: if button {
             JustifyContent::Center
         } else {
             JustifyContent::SpaceBetween
         },
-        ..default()
+        ..if button {
+            style.button_node.clone()
+        } else {
+            Node::default()
+        }
     };
     let right = Node {
         column_gap: px(style.font_size / 2.0),
         ..default()
     };
-    let step = |forward| {
+    let step = |right: &mut ChildSpawnerCommands, forward| {
         let arrow = if forward { ">" } else { "<" };
         let target = Target::Step {
             row: index,
             forward,
         };
-        click_target(target, arrow, style, hover)
+        spawn_click_target(right, target, arrow, style, hover)
     };
     let target = Target::Row(index);
     // The row at the same index on another tab or on the confirmation page
@@ -1296,17 +1771,36 @@ fn spawn_row(
         hover.tab as usize
     };
     let item = CursorHover(hover.item(Target::Row(index * (Tab::ALL.len() + 1) + page)));
-    let mut node = body.spawn((target, item, line, BackgroundColor(band)));
-    if primary_fill.is_some() && selected {
-        node.insert(Outline::new(px(1), px(1), style.selected));
+    let mut node = body.spawn((target, item));
+    if style.paints_widgets() {
+        node.insert(PaintedWidget::default());
+    } else if selected && row.kind == RowKind::PrimaryButton && style.button_background.is_some() {
+        // This outline belongs to Settings even before live painting starts.
+        node.insert((
+            Outline::new(px(1), px(1), style.selected),
+            OutlineBase::default(),
+        ));
+    }
+    if button {
+        node.insert(if row.kind == RowKind::PrimaryButton {
+            ActionLook::Primary
+        } else {
+            ActionLook::Secondary
+        });
     }
     let font = if button {
         style.button_font.as_ref()
     } else {
         None
     };
-    node.with_children(|line| {
-        line.spawn(label(row.label, color, style, font));
+    let content = |line: &mut ChildSpawnerCommands| {
+        let mut ink = line.spawn((RowInk, label(row.label, color, style, font)));
+        if style.motion.moves_widgets() {
+            ink.insert(Pickable::IGNORE);
+            if !button {
+                ink.insert(LiftVisual);
+            }
+        }
         match row.kind {
             RowKind::Value | RowKind::Number | RowKind::GameChoice => {
                 let font = if row.kind == RowKind::Number {
@@ -1315,30 +1809,88 @@ fn spawn_row(
                     None
                 };
                 let value = label(row.value, color, style, font);
-                line.spawn((right, children![step(false), value, step(true)]));
+                line.spawn(right).with_children(|right| {
+                    step(right, false);
+                    let mut ink = right.spawn((RowInk, value));
+                    if style.motion.moves_widgets() {
+                        ink.insert(LiftVisual);
+                    }
+                    step(right, true);
+                });
             }
             RowKind::Action => {
                 let binding = label(row.value, color, style, style.mono_font.as_ref());
-                let reset = click_target(Target::Reset(index), &style.texts.reset, style, hover);
-                line.spawn((right, children![binding, reset]));
+                line.spawn(right).with_children(|right| {
+                    let mut ink = right.spawn((RowInk, binding));
+                    if style.motion.moves_widgets() {
+                        ink.insert(LiftVisual);
+                    }
+                    spawn_click_target(
+                        right,
+                        Target::Reset(index),
+                        &style.texts.reset,
+                        style,
+                        hover,
+                    );
+                });
             }
             RowKind::Header | RowKind::Button | RowKind::PrimaryButton => {}
         }
-    });
+    };
+    if !style.motion.moves_widgets() {
+        node.insert((line, BackgroundColor(band)))
+            .with_children(content);
+    } else if button {
+        lift_content(&mut node, line, BackgroundColor(band), content);
+    } else {
+        // The small buttons keep their own hit nodes in the row layout.
+        node.insert(line).with_children(|row| {
+            row.spawn((
+                LiftVisual,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: percent(100),
+                    ..default()
+                },
+                BackgroundColor(band),
+            ));
+            content(row);
+        });
+    }
 }
 
 /// A small button beside a value.
-fn click_target(
+fn spawn_click_target(
+    line: &mut ChildSpawnerCommands,
     target: Target,
     text: &str,
     style: &ScreenStyle,
     hover: Hovering,
-) -> impl Bundle + use<> {
-    (
-        target,
-        hover.item(target),
-        children![label(text, style.dim, style, style.button_font.as_ref())],
-    )
+) {
+    let mut button = line.spawn((target, hover.item(target), ActionLook::Secondary));
+    if style.secondary_chrome() || style.motion.moves_widgets() {
+        button.insert(PaintedWidget::default());
+    }
+    let layout = Node {
+        border: if style.secondary_chrome() {
+            style.button_node.border
+        } else {
+            UiRect::ZERO
+        },
+        ..default()
+    };
+    let label = label(text, style.dim, style, style.button_font.as_ref());
+    if style.motion.moves_widgets() {
+        lift_content(&mut button, layout, (), |face| {
+            face.spawn((label, Pickable::IGNORE));
+        });
+    } else {
+        if style.secondary_chrome() {
+            button.insert(layout);
+        }
+        button.with_child(label);
+    }
 }
 
 fn label(
@@ -1401,6 +1953,658 @@ mod tests {
     use crate::dialog::MenuMove;
     use crate::values::{DisplayMode, DisplaySettings};
     use crate::{GameChoice, GameRow};
+
+    use super::super::raised::tests::{
+        RaisedNodes, cancel, drag_end, lit_fixture, look_of, press, raised_fixture, raised_of,
+        release,
+    };
+
+    #[test]
+    fn raised_default_keeps_stock_nodes() {
+        let scratch = Scratch::new("raised_default_keeps_stock_nodes");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let panel = app.world().resource::<Screen<TestAction>>().panel;
+        assert_eq!(raised_of(&app, panel), RaisedNodes::default());
+        let world = app.world_mut();
+        let mut targets = world.query_filtered::<Entity, With<Target>>();
+        let widgets: Vec<_> = targets.iter(world).collect();
+        for widget in widgets {
+            assert_eq!(raised_of(&app, widget), RaisedNodes::default());
+        }
+    }
+
+    #[test]
+    fn screen_style_raised_reaches_panel_and_actions() {
+        let scratch = Scratch::new("screen_style_raised_reaches_panel_and_actions");
+        let style = ScreenStyle {
+            raised: raised_fixture(9.),
+            button: raised_fixture(6.),
+            button_primary: lit_fixture(),
+            button_primary_hover: Some(raised_fixture(8.)),
+            button_hover: Some(raised_fixture(3.)),
+            button_node: Node {
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            ..distinctive_screen_style()
+        };
+        let mut app = styled_pointer_app(&scratch, &style);
+        open(&mut app);
+        let panel = app.world().resource::<Screen<TestAction>>().panel;
+        assert_eq!(raised_of(&app, panel), look_of(&style.raised));
+        let apply = Target::Row(3);
+        let back = Target::Row(4);
+        for (target, look) in [(apply, &style.button_primary), (back, &style.button)] {
+            let action = button(&mut app, target);
+            assert_eq!(raised_of(&app, action), look_of(look));
+        }
+        apply_borderless(&mut app);
+        for _ in 0..2 {
+            let keep = button(&mut app, Target::Row(0));
+            assert_eq!(raised_of(&app, keep), look_of(&style.button_primary));
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        app.world_mut().resource_mut::<ScreenStyle>().raised = default();
+        app.update();
+        assert_eq!(raised_of(&app, panel), RaisedNodes::default());
+    }
+
+    #[test]
+    fn screen_style_raised_focus_and_hover_keep_action_roles() {
+        let scratch = Scratch::new("screen_style_raised_focus_and_hover_keep_action_roles");
+        let outline = Outline::new(px(3), px(4), Color::WHITE);
+        let style = ScreenStyle {
+            focus_outline: Some(outline),
+            button: raised_fixture(6.),
+            button_primary: lit_fixture(),
+            button_hover: Some(lit_fixture()),
+            button_primary_hover: Some(raised_fixture(8.)),
+            button_node: Node {
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            ..distinctive_screen_style()
+        };
+        let mut app = styled_pointer_app(&scratch, &style);
+        open(&mut app);
+        let row = button(&mut app, Target::Row(0));
+        assert_eq!(app.world().get::<Outline>(row), Some(&outline));
+        assert_eq!(
+            app.world().get::<BackgroundColor>(row),
+            Some(&BackgroundColor(Color::NONE))
+        );
+        for _ in 0..4 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        let back = button(&mut app, Target::Row(4));
+        assert_eq!(app.world().get::<Outline>(back), Some(&outline));
+        assert_eq!(raised_of(&app, back), look_of(&style.button));
+        for (target, look) in [
+            (Target::Row(3), style.button_primary_hover.as_ref().unwrap()),
+            (Target::Row(4), style.button_hover.as_ref().unwrap()),
+        ] {
+            let position = centre(&mut app, target);
+            move_to(&mut app, position);
+            let widget = button(&mut app, target);
+            assert_eq!(raised_of(&app, widget), look_of(look));
+        }
+    }
+
+    #[test]
+    fn pressed_button_wears_the_pressed_look() {
+        let scratch = Scratch::new("pressed_button_wears_the_pressed_look");
+        let style = ScreenStyle {
+            button: raised_fixture(6.),
+            button_primary: lit_fixture(),
+            button_pressed: raised_fixture(3.),
+            button_node: Node {
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            ..default()
+        };
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style.clone()));
+        open(&mut app);
+        let back = button(&mut app, Target::Row(4));
+        press(&mut app, back, PointerButton::Secondary);
+        assert!(app.world().get::<Pressed>(back).is_none());
+        for clear in [release, cancel, drag_end] {
+            press(&mut app, back, PointerButton::Primary);
+            assert!(app.world().get::<Pressed>(back).is_some());
+            assert_eq!(raised_of(&app, back), look_of(&style.button_pressed));
+            clear(&mut app, back);
+            assert!(app.world().get::<Pressed>(back).is_none());
+            assert_eq!(raised_of(&app, back), look_of(&style.button));
+        }
+        let step = button(
+            &mut app,
+            Target::Step {
+                row: 0,
+                forward: true,
+            },
+        );
+        app.world_mut().get_mut::<Hoverable>(step).unwrap().live = false;
+        press(&mut app, step, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(step).is_none());
+        app.world_mut().entity_mut(back).insert(Disabled);
+        press(&mut app, back, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(back).is_none());
+        app.world_mut().resource_mut::<ScreenStyle>().button_pressed = default();
+        app.update();
+        let apply = button(&mut app, Target::Row(3));
+        press(&mut app, apply, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(apply).is_none());
+    }
+
+    fn quick_motion() -> crate::Motion {
+        crate::Motion {
+            quick: Duration::from_millis(120),
+            lift_px: 2.,
+            press_px: 1.,
+            ease: [Vec2::new(0.2, 0.7), Vec2::new(0.3, 1.)],
+            ..default()
+        }
+    }
+
+    #[test]
+    fn elevation_review_edge_click_uses_stationary_hit_bounds() {
+        let scratch = Scratch::new("elevation_review_edge_click");
+        let mut app = pointer_app_with(
+            plugin_for_test(&scratch).screen(ScreenStyle {
+                motion: quick_motion(),
+                ..default()
+            }),
+            uvec2(1280, 720),
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            30,
+        )));
+        open(&mut app);
+        let target = Target::Row(4);
+        let hit = button(&mut app, target);
+        let center = centre(&mut app, target);
+        let half_height = app.world().get::<ComputedNode>(hit).unwrap().size().y / 2.;
+        let bottom = center + Vec2::Y * (half_height - 0.5);
+        move_to(&mut app, bottom);
+        for _ in 0..8 {
+            motion_step(&mut app, 1);
+            assert!(
+                app.world()
+                    .resource::<HoverMap>()
+                    .get(&PointerId::Mouse)
+                    .is_some_and(|hits| hits.contains_key(&hit))
+            );
+        }
+        assert_eq!(transform(&app, hit), UiTransform::IDENTITY);
+
+        assert_eq!(transform(&app, lift_face(&app, hit)).translation.y, px(-2));
+
+        let top = center - Vec2::Y * (half_height - 0.5);
+        move_to(&mut app, top);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        assert!(app.world().get::<Pressed>(hit).is_some());
+        motion_step(&mut app, 5);
+        assert!(
+            app.world()
+                .resource::<HoverMap>()
+                .get(&PointerId::Mouse)
+                .is_some_and(|hits| hits.contains_key(&hit))
+        );
+        assert_eq!(transform(&app, lift_face(&app, hit)).translation.y, px(1));
+        assert_eq!(transform(&app, hit), UiTransform::IDENTITY);
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        assert!(!app.world().contains_resource::<Screen<TestAction>>());
+    }
+
+    #[test]
+    fn elevation_review_confirmation_keeps_tabs_still_and_unpressed() {
+        let scratch = Scratch::new("elevation_review_confirmation_tabs");
+        let style = ScreenStyle {
+            button: raised_fixture(6.),
+            button_hover: Some(lit_fixture()),
+            button_pressed: raised_fixture(3.),
+            motion: quick_motion(),
+            ..default()
+        };
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style.clone()));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            30,
+        )));
+        open(&mut app);
+        apply_borderless(&mut app);
+        let target = Target::Tab(Tab::Audio);
+        let hit = button(&mut app, target);
+        let face = lift_face(&app, hit);
+        let assert_idle = |app: &App| {
+            assert!(app.world().contains_resource::<PendingDisplay>());
+            assert!(app.world().get::<Pressed>(hit).is_none());
+            assert!(app.world().get::<Tween>(face).is_none());
+            assert_eq!(transform(app, face), UiTransform::IDENTITY);
+            assert_eq!(raised_of(app, face), look_of(&style.button));
+        };
+        assert_idle(&app);
+        rest_on(&mut app, Some(target));
+        assert_idle(&app);
+        press(&mut app, hit, PointerButton::Primary);
+        assert_idle(&app);
+        motion_step(&mut app, 4);
+        assert_idle(&app);
+        release(&mut app, hit);
+        assert_idle(&app);
+    }
+
+    #[test]
+    fn elevation_review_clickable_tabs_use_the_secondary_look() {
+        let scratch = Scratch::new("elevation_review_clickable_tabs");
+        let style = ScreenStyle {
+            button: raised_fixture(6.),
+            button_primary: raised_fixture(8.),
+            button_background: Some(Color::WHITE),
+            on_accent: Color::BLACK,
+            button_node: Node {
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            button_hover: Some(lit_fixture()),
+            button_pressed: raised_fixture(3.),
+            motion: quick_motion(),
+            ..default()
+        };
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style.clone()));
+        open(&mut app);
+        let apply = button(&mut app, Target::Row(3));
+        let brass = visual_child(&app, apply).unwrap_or(apply);
+        let caption = app.world().get::<Children>(brass).unwrap()[0];
+        assert_eq!(
+            app.world().get::<TextColor>(caption),
+            Some(&TextColor(style.on_accent))
+        );
+        assert_eq!(raised_of(&app, brass), look_of(&style.button_primary));
+        press(&mut app, apply, PointerButton::Primary);
+        assert_eq!(raised_of(&app, brass), look_of(&style.button_pressed));
+        release(&mut app, apply);
+
+        let target = Target::Tab(Tab::Audio);
+        let hit = button(&mut app, target);
+        let face = visual_child(&app, hit).unwrap_or(hit);
+        assert_eq!(raised_of(&app, face), look_of(&style.button));
+        rest_on(&mut app, Some(target));
+        assert_eq!(
+            raised_of(&app, face),
+            look_of(style.button_hover.as_ref().unwrap())
+        );
+        press(&mut app, hit, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(hit).is_some());
+        assert_eq!(raised_of(&app, face), look_of(&style.button_pressed));
+        click(&mut app, target);
+        let active = button(&mut app, target);
+        press(&mut app, active, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(active).is_none());
+    }
+
+    #[test]
+    fn elevation_review_real_settings_schedule_initializes() {
+        let scratch = Scratch::new("elevation_review_real_settings_schedule");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        assert!(app.world().contains_resource::<Screen<TestAction>>());
+    }
+
+    #[test]
+    fn elevation_review_idle_capture_reuses_note() {
+        let scratch = Scratch::new("elevation_review_idle_capture");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Tab);
+        }
+        tap(&mut app, KeyCode::Enter);
+        assert!(shows(&mut app, "Press a key (Esc cancels)"));
+        let builds = |app: &App| {
+            app.world()
+                .resource::<Screen<TestAction>>()
+                .note_builds
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let initial = builds(&app);
+        assert!(initial > 0);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(builds(&app), initial);
+    }
+
+    #[test]
+    fn elevation_review_live_focus_releases_legacy_apply_outline() {
+        let scratch = Scratch::new("elevation_review_legacy_apply");
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(distinctive_screen_style()));
+        open(&mut app);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        let apply = button(&mut app, Target::Row(3));
+        assert!(app.world().get::<Outline>(apply).is_some());
+        let focus = Outline::new(px(2), px(3), Color::WHITE);
+        app.world_mut().resource_mut::<ScreenStyle>().focus_outline = Some(focus);
+        app.update();
+        assert_eq!(button(&mut app, Target::Row(3)), apply);
+        assert_eq!(app.world().get::<Outline>(apply), Some(&focus));
+
+        // Exercise the painter on the same nodes. A flat keyboard redraw
+        // would despawn Apply and hide a stale restored outline.
+        app.world_mut()
+            .resource_mut::<Screen<TestAction>>()
+            .menu
+            .input(MenuInput::Select(4));
+        app.update();
+        assert_eq!(button(&mut app, Target::Row(3)), apply);
+        assert!(app.world().get::<Outline>(apply).is_none());
+        let back = button(&mut app, Target::Row(4));
+        assert_eq!(app.world().get::<Outline>(back), Some(&focus));
+    }
+
+    #[test]
+    fn elevation_review_focus_does_not_format_rows_again() {
+        let scratch = Scratch::new("elevation_review_focus_does_not_format_rows");
+        let mut app = motion_app(&scratch, quick_motion());
+        let builds = |app: &App| {
+            app.world()
+                .resource::<Screen<TestAction>>()
+                .menu
+                .row_builds()
+        };
+        let initial = builds(&app);
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(builds(&app), initial);
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(builds(&app), initial + 1);
+    }
+
+    #[test]
+    fn elevation_review_idle_and_unrelated_focus_leave_the_panel_alone() {
+        let scratch = Scratch::new("elevation_review_idle");
+        let style = ScreenStyle {
+            raised: raised_fixture(9.),
+            button: raised_fixture(6.),
+            motion: quick_motion(),
+            ..default()
+        };
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style));
+        open(&mut app);
+        let panel = app.world().resource::<Screen<TestAction>>().panel;
+        let back = button(&mut app, Target::Row(4));
+        let back = visual_child(&app, back).unwrap_or(back);
+        let shadow = BoxShadow(vec![bevy::ui::ShadowStyle::default()]);
+        for entity in [panel, back] {
+            app.world_mut().entity_mut(entity).insert(shadow.clone());
+        }
+        app.update();
+        tap(&mut app, KeyCode::ArrowDown);
+        for entity in [panel, back] {
+            assert_eq!(app.world().get::<BoxShadow>(entity), Some(&shadow));
+        }
+    }
+
+    #[test]
+    fn elevation_review_style_removal_restores_live_screen_chrome() {
+        let scratch = Scratch::new("elevation_review_style_removal");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let hit = button(&mut app, Target::Row(3));
+        let face = visual_child(&app, hit).unwrap_or(hit);
+        let shadow = BoxShadow(vec![bevy::ui::ShadowStyle::default()]);
+        app.world_mut().entity_mut(face).insert(shadow.clone());
+        app.world_mut().resource_mut::<ScreenStyle>().button_primary = raised_fixture(8.);
+        app.update();
+        assert_eq!(button(&mut app, Target::Row(3)), hit);
+        assert_ne!(app.world().get::<BoxShadow>(face), Some(&shadow));
+        assert!(raised_of(&app, face).fill.is_some());
+        app.world_mut().resource_mut::<ScreenStyle>().button_primary = default();
+        app.update();
+        assert_eq!(button(&mut app, Target::Row(3)), hit);
+        assert_eq!(app.world().get::<BoxShadow>(face), Some(&shadow));
+        assert!(raised_of(&app, face).fill.is_none());
+    }
+
+    fn motion_app(scratch: &Scratch, motion: crate::Motion) -> App {
+        let mut app = screen_app_with(plugin_for_test(scratch).screen(ScreenStyle {
+            motion,
+            ..default()
+        }));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            30,
+        )));
+        open(&mut app);
+        app
+    }
+
+    fn transform(app: &App, entity: Entity) -> UiTransform {
+        *app.world().get::<UiTransform>(entity).unwrap()
+    }
+
+    fn visual_child(app: &App, hit: Entity) -> Option<Entity> {
+        app.world()
+            .get::<Children>(hit)?
+            .iter()
+            .find(|&child| app.world().get::<LiftVisual>(child).is_some())
+    }
+
+    fn lift_face(app: &App, hit: Entity) -> Entity {
+        visual_child(app, hit).expect("motion widget has a visual child")
+    }
+
+    fn motion_step(app: &mut App, frames: usize) {
+        for _ in 0..frames {
+            app.update();
+            assert_eq!(
+                app.world().resource::<Time<Real>>().delta(),
+                Duration::from_millis(30)
+            );
+        }
+    }
+
+    #[test]
+    fn motion_default_is_instant_and_still() {
+        let scratch = Scratch::new("screen_motion_default");
+        let motion = crate::Motion::default();
+        assert_eq!(
+            (motion.quick, motion.standard),
+            (Duration::ZERO, Duration::ZERO)
+        );
+        assert_eq!(motion.scale_from, 1.);
+        assert_eq!(motion.ease, [Vec2::ZERO, Vec2::ONE]);
+        let mut app = motion_app(&scratch, motion);
+        let target = Target::Row(4);
+        rest_on(&mut app, Some(target));
+        let entity = button(&mut app, target);
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+        press(&mut app, entity, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(entity).is_none());
+        motion_step(&mut app, 10);
+        assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+        assert!(
+            app.world()
+                .get::<super::super::motion::Tween>(entity)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn button_lift_and_press_follow_hover_and_press() {
+        let scratch = Scratch::new("button_lift_and_press_follow_hover_and_press");
+        let mut app = motion_app(&scratch, quick_motion());
+        let target = Target::Row(4);
+        let entity = button(&mut app, target);
+        let face = lift_face(&app, entity);
+        let layout = app.world().get::<Node>(entity).unwrap().clone();
+        rest_on(&mut app, Some(target));
+        assert_eq!(transform(&app, face), UiTransform::IDENTITY);
+        motion_step(&mut app, 4);
+        assert_eq!(transform(&app, face).translation.y, px(-2));
+        press(&mut app, entity, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(entity).is_some());
+        motion_step(&mut app, 4);
+        assert_eq!(transform(&app, face).translation.y, px(1));
+        release(&mut app, entity);
+        motion_step(&mut app, 4);
+        assert_eq!(transform(&app, face).translation.y, px(-2));
+        rest_on(&mut app, None);
+        motion_step(&mut app, 4);
+        assert_eq!(transform(&app, face), UiTransform::IDENTITY);
+        rest_on(&mut app, Some(target));
+        motion_step(&mut app, 2);
+        let Val::Px(y) = transform(&app, face).translation.y else {
+            panic!("expected pixels")
+        };
+        assert!((y + 1.82).abs() < 0.01, "{y}");
+        motion_step(&mut app, 2);
+        assert_eq!(transform(&app, face).translation.y, px(-2));
+        assert_eq!(app.world().get::<Node>(entity), Some(&layout));
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(InteractionDisabled);
+        motion_step(&mut app, 1);
+        assert_eq!(transform(&app, face), UiTransform::IDENTITY);
+        let arrow = Target::Step {
+            row: 0,
+            forward: true,
+        };
+        let arrow_entity = button(&mut app, arrow);
+        app.world_mut()
+            .get_mut::<Hoverable>(arrow_entity)
+            .unwrap()
+            .live = false;
+        rest_on(&mut app, Some(arrow));
+        motion_step(&mut app, 4);
+        assert_eq!(
+            transform(&app, lift_face(&app, arrow_entity)),
+            UiTransform::IDENTITY
+        );
+
+        rest_on(&mut app, None);
+        let outline = Outline::new(px(2), px(3), Color::srgb_u8(0xea, 0xd0, 0x94));
+        app.world_mut().resource_mut::<ScreenStyle>().focus_outline = Some(outline);
+        motion_step(&mut app, 1);
+        let row = button(&mut app, Target::Row(0));
+        let arrow = button(&mut app, arrow);
+        let arrow_transform = *app.world().get::<UiGlobalTransform>(arrow).unwrap();
+
+        motion_step(&mut app, 4);
+        assert_eq!(transform(&app, lift_face(&app, row)).translation.y, px(-2));
+        assert_eq!(
+            *app.world().get::<UiGlobalTransform>(arrow).unwrap(),
+            arrow_transform
+        );
+        // The live outline change preserves Back, including its disabled state.
+        let back = button(&mut app, target);
+        assert_eq!(back, entity);
+        assert!(app.world().get::<InteractionDisabled>(back).is_some());
+        app.world_mut()
+            .entity_mut(back)
+            .remove::<InteractionDisabled>();
+        for _ in 0..4 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        motion_step(&mut app, 4);
+        assert_eq!(button(&mut app, target), back);
+        assert_eq!(transform(&app, lift_face(&app, row)), UiTransform::IDENTITY);
+        assert_eq!(transform(&app, lift_face(&app, back)).translation.y, px(-2));
+        assert_eq!(transform(&app, back), UiTransform::IDENTITY);
+        assert_eq!(app.world().get::<Node>(back), Some(&layout));
+        assert_eq!(
+            app.world().get::<Outline>(lift_face(&app, back)),
+            Some(&outline)
+        );
+    }
+
+    #[test]
+    fn reduce_motion_finishes_a_tween_in_progress() {
+        let scratch = Scratch::new("screen_reduce_motion_finishes_a_tween_in_progress");
+        let mut app = motion_app(&scratch, quick_motion());
+        let target = Target::Row(4);
+        let entity = button(&mut app, target);
+        let face = lift_face(&app, entity);
+        rest_on(&mut app, Some(target));
+        motion_step(&mut app, 2);
+        assert_ne!(transform(&app, face).translation.y, px(-2));
+        app.world_mut()
+            .resource_mut::<crate::ReduceMotion>()
+            .setting = true;
+        motion_step(&mut app, 1);
+        assert_eq!(transform(&app, face).translation.y, px(-2));
+        assert!(
+            app.world()
+                .get::<super::super::motion::Tween>(face)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn reduce_motion_row_is_off_by_default() {
+        let scratch = Scratch::new("reduce_motion_row_is_off_by_default");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        let rows = app.world().resource::<Screen<TestAction>>().menu.rows();
+        assert!(rows.iter().all(|row| row.label != "Reduce motion"));
+        send(
+            &mut app,
+            crate::SetVolume {
+                channel: "master".into(),
+                value: 0.5,
+            },
+        );
+        app.update();
+        assert!(!scratch.text().contains("reduce_motion"));
+    }
+
+    #[test]
+    fn reduce_motion_row_applies_persists_and_reloads() {
+        let scratch = Scratch::new("reduce_motion_row_applies_persists_and_reloads");
+        let fresh = || {
+            screen_app_with(
+                plugin_for_test(&scratch)
+                    .reduce_motion_row(true)
+                    .screen(default()),
+            )
+        };
+        let mut app = fresh();
+        open(&mut app);
+        let row = |app: &App| {
+            app.world()
+                .resource::<Screen<TestAction>>()
+                .menu
+                .rows()
+                .remove(3)
+        };
+        assert_eq!(row(&app).label, "Reduce motion");
+        assert_eq!(row(&app).kind, RowKind::Value);
+        assert_eq!(row(&app).value, "off");
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(row(&app).value, "on");
+        assert!(!app.world().resource::<crate::ReduceMotion>().setting);
+        assert!(!scratch.file().exists());
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        assert!(!app.world().contains_resource::<PendingDisplay>());
+        assert!(app.world().resource::<crate::ReduceMotion>().setting);
+        assert!(scratch.text().contains("display.reduce_motion = on"));
+        assert_eq!(super::super::tests::seen(&app).changes, 1);
+        let mut app = fresh();
+        open(&mut app);
+        assert!(app.world().resource::<crate::ReduceMotion>().setting);
+        assert_eq!(row(&app).value, "on");
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        tap(&mut app, KeyCode::ArrowRight);
+        tap(&mut app, KeyCode::Escape);
+        assert!(scratch.text().contains("display.reduce_motion = on"));
+    }
 
     /// The app after its first frame, with the screen, counting `SettingsClosed`.
     fn screen_app(scratch: &Scratch) -> App {
