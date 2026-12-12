@@ -1672,9 +1672,11 @@ fn spawn_scrollable_rows(
     hover: Hovering,
     offset: ScrollPosition,
 ) -> Entity {
+    let clearance = scroll_clearance(style);
     let column = Node {
         flex_direction: FlexDirection::Column,
         row_gap: px(style.row_gap),
+        padding: UiRect::vertical(px(clearance)),
         flex_shrink: 0.0,
         ..default()
     };
@@ -1724,6 +1726,39 @@ fn scroll_limit(node: &ComputedNode) -> f32 {
     ((node.content_size().y - node.size().y) * node.inverse_scale_factor).max(0.0)
 }
 
+/// Space each scroll end by the greatest selected effect that can extend
+/// beyond a row. Values are logical pixels, like the style tokens.
+fn scroll_clearance(style: &ScreenStyle) -> f32 {
+    let outline = style.focus_outline.as_ref().map_or(0.0, |outline| {
+        val_px(outline.width).max(0.0) + val_px(outline.offset).max(0.0)
+    });
+    let shadow = style.selection.as_ref().map_or(0.0, |selection| {
+        selection
+            .raised
+            .shadows
+            .iter()
+            .map(|shadow| {
+                val_px(shadow.y_offset).abs()
+                    + val_px(shadow.blur_radius).max(0.0)
+                    + val_px(shadow.spread_radius).max(0.0)
+            })
+            .fold(0.0, f32::max)
+    });
+    let lift = if style.selection.is_some() && style.motion.moves_widgets() {
+        style.motion.lift_px.max(0.0)
+    } else {
+        0.0
+    };
+    lift + outline.max(shadow)
+}
+
+fn val_px(value: Val) -> f32 {
+    match value {
+        Val::Px(value) => value,
+        _ => 0.0,
+    }
+}
+
 /// After layout the new selected row has its real height and position, even
 /// with a custom font or a note that has changed the available viewport.
 /// Adjust only after an input that selects by key (or clicks a row), so a
@@ -1766,8 +1801,9 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
         }
         let view_top = transform.translation.y - node.size().y / 2.0;
         let view_bottom = transform.translation.y + node.size().y / 2.0;
-        let row_top = row_transform.translation.y - row.size().y / 2.0;
-        let row_bottom = row_transform.translation.y + row.size().y / 2.0;
+        let clearance = scroll_clearance(&screen.drawn_style) / node.inverse_scale_factor;
+        let row_top = row_transform.translation.y - row.size().y / 2.0 - clearance;
+        let row_bottom = row_transform.translation.y + row.size().y / 2.0 + clearance;
         let delta = if row_top < view_top {
             row_top - view_top
         } else {
@@ -1814,6 +1850,11 @@ fn spawn_row(
         } else {
             Node {
                 padding: style.row_padding,
+                border: if style.selection.is_some() {
+                    style.button_node.border
+                } else {
+                    UiRect::ZERO
+                },
                 ..default()
             }
         }
@@ -1905,7 +1946,9 @@ fn spawn_row(
             RowKind::Header | RowKind::Button | RowKind::PrimaryButton => {}
         }
     };
-    if !style.motion.moves_widgets() {
+    if style.selection.is_some() && !style.motion.moves_widgets() {
+        lift_content(&mut node, line, BackgroundColor(band), content);
+    } else if !style.motion.moves_widgets() {
         node.insert((line, BackgroundColor(band)))
             .with_children(content);
     } else if button {
@@ -2186,10 +2229,7 @@ mod tests {
     fn selected_tab_value_and_action_keep_their_material_as_focus_and_press_change() {
         let scratch = Scratch::new("persistent_screen_selection");
         let selection = SelectionLook {
-            raised: Raised {
-                border: None,
-                ..raised_fixture(8.)
-            },
+            raised: raised_fixture(8.),
             background: Color::srgb(0.7, 0.9, 0.9),
             text: Color::BLACK,
         };
@@ -2288,6 +2328,45 @@ mod tests {
             app.world().get::<BackgroundColor>(face),
             Some(&BackgroundColor(selection.background))
         );
+    }
+
+    #[test]
+    fn selection_chrome_keeps_rectangular_settings_hits_without_motion() {
+        let scratch = Scratch::new("selection_chrome_rectangular_hit");
+        let selection = SelectionLook {
+            raised: raised_fixture(8.),
+            background: Color::WHITE,
+            text: Color::BLACK,
+        };
+        let style = ScreenStyle {
+            row_padding: UiRect::all(px(8)),
+            button_node: Node {
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            selection: Some(selection.clone()),
+            focus_outline: Some(Outline::new(px(2), px(3), Color::WHITE)),
+            ..default()
+        };
+        let mut app = pointer_app_with(plugin_for_test(&scratch).screen(style), uvec2(1280, 720));
+        open(&mut app);
+        click(&mut app, Target::Tab(Tab::Controls));
+        let hit = button(&mut app, Target::Row(0));
+        let face = visual_child(&app, hit).expect("selection gets a separate visual face");
+        let hit_node = app.world().get::<Node>(hit).unwrap();
+        let face_node = app.world().get::<Node>(face).unwrap();
+        assert_eq!(hit_node.border_radius, BorderRadius::ZERO);
+        assert_eq!(face_node.border, UiRect::all(px(1)));
+        assert_eq!(face_node.border_radius, BorderRadius::all(px(8)));
+        assert!(app.world().get::<BorderGradient>(face).is_some());
+
+        let hit_bounds = bounds(&app, hit);
+        let corner = Vec2::new(hit_bounds.min.x + 1.0, hit_bounds.min.y + 1.0);
+        move_to(&mut app, corner);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        assert!(app.world().get::<Pressed>(hit).is_some());
+        assert_eq!(bounds(&app, hit), hit_bounds);
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
     }
 
     #[test]
@@ -3382,6 +3461,10 @@ mod tests {
 
     /// Three groups of nine actions, as in a game with a long Controls tab.
     fn long_controls(scratch: &Scratch, size: UVec2) -> App {
+        long_controls_with_style(scratch, size, ScreenStyle::default())
+    }
+
+    fn long_controls_with_style(scratch: &Scratch, size: UVec2, style: ScreenStyle) -> App {
         let mut plugin = SettingsPlugin::new("test-game")
             .file(scratch.file())
             .defaults(crate::values::Defaults {
@@ -3394,7 +3477,7 @@ mod tests {
                 },
                 ..default()
             })
-            .screen(ScreenStyle::default());
+            .screen(style);
         let keys = [
             KeyCode::KeyA,
             KeyCode::KeyB,
@@ -3609,6 +3692,58 @@ mod tests {
             }
             assert_eq!(app.world().resource::<Screen<usize>>().menu.selected(), 1);
             assert!(scroll_y(&mut app) < bottom_offset);
+        }
+    }
+
+    #[test]
+    fn selected_controls_keep_focus_and_shadow_clearance_at_both_scroll_ends() {
+        for scale in [1.0, 2.0] {
+            let scratch = Scratch::new(&format!("controls_chrome_clearance_{scale}"));
+            let mut style = ScreenStyle {
+                selection: Some(SelectionLook {
+                    raised: raised_fixture(8.),
+                    background: Color::WHITE,
+                    text: Color::BLACK,
+                }),
+                focus_outline: Some(Outline::new(px(2), px(3), Color::WHITE)),
+                button_node: Node {
+                    border: UiRect::all(px(1)),
+                    ..default()
+                },
+                ..default()
+            };
+            style.motion = quick_motion();
+            let clearance = scroll_clearance(&style);
+            let mut app = long_controls_with_style(&scratch, uvec2(1280, 720), style);
+            app.insert_resource(UiScale(scale));
+            app.update();
+
+            let assert_clearance = |app: &mut App| {
+                let selected = app.world().resource::<Screen<usize>>().menu.selected();
+                let row = button_bounds(app, Target::Row(selected));
+                let viewport = list_viewport(app);
+                let view = bounds(app, viewport);
+                let scale_clearance = clearance
+                    / app
+                        .world()
+                        .get::<ComputedNode>(viewport)
+                        .unwrap()
+                        .inverse_scale_factor;
+                assert!(
+                    row.min.y - scale_clearance >= view.min.y - 1.0
+                        && row.max.y + scale_clearance <= view.max.y + 1.0,
+                    "scale {scale}, selected row {selected}: row {row:?}, view {view:?}, clearance {scale_clearance}"
+                );
+            };
+
+            while app.world().resource::<Screen<usize>>().menu.selected() > 1 {
+                tap(&mut app, KeyCode::ArrowUp);
+            }
+            assert_clearance(&mut app);
+            while app.world().resource::<Screen<usize>>().menu.selected() < 30 {
+                tap(&mut app, KeyCode::ArrowDown);
+            }
+            assert_clearance(&mut app);
         }
     }
 

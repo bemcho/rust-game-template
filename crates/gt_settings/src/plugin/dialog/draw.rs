@@ -147,7 +147,7 @@ fn spawn_list(
                 BackgroundColor(style.row_background),
             );
             let mut hit = list.spawn(marker);
-            if style.motion.moves_widgets() {
+            if style.motion.moves_widgets() || style.selection.is_some() {
                 lift_content(&mut hit, style.row.clone(), chrome, |face| {
                     spawn_row_texts(face, content, style)
                 });
@@ -911,15 +911,12 @@ mod tests {
     fn dialog_defaults_keep_selected_rows_and_answers_raised() {
         let mut app = dialog_app();
         let selection = crate::SelectionLook {
-            raised: Raised {
-                border: None,
-                ..raised_fixture(8.)
-            },
+            raised: raised_fixture(8.),
             background: Color::srgb(0.7, 0.9, 0.9),
             text: Color::BLACK,
         };
         let outline = Outline::new(px(1), px(2), Color::WHITE);
-        let style = DialogStyle {
+        let mut style = DialogStyle {
             raised: raised_fixture(9.),
             button_raised: raised_fixture(6.),
             button_lit: lit_fixture(),
@@ -927,14 +924,10 @@ mod tests {
             lit_text: None,
             focus_outline: Some(outline),
             selection: Some(selection.clone()),
-            motion: crate::Motion {
-                quick: std::time::Duration::from_millis(120),
-                lift_px: 2.,
-                press_px: 1.,
-                ..default()
-            },
             ..themed_style()
         };
+        style.row.border = UiRect::all(px(1));
+        style.button.border = UiRect::all(px(1));
         app.insert_resource(DialogDefaults(style.clone()));
         let root = app
             .world_mut()
@@ -959,6 +952,15 @@ mod tests {
             assert_eq!(raised_of(app, face), look_of(&selection.raised));
         };
         assert_selected(&app, first);
+        assert_eq!(
+            app.world().get::<Node>(rows[0]).unwrap().border_radius,
+            BorderRadius::ZERO
+        );
+        assert_eq!(
+            app.world().get::<Node>(first).unwrap().border,
+            UiRect::all(px(1))
+        );
+        assert!(app.world().get::<BorderGradient>(first).is_some());
         assert_eq!(app.world().get::<Outline>(first), Some(&outline));
         assert_eq!(ink(&app, name), selection.text);
         assert_eq!(ink(&app, digit_span), selection.text);
@@ -987,6 +989,14 @@ mod tests {
         let yes_face = lift_face(&app, yes);
         let yes_label = children(&app, yes_face)[0];
         assert_selected(&app, yes_face);
+        assert_eq!(
+            app.world().get::<Node>(yes).unwrap().border_radius,
+            BorderRadius::ZERO
+        );
+        assert_eq!(
+            app.world().get::<Node>(yes_face).unwrap().border_radius,
+            BorderRadius::all(px(8))
+        );
         assert_eq!(app.world().get::<Outline>(yes_face), Some(&outline));
         assert_eq!(
             app.world().get::<Node>(yes_face).unwrap().padding,
