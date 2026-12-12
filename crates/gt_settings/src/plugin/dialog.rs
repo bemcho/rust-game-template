@@ -23,8 +23,8 @@ use super::motion::{Motion, MotionClock};
 use super::raised::HeldBy;
 use super::screen::stop_pointer_events;
 use super::{HoverItem, MenuMoved, SettingsOpen, WidgetMoved, WidgetSystems};
-use crate::Raised;
 use crate::dialog::{DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuMove};
+use crate::{Raised, SelectionLook};
 
 /// What a game has of the dialogs: add it beside the settings plugin. No dialog
 /// exists until the game spawns a [`Dialog`].
@@ -209,7 +209,11 @@ pub struct DialogStyle {
     pub button_lit: Raised,
     /// Held material for either answer and Delete. Empty keeps the unpressed look.
     pub button_pressed: Raised,
-    /// Replaces the flat highlight on the selected row or answer.
+    /// Persistent material and ink for enabled selected rows and selected
+    /// answers. Takes precedence over lit and pressed materials on those controls.
+    pub selection: Option<SelectionLook>,
+    /// Keyboard focus outline. Replaces the stock highlight when `selection`
+    /// is absent, and accompanies the selected material otherwise.
     pub focus_outline: Option<Outline>,
 }
 
@@ -267,6 +271,7 @@ impl DialogStyle {
             || self.button_raised != Raised::default()
             || self.button_lit != Raised::default()
             || self.button_pressed != Raised::default()
+            || self.selection.is_some()
             || self.focus_outline.is_some()
     }
 }
@@ -336,6 +341,7 @@ impl Default for DialogStyle {
             button_raised: Raised::default(),
             button_lit: Raised::default(),
             button_pressed: Raised::default(),
+            selection: None,
             focus_outline: None,
         }
     }

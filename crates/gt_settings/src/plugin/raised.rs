@@ -13,6 +13,16 @@ pub struct Raised {
     pub radius: Option<Val>,
 }
 
+/// Persistent material and ink for a selected Settings tab, row or action,
+/// or for a dialog's selected row or answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionLook {
+    pub raised: Raised,
+    /// Flat fill underneath any gradient in `raised`.
+    pub background: Color,
+    pub text: Color,
+}
+
 #[derive(Component, Default)]
 struct ChromeBase {
     shadow: Option<Option<BoxShadow>>,
