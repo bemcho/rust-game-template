@@ -209,7 +209,9 @@ pub(crate) fn add_units(app: &mut App) {
         .add_systems(
             Update,
             (
-                move_units.run_if(in_state(AppState::Playing)),
+                move_units
+                    .run_if(in_state(AppState::Playing))
+                    .run_if(crate::pause::gameplay_running),
                 note_arrivals,
             )
                 .after(PathSystems),

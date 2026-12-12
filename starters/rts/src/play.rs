@@ -31,8 +31,8 @@ pub(crate) struct Script {
     events: Vec<Event>,
     /// The first of them that has not happened.
     next: usize,
-    /// The real time, in seconds, at which the game began to play.
-    started: Option<f64>,
+    /// Gameplay seconds elapsed; paused frames do not advance it.
+    elapsed: f64,
 }
 
 /// Runs `events` while playing, before paths are planned, so that an order is
@@ -42,7 +42,7 @@ pub(crate) fn add_play(app: &mut App, events: Vec<Event>) {
     app.insert_resource(Script {
         events,
         next: 0,
-        started: None,
+        elapsed: 0.0,
     })
     .add_systems(
         Update,
@@ -55,8 +55,7 @@ pub(crate) fn add_play(app: &mut App, events: Vec<Event>) {
 
 /// Does each event once, in order, when its time has come.
 fn run_script(time: Res<Time<Real>>, mut script: ResMut<Script>, mut stage: Stage) {
-    let now = time.elapsed_secs_f64();
-    let playing_for = now - *script.started.get_or_insert(now);
+    let playing_for = script.elapsed;
     while let Some(event) = script.events.get(script.next).cloned() {
         if f64::from(event.at_s) > playing_for {
             break;
@@ -64,6 +63,7 @@ fn run_script(time: Res<Time<Real>>, mut script: ResMut<Script>, mut stage: Stag
         stage.act(event.act, script.next);
         script.next += 1;
     }
+    script.elapsed += time.delta_secs_f64();
 }
 
 /// What the events act on.

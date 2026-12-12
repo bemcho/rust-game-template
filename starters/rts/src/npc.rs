@@ -254,7 +254,8 @@ pub(crate) fn add_npcs(app: &mut App, spawn_demo: bool) {
             move_npcs.after(PathSystems).before(move_units),
             time_news,
         )
-            .run_if(in_state(AppState::Playing)),
+            .run_if(in_state(AppState::Playing))
+            .run_if(crate::pause::gameplay_running),
     );
     if spawn_demo {
         app.add_systems(OnEnter(AppState::Playing), spawn_cast);

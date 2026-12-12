@@ -5449,6 +5449,7 @@ dependencies = [
  "gt_npc",
  "gt_path",
  "gt_playtest",
+ "gt_select",
  "gt_settings",
  "gt_sound",
  "gt_synth",
