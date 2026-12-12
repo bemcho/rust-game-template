@@ -38,10 +38,11 @@ pub fn hit_mesh_outline(
 #[cfg(test)]
 mod select_geometry {
     use super::*;
+    use bevy::camera::CameraProjection;
     use bevy::camera::RenderTargetInfo;
     use bevy::math::UVec2;
     use bevy::mesh::{Mesh, PrimitiveTopology};
-    use bevy::prelude::{CameraProjection, OrthographicProjection, Transform};
+    use bevy::prelude::{OrthographicProjection, Transform};
 
     #[test]
     fn projects_an_upright_mesh_and_applies_viewport_origin_once() {
