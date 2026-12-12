@@ -40,6 +40,10 @@ impl Default for Notice {
 /// Optional notice styling. Font and text overrides apply when the notice is
 /// added. Chrome updates on existing notices and restores the caller's values
 /// as each override is removed.
+///
+/// When bridging a reduced-motion preference, compare it with `motion.reduce`
+/// before assigning. Writing the same value every frame marks `NoticeStyle`
+/// changed and clones gradients and shadows for every live notice.
 #[derive(Resource, Default)]
 pub struct NoticeStyle {
     pub font: Option<Handle<Font>>,

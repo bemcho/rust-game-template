@@ -330,14 +330,17 @@ impl DialogWidgetItem<'_, '_> {
             .item
             .copied()
             .or_else(|| self.cursor_item.map(|item| item.0));
-        let live = !coverage.settings_open
-            && coverage.top == self.owner()
-            && !self.disabled
+        let active = !coverage.settings_open && coverage.top == self.owner() && !self.disabled;
+        let live = active
             && item.is_some_and(|item| item.live)
             && (self.delete.is_none() || cursor.0.can_delete(&dialog.rows));
         let (lit, focused) = if let Some(row) = self.row {
             let selected = row.row == cursor.lit();
-            (selected, live && selected && cursor.asking().is_none())
+            let focused = active
+                && selected
+                && cursor.asking().is_none()
+                && (live || cursor.0.can_delete(&dialog.rows));
+            (selected, focused)
         } else if let Some(answer) = self.answer {
             let selected = answer.yes == cursor.yes_lit();
             (selected, live && selected)
@@ -714,29 +717,83 @@ mod tests {
         }
     }
 
-    #[test]
-    fn elevation_review_confirmation_moves_one_focus_ring_between_row_and_answers() {
-        let mut app = dialog_app();
-        let ring = Outline::new(px(2), px(3), Color::WHITE);
-        let style = DialogStyle {
+    fn assert_only_ring(app: &mut App, ring: Outline, focused: Entity) {
+        let rings: Vec<_> = all::<Outline>(app)
+            .into_iter()
+            .filter(|&entity| app.world().get::<Outline>(entity) == Some(&ring))
+            .collect();
+        assert_eq!(rings, [focused]);
+    }
+
+    fn focus_style(ring: Outline) -> DialogStyle {
+        DialogStyle {
             focus_outline: Some(ring),
             motion: crate::Motion {
                 quick: std::time::Duration::from_millis(120),
                 lift_px: 2.,
+                press_px: 1.,
                 ..default()
             },
             ..default()
+        }
+    }
+
+    #[test]
+    fn disabled_deletable_row_shares_one_ring_with_the_delete_question() {
+        let mut app = dialog_app();
+        let ring = Outline::new(px(2), px(3), Color::WHITE);
+        let style = focus_style(ring);
+        let dim = style.dim;
+        let mut dialog = list_dialog(rows(2));
+        dialog.rows[1].enabled = false;
+        dialog.rows[1].delete = Some(question());
+        spawn_with(&mut app, dialog, style);
+        let first = rows_drawn(&mut app)[0];
+        let first_face = lift_face(&app, first);
+        assert_only_ring(&mut app, ring, first_face);
+
+        let assert_disabled = |app: &mut App, choice: Option<bool>| {
+            let row = rows_drawn(app)[1];
+            let face = lift_face(app, row);
+            let hit = choice.map_or(row, |yes| answer(app, yes));
+            assert_only_ring(app, ring, lift_face(app, hit));
+            assert_eq!(transform(app, face), UiTransform::IDENTITY);
+            assert!(app.world().get::<Tween>(face).is_none());
+            assert!(app.world().get::<Pressed>(row).is_none());
+            assert_eq!(
+                app.world()
+                    .get::<TextColor>(children(app, face)[0])
+                    .unwrap()
+                    .0,
+                dim
+            );
         };
-        spawn_with(&mut app, style_dialog(), style);
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_disabled(&mut app, None);
+        let row = rows_drawn(&mut app)[1];
+        super::super::tests::rest_on(&mut app, Some(row));
+        assert_disabled(&mut app, None);
+        press(&mut app, row, PointerButton::Primary);
+        assert_disabled(&mut app, None);
+        release(&mut app, row);
+        tap(&mut app, KeyCode::Delete);
+        assert_disabled(&mut app, Some(true));
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_disabled(&mut app, Some(false));
+        tap(&mut app, KeyCode::Enter);
+        assert_disabled(&mut app, None);
+    }
+
+    #[test]
+    fn elevation_review_confirmation_moves_one_focus_ring_between_row_and_answers() {
+        let mut app = dialog_app();
+        let ring = Outline::new(px(2), px(3), Color::WHITE);
+        spawn_with(&mut app, style_dialog(), focus_style(ring));
         let assert_focus = |app: &mut App, choice: Option<bool>| {
             let row = rows_drawn(app)[0];
             let hit = choice.map_or(row, |yes| answer(app, yes));
             let focused = lift_face(app, hit);
-            let rings: Vec<_> = all::<Outline>(app)
-                .into_iter()
-                .filter(|&entity| app.world().get::<Outline>(entity) == Some(&ring))
-                .collect();
-            assert_eq!(rings, [focused]);
+            assert_only_ring(app, ring, focused);
             step(app, 5);
             assert_eq!(transform(app, focused).translation.y, px(-2));
             if choice.is_some() {
