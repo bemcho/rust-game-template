@@ -1295,16 +1295,38 @@ impl ActionLook {
     }
 }
 
-type ScreenWidget = (
-    Entity,
-    &'static Target,
-    Option<&'static ActionLook>,
-    Option<&'static CursorHover>,
-    Option<&'static Hoverable>,
-    Has<Pressed>,
-    Has<InteractionDisabled>,
-    Option<&'static mut PaintedWidget>,
-);
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+struct ScreenWidget {
+    entity: Entity,
+    target: &'static Target,
+    action: Option<&'static ActionLook>,
+    cursor: Option<&'static CursorHover>,
+    item: Option<&'static Hoverable>,
+    pressed: Has<Pressed>,
+    disabled: Has<InteractionDisabled>,
+    painted: Option<&'static mut PaintedWidget>,
+}
+
+impl ScreenWidgetItem<'_, '_> {
+    fn state(&self, selection: PaintSelection, hover: &HoverItem) -> PaintState {
+        let item = self
+            .item
+            .copied()
+            .or_else(|| self.cursor.map(|cursor| cursor.0));
+        let live = selection.live
+            && !self.disabled
+            && item.is_some_and(|item| item.live && item.owner == selection.root);
+        let selected = *self.target == Target::Row(selection.selected);
+        PaintState {
+            live,
+            selected,
+            focused: live && selection.focused && selected,
+            hovered: live && item.is_some_and(|item| hover.is_over_widget(item)),
+            pressed: live && self.pressed,
+        }
+    }
+}
 
 #[derive(Component, Default, PartialEq, Eq)]
 struct PaintedWidget(Option<PaintState>);
@@ -1366,16 +1388,13 @@ fn apply_pressed_look<A: Copy + Eq + Send + Sync + 'static>(
     {
         panel.paint(&mut commands, &style.raised);
     }
-    let live = screen.has_keys && screen.capture.is_none();
-    let selected = screen.menu.selected();
-    let selection = Some(PaintSelection {
+    let selection = PaintSelection {
         root: screen.root,
-        selected,
+        selected: screen.menu.selected(),
         focused: screen.focus_visible,
-        live,
-    });
-    let selection_changed = *previous != selection;
-    *previous = selection;
+        live: screen.has_keys && screen.capture.is_none(),
+    };
+    let selection_changed = previous.replace(selection) != Some(selection);
     let opted_in = style.paints_widgets();
     if !opted_in && !style.is_changed() {
         return;
@@ -1391,100 +1410,119 @@ fn apply_pressed_look<A: Copy + Eq + Send + Sync + 'static>(
     {
         return;
     }
-    for (entity, target, action, cursor, item, pressed, disabled, painted) in &mut widgets {
-        if painted.is_none() && (!opted_in || !matches!(target, Target::Row(_))) {
+    for widget in &mut widgets {
+        let row = matches!(widget.target, Target::Row(_));
+        if widget.painted.is_none() && (!opted_in || !row) {
             continue;
         }
-        let item = item.copied().or_else(|| cursor.map(|cursor| cursor.0));
-        let live =
-            live && !disabled && item.is_some_and(|item| item.live && item.owner == screen.root);
-        if !live && pressed {
+        let entity = widget.entity;
+        let state = widget.state(selection, &hover);
+        if !state.live && widget.pressed {
             commands.entity(entity).remove::<(Pressed, HeldBy)>();
         }
-        let selected = *target == Target::Row(selected);
-        let state = PaintState {
-            live,
-            selected,
-            focused: live && screen.focus_visible && selected,
-            hovered: live && item.is_some_and(|item| hover.is_over_widget(item)),
-            pressed: live && pressed,
-        };
-        let old = painted.as_deref().and_then(|painted| painted.0);
+        let old = widget.painted.as_deref().and_then(|painted| painted.0);
         if old == Some(state) && !preference_changed && !style.is_changed() {
             continue;
         }
         if !opted_in {
             commands.entity(entity).remove::<PaintedWidget>();
-        } else if let Some(mut painted) = painted {
+        } else if let Some(mut painted) = widget.painted {
             painted.set_if_neq(PaintedWidget(Some(state)));
         } else {
             commands.entity(entity).insert(PaintedWidget(Some(state)));
         }
+
         let face = surface(entity, &looks.children, &looks.visuals);
-        let primary = action == Some(&ActionLook::Primary);
-        if matches!(target, Target::Row(_))
-            && (style.is_changed() || old.is_none_or(|old| old.selected != state.selected))
-        {
-            let (ink, band) = row_colors(primary, selected, &style);
-            if let Ok(mut background) = looks.bands.get_mut(face) {
-                background.set_if_neq(BackgroundColor(band));
-            }
-            for child in looks.children.iter_descendants(entity) {
-                if let Ok(mut color) = looks.inks.get_mut(child) {
-                    color.set_if_neq(TextColor(ink));
-                }
-            }
+        let primary = widget.action == Some(&ActionLook::Primary);
+        if row && (style.is_changed() || old.is_none_or(|old| old.selected != state.selected)) {
+            looks.paint_row(entity, face, row_colors(primary, state.selected, &style));
         }
         if let Ok((outline, base)) = looks.outlines.get(face) {
-            let next = if let Some(focus) = &style.focus_outline {
-                state.focused.then_some(*focus)
-            } else {
-                (selected && primary && style.button_background.is_some())
-                    .then(|| Outline::new(px(1), px(1), style.selected))
-            };
+            let next = state.outline(widget.action, &style);
             paint_outline(commands.entity(face), outline, base, next.as_ref());
         }
-        let motion = style.motion;
-        if motion.moves_widgets() {
-            let target = if state.pressed {
-                motion.press_px
-            } else if state.hovered || (state.focused && style.focus_outline.is_some()) {
-                -motion.lift_px
-            } else {
-                0.0
-            };
-            let row_ink = looks
+        looks.move_widget(&mut commands, &clock, (entity, face), state, &style);
+        if let Some(action) = widget.action
+            && let Ok(mut node) = looks.raised.get_mut(face)
+        {
+            node.paint(&mut commands, state.material(*action, &style));
+        }
+    }
+}
+
+impl ScreenLooks<'_, '_> {
+    fn move_widget(
+        &mut self,
+        commands: &mut Commands,
+        clock: &MotionClock,
+        (entity, face): (Entity, Entity),
+        state: PaintState,
+        style: &ScreenStyle,
+    ) {
+        if style.motion.moves_widgets() {
+            let row_ink = self
                 .children
                 .iter_descendants(entity)
-                .filter(|&child| looks.inks.contains(child));
+                .filter(|&child| self.inks.contains(child));
+            let target = state.offset(style);
             for visual in std::iter::once(face).chain(row_ink) {
-                if let Ok((transform, tween)) = looks.transforms.get_mut(visual) {
+                if let Ok((transform, tween)) = self.transforms.get_mut(visual) {
                     clock.offset(
                         commands.entity(visual),
                         transform,
                         tween,
-                        motion,
+                        style.motion,
                         target,
-                        live,
+                        state.live,
                     );
                 }
             }
         }
-        let Some(action) = action else { continue };
+    }
+
+    fn paint_row(&mut self, entity: Entity, face: Entity, (ink, band): (Color, Color)) {
+        if let Ok(mut background) = self.bands.get_mut(face) {
+            background.set_if_neq(BackgroundColor(band));
+        }
+        for child in self.children.iter_descendants(entity) {
+            if let Ok(mut color) = self.inks.get_mut(child) {
+                color.set_if_neq(TextColor(ink));
+            }
+        }
+    }
+}
+
+impl PaintState {
+    fn outline(self, action: Option<&ActionLook>, style: &ScreenStyle) -> Option<Outline> {
+        if let Some(focus) = style.focus_outline {
+            return self.focused.then_some(focus);
+        }
+        (self.selected && action == Some(&ActionLook::Primary) && style.button_background.is_some())
+            .then(|| Outline::new(px(1), px(1), style.selected))
+    }
+
+    fn offset(self, style: &ScreenStyle) -> f32 {
+        if self.pressed {
+            style.motion.press_px
+        } else if self.hovered || (self.focused && style.focus_outline.is_some()) {
+            -style.motion.lift_px
+        } else {
+            0.0
+        }
+    }
+
+    fn material(self, action: ActionLook, style: &ScreenStyle) -> &Raised {
         let (idle, over) = match action {
             ActionLook::Primary => (&style.button_primary, &style.button_primary_hover),
             ActionLook::Secondary => (&style.button, &style.button_hover),
         };
-        let held = action.pressed_look(&style);
-        let raised = if state.pressed && held != &Raised::default() {
+        let held = action.pressed_look(style);
+        if self.pressed && held != &Raised::default() {
             held
-        } else if state.hovered {
+        } else if self.hovered {
             over.as_ref().unwrap_or(idle)
         } else {
             idle
-        };
-        if let Ok(mut node) = looks.raised.get_mut(face) {
-            node.paint(&mut commands, raised);
         }
     }
 }
@@ -1511,14 +1549,12 @@ fn spawn_tabs(
             } else {
                 (style.dim, Color::NONE)
             };
-            // The shown tab is lit already: hovering it changes nothing, so it
-            // neither ticks nor lights.
+            let themed = style.styles_tabs();
             let item = Hoverable {
-                live: hover.live && tab != shown,
+                live: hover.live && tab != shown && (!themed || !hover.confirming),
                 ..hover.item(target)
             };
             // Reserve the same space on both tabs so switching moves nothing.
-            let themed = style.styles_tabs();
             let mut tab_border = if themed {
                 style.button_node.border
             } else {
@@ -2119,6 +2155,43 @@ mod tests {
         assert_eq!(transform(&app, hit), UiTransform::IDENTITY);
         mouse(&mut app, MouseButton::Left, ButtonState::Released);
         assert!(!app.world().contains_resource::<Screen<TestAction>>());
+    }
+
+    #[test]
+    fn elevation_review_confirmation_keeps_tabs_still_and_unpressed() {
+        let scratch = Scratch::new("elevation_review_confirmation_tabs");
+        let style = ScreenStyle {
+            button: raised_fixture(6.),
+            button_hover: Some(lit_fixture()),
+            button_pressed: raised_fixture(3.),
+            motion: quick_motion(),
+            ..default()
+        };
+        let mut app = screen_app_with(plugin_for_test(&scratch).screen(style.clone()));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            30,
+        )));
+        open(&mut app);
+        apply_borderless(&mut app);
+        let target = Target::Tab(Tab::Audio);
+        let hit = button(&mut app, target);
+        let face = lift_face(&app, hit);
+        let assert_idle = |app: &App| {
+            assert!(app.world().contains_resource::<PendingDisplay>());
+            assert!(app.world().get::<Pressed>(hit).is_none());
+            assert!(app.world().get::<Tween>(face).is_none());
+            assert_eq!(transform(app, face), UiTransform::IDENTITY);
+            assert_eq!(raised_of(app, face), look_of(&style.button));
+        };
+        assert_idle(&app);
+        rest_on(&mut app, Some(target));
+        assert_idle(&app);
+        press(&mut app, hit, PointerButton::Primary);
+        assert_idle(&app);
+        motion_step(&mut app, 4);
+        assert_idle(&app);
+        release(&mut app, hit);
+        assert_idle(&app);
     }
 
     #[test]
