@@ -107,8 +107,9 @@ mod select_geometry {
         let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         assert!(hits_outline([5.0, 5.0], &square, 0.0));
         assert!(hits_outline([10.0, 5.0], &square, 0.0));
-        assert!(hits_outline([10.6, 10.8], &square, 1.0));
-        assert!(!hits_outline([10.61, 10.8], &square, 1.0));
+        // The 3–4–5 triangle gives an exactly representable corner distance.
+        assert!(hits_outline([13.0, 14.0], &square, 5.0));
+        assert!(!hits_outline([13.015625, 14.0], &square, 5.0));
         assert!(hits_outline([10.0, 10.0], &square, 0.0));
         assert!(hits_outline([10.0, 10.0], &square, 4.0));
         assert!(!hits_outline([14.01, 10.0], &square, 4.0));
