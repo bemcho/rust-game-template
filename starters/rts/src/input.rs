@@ -409,7 +409,7 @@ pub(crate) mod tests {
     use crate::nav::add_nav;
     use crate::scene::tests::some_scene;
     use crate::settings_plugin;
-    use crate::tests::{Scratch, key};
+    use crate::tests::{Scratch, key, tap};
     use crate::units::{add_units, unit_bundle};
 
     pub(crate) fn app(scratch: &Scratch) -> App {
@@ -862,8 +862,8 @@ pub(crate) mod tests {
         frame(&mut app);
         key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
         frame(&mut app);
-        key(&mut app, KeyCode::Enter, ButtonState::Pressed);
-        frame(&mut app);
+        // The Settings screen consumes the request on the release frame.
+        tap(&mut app, KeyCode::Enter);
         assert!(app.world().contains_resource::<gt_settings::SettingsOpen>());
 
         key(&mut app, KeyCode::Escape, ButtonState::Pressed);
@@ -897,8 +897,8 @@ pub(crate) mod tests {
             key(&mut app, key_code, ButtonState::Released);
             frame(&mut app);
         }
-        key(&mut app, KeyCode::Enter, ButtonState::Pressed);
-        frame(&mut app);
+        // The menu applies each page change on the following update.
+        tap(&mut app, KeyCode::Enter);
         let menu = {
             let world = app.world_mut();
             let mut menus = world.query::<(Entity, &PauseMenu)>();
@@ -907,11 +907,7 @@ pub(crate) mod tests {
             menu
         };
         assert!(app.world().resource::<Messages<AppExit>>().is_empty());
-        key(&mut app, KeyCode::Enter, ButtonState::Released);
-        frame(&mut app);
-
-        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
-        frame(&mut app);
+        tap(&mut app, KeyCode::Escape);
         {
             let world = app.world_mut();
             assert_eq!(
@@ -921,8 +917,6 @@ pub(crate) mod tests {
         }
         assert!(app.world().resource::<Messages<AppExit>>().is_empty());
 
-        key(&mut app, KeyCode::Escape, ButtonState::Released);
-        frame(&mut app);
         key(&mut app, KeyCode::Enter, ButtonState::Pressed);
         frame(&mut app);
         key(&mut app, KeyCode::Enter, ButtonState::Released);

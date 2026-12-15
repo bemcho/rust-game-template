@@ -200,6 +200,10 @@ pub(crate) struct Arrivals {
 /// Moves the units after `gt_path` has steered them, and keeps count of the
 /// orders that ended.
 pub(crate) fn add_units(app: &mut App) {
+    // Headless unit, script and trace fixtures can run the motor without a pause menu.
+    #[cfg(test)]
+    app.init_resource::<crate::pause::PauseFrame>();
+
     app.init_resource::<MoveStats>()
         .init_resource::<Arrivals>()
         .add_systems(

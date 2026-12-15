@@ -6,8 +6,8 @@ use gt_map::map_closed;
 use gt_npc::NpcSystems;
 use gt_path::PathSystems;
 use gt_settings::{
-    DialogRow, PauseAction, PauseMenu, PauseMenuAction, PauseMenuPlugin, PauseSystems, PauseTexts,
-    settings_closed,
+    DialogPlugin, DialogRow, PauseAction, PauseMenu, PauseMenuAction, PauseMenuPlugin,
+    PauseSystems, PauseTexts, settings_closed,
 };
 
 use crate::{Action, AppState, BeforePathPlanning};
@@ -21,7 +21,7 @@ struct Paused {
 pub(crate) struct PauseFrame(bool);
 
 pub(crate) fn add_pause(app: &mut App) {
-    app.add_plugins(PauseMenuPlugin)
+    app.add_plugins((DialogPlugin, PauseMenuPlugin))
         .init_resource::<PauseFrame>()
         .add_systems(PreUpdate, latch_pause_frame)
         .add_systems(

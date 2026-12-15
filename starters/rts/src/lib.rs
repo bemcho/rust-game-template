@@ -709,7 +709,7 @@ mod tests {
         let file = scratch.0.join("settings.txt");
         let args = ["rts", "--settings", file.to_str().expect("UTF-8")];
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, InputPlugin))
+        app.add_plugins((MinimalPlugins, InputPlugin, StatesPlugin))
             .add_plugins(settings_plugin(args.map(String::from).to_vec()))
             .insert_state(AppState::Playing)
             .insert_resource(plane_heights())

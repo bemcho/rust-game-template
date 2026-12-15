@@ -653,6 +653,7 @@ mod tests {
             NpcPlugin::new(),
         ))
         .insert_state(AppState::Playing)
+        .init_resource::<crate::pause::PauseFrame>()
         .insert_resource(TerrainHeights(Heightfield::build(map, &flat)))
         .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         app.configure_sets(Update, BeforePathPlanning.before(PathSystems));
@@ -679,6 +680,7 @@ mod tests {
             NpcPlugin::new(),
         ))
         .init_state::<AppState>()
+        .init_resource::<crate::pause::PauseFrame>()
         .insert_resource(TerrainHeights(Heightfield::build(map, &flat)))
         .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         app.configure_sets(Update, BeforePathPlanning.before(PathSystems));
