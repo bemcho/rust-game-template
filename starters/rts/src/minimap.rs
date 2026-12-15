@@ -216,7 +216,7 @@ mod tests {
     use bevy::window::PrimaryWindow;
     use gt_cutscene::CutscenePlaying;
     use gt_map::MapStats;
-    use gt_settings::SettingsOpen;
+    use gt_settings::{PauseMenu, SettingsOpen};
 
     #[test]
     fn map_colour_follows_height_and_slope() {
@@ -260,8 +260,8 @@ mod tests {
         .add_systems(
             PreUpdate,
             dispatch_focused_input::<KeyboardInput>.after(bevy::input::InputSystems),
-        )
-        .add_systems(Update, crate::open_settings.run_if(settings_closed()));
+        );
+        crate::pause::add_pause(&mut app);
         add_minimap(&mut app, &[]);
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut().spawn((
@@ -469,7 +469,9 @@ mod tests {
         crate::tests::key(&mut app, KeyCode::Escape, bevy::input::ButtonState::Pressed);
         app.update();
         app.update();
-        assert!(app.world().contains_resource::<SettingsOpen>());
+        let world = app.world_mut();
+        let mut menus = world.query::<&PauseMenu>();
+        assert!(menus.iter(world).next().is_some());
     }
 
     #[test]

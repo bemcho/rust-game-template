@@ -4,7 +4,7 @@ use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use gt_camera::OrbitCamera;
-use gt_collision::{SolidIndex, UnitIndex};
+use gt_collision::SolidIndex;
 use gt_cutscene::cutscene_idle;
 use gt_hud::{WorldInput, keys_on_world, pointer_on_world};
 use gt_path::{MoveOrder, PathSystems};
@@ -17,7 +17,7 @@ use crate::buildings::{
 };
 use crate::cues::CueKind;
 use crate::hud::HudNote;
-use crate::select::{PICK_SLACK, in_box, is_drag, pick};
+use crate::select::{in_box, is_drag, pick};
 use crate::sites::Site;
 use crate::sound::Cue;
 use crate::units::{UnitKind, UnitLook};
@@ -41,7 +41,7 @@ pub const BUILD_SIZE: [f32; 2] = [20.0, 12.0];
 
 /// The screen rectangle and where its drag began.
 #[derive(Component, Default)]
-struct DragBox(Option<Vec2>);
+pub(crate) struct DragBox(Option<Vec2>);
 
 /// Aims the pointer at the terrain, then applies the player's interactions.
 pub(crate) fn add_input(app: &mut App) {
@@ -131,7 +131,7 @@ fn make_drag_box(mut commands: Commands) {
 
 /// A map, a settings screen or a cut scene interrupts a gesture; don't finish
 /// it on the other side.
-fn cancel_drag(mut boxes: Query<(&mut DragBox, &mut Node)>) {
+pub(crate) fn cancel_drag(mut boxes: Query<(&mut DragBox, &mut Node)>) {
     for (mut drag, mut node) in &mut boxes {
         if drag.0.is_some() {
             drag.0 = None;
@@ -152,8 +152,8 @@ fn select(
     world: Res<WorldInput>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    index: Res<UnitIndex>,
-    units: Query<(Entity, &GlobalTransform, Has<Selected>), With<UnitKind>>,
+    meshes: Res<Assets<Mesh>>,
+    units: Query<(Entity, &UnitKind, &Mesh3d, &GlobalTransform, Has<Selected>)>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     mut boxes: Query<(&mut DragBox, &mut Node)>,
     mut cues: MessageWriter<Cue>,
@@ -187,28 +187,39 @@ fn select(
         return;
     };
     let mut picked = HashSet::new();
+    let Ok((camera, view)) = cameras.single() else {
+        return;
+    };
     if is_drag(a.to_array(), b.to_array()) {
-        let Ok((camera, view)) = cameras.single() else {
-            return;
-        };
-        for (unit, transform, _) in &units {
+        for (unit, _, _, transform, _) in &units {
             if let Ok(screen) = camera.world_to_viewport(view, transform.translation())
                 && in_box(screen.to_array(), a.to_array(), b.to_array())
             {
                 picked.insert(unit);
             }
         }
-    } else if let Some(ground) = pointer.ground {
-        let nearby = index
-            .near(ground, 2.0 + PICK_SLACK)
-            .filter(|&(unit, _, _)| units.contains(unit))
-            .map(|(unit, at, radius)| (unit, at.to_array(), radius));
-        picked.extend(pick(ground.to_array(), nearby));
+    } else if let (Some(ground), Some(cursor)) = (pointer.ground, pointer.screen) {
+        let hits = units.iter().filter_map(|(unit, _, mesh, transform, _)| {
+            let mesh = meshes.get(&mesh.0)?;
+            gt_select::plugin::hit_mesh_outline(
+                camera,
+                view,
+                mesh,
+                transform,
+                cursor.to_array(),
+                10.0,
+            )
+            .then(|| {
+                let delta = transform.translation().xz() - ground;
+                (unit, delta.length_squared())
+            })
+        });
+        picked.extend(pick(hits));
     }
 
     let add = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let (mut changed, mut count) = (false, 0);
-    for (unit, _, was) in &units {
+    for (unit, _, _, _, was) in &units {
         let selected = picked.contains(&unit) || (add && was);
         count += usize::from(selected);
         if selected != was {
@@ -374,20 +385,25 @@ fn show_selected(
 pub(crate) mod tests {
     use std::time::Duration;
 
+    use bevy::camera::RenderTargetInfo;
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input::{ButtonState, InputPlugin};
+    use bevy::math::UVec2;
     use bevy::picking::backend::HitData;
     use bevy::picking::events::PointerState;
     use bevy::picking::hover::HoverMap;
     use bevy::picking::pointer::PointerId;
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
+    use gt_camera::{Orbit, OrbitCamera};
     use gt_collision::{CollisionPlugin, Shape, Solid};
     use gt_hud::Notice;
     use gt_path::PathPlugin;
+    use gt_settings::{PauseAction, PauseMenu, PauseMenuAction, PausePage};
     use gt_terrain::{Heightfield, Layout};
 
     use super::*;
+    use crate::BeforePathPlanning;
     use crate::buildings::BLAST_SIZE;
     use crate::hud::{Count, HudRoot, add_hud};
     use crate::nav::add_nav;
@@ -417,26 +433,77 @@ pub(crate) mod tests {
         .init_resource::<Assets<Mesh>>()
         .insert_resource(TerrainHeights(Heightfield::build(map, &|_| 0.0)))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = Mat4::from_cols_array(&[
+            1.0 / 64.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0 / 64.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        ]);
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::splat(1000),
+            scale_factor: 1.0,
+        });
+        app.world_mut().spawn((
+            camera,
+            OrbitCamera(Orbit::default()),
+            GlobalTransform::IDENTITY,
+        ));
+        let unit_mesh = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Cylinder::new(0.5, 2.0)));
+        app.insert_resource(TestUnitMesh(unit_mesh));
         app.add_message::<Cue>().add_message::<Blast>();
         add_nav(&mut app);
         add_units(&mut app);
         add_hud(&mut app);
         add_interactions(&mut app);
+        crate::pause::add_pause(&mut app);
         app
     }
 
+    #[derive(Resource, Default)]
+    struct GameplayFrames(usize);
+
+    fn count_gameplay_frame(mut frames: ResMut<GameplayFrames>) {
+        frames.0 += 1;
+    }
+
+    #[derive(Resource)]
+    struct TestUnitMesh(Handle<Mesh>);
+
     pub(crate) fn unit(app: &mut App, ground: Vec2) -> Entity {
+        let mesh = app.world().resource::<TestUnitMesh>().0.clone();
         app.world_mut()
             .spawn(unit_bundle(
                 UnitKind::Small,
                 Vec3::new(ground.x, 0.0, ground.y),
             ))
+            .insert(Mesh3d(mesh))
             .id()
     }
 
     pub(crate) fn point(app: &mut App, ground: Option<Vec2>) {
         *app.world_mut().resource_mut::<Pointer>() = Pointer {
-            screen: Some(Vec2::new(100.0, 100.0)),
+            screen: ground.map(|ground| {
+                Vec2::new(
+                    500.0 + ground.x * (1000.0 / 128.0),
+                    500.0 - ground.y * (1000.0 / 128.0),
+                )
+            }),
             ground,
         };
     }
@@ -481,6 +548,22 @@ pub(crate) mod tests {
         assert!(frame(app).is_empty());
     }
 
+    fn drag_select(app: &mut App, from: Vec2, to: Vec2) {
+        point(app, Some(from));
+        mouse(app, MouseButton::Left, ButtonState::Pressed);
+        frame(app);
+        drag_to(
+            app,
+            Vec2::new(
+                500.0 + to.x * (1000.0 / 128.0),
+                500.0 - to.y * (1000.0 / 128.0),
+            ),
+        );
+        frame(app);
+        mouse(app, MouseButton::Left, ButtonState::Released);
+        frame(app);
+    }
+
     pub(crate) fn selected(app: &mut App) -> Vec<Entity> {
         let world = app.world_mut();
         let mut selected: Vec<_> = world
@@ -509,6 +592,43 @@ pub(crate) mod tests {
         // Adding a unit again does not change the selection.
         click(&mut app, Vec2::ZERO);
         assert_eq!(selected(&mut app), both);
+    }
+
+    #[test]
+    fn click_picking_uses_the_rendered_outline_and_ten_pixel_allowance() {
+        let scratch = Scratch::new("select-outline");
+        let mut app = app(&scratch);
+        let unit = unit(&mut app, Vec2::ZERO);
+
+        point(&mut app, Some(Vec2::ZERO));
+        app.world_mut().resource_mut::<Pointer>().screen = Some(Vec2::new(513.8, 500.0));
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        frame(&mut app);
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        frame(&mut app);
+        assert_eq!(selected(&mut app), [unit]);
+
+        point(&mut app, Some(Vec2::ZERO));
+        app.world_mut().resource_mut::<Pointer>().screen = Some(Vec2::new(513.92, 500.0));
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        frame(&mut app);
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        frame(&mut app);
+        assert!(selected(&mut app).is_empty());
+    }
+
+    #[test]
+    fn reverse_box_drag_keeps_projected_center_selection() {
+        let scratch = Scratch::new("select-box-reverse");
+        let mut app = app(&scratch);
+        let a = unit(&mut app, Vec2::ZERO);
+        let b = unit(&mut app, Vec2::new(10.0, 0.0));
+
+        drag_select(&mut app, Vec2::new(15.0, 5.0), Vec2::new(5.0, -5.0));
+        assert_eq!(selected(&mut app), [b]);
+        drag_select(&mut app, Vec2::new(5.0, -5.0), Vec2::new(15.0, 5.0));
+        assert_eq!(selected(&mut app), [b]);
+        assert!(!selected(&mut app).contains(&a));
     }
 
     /// What picking finds on top under the mouse.
@@ -675,6 +795,182 @@ pub(crate) mod tests {
         assert!(frame(&mut app).is_empty());
         assert!(!drag_box_visible(&mut app));
         assert_eq!(selected(&mut app), [a]);
+    }
+
+    #[test]
+    fn pause_interrupts_drag_and_blocks_world_input_through_resume() {
+        let scratch = Scratch::new("input-pause");
+        let mut app = app(&scratch);
+        let a = unit(&mut app, Vec2::ZERO);
+        app.init_resource::<GameplayFrames>()
+            .add_systems(Update, count_gameplay_frame.in_set(BeforePathPlanning));
+        point(&mut app, Some(Vec2::new(20.0, 20.0)));
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        frame(&mut app);
+        drag_to(&mut app, Vec2::new(140.0, 80.0));
+        frame(&mut app);
+        assert!(drag_box_visible(&mut app));
+        let gameplay_frames = app.world().resource::<GameplayFrames>().0;
+
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        frame(&mut app);
+        assert_eq!(app.world().resource::<GameplayFrames>().0, gameplay_frames);
+        assert!(!drag_box_visible(&mut app));
+        let menu = {
+            let world = app.world_mut();
+            let mut menus = world.query::<(Entity, &PauseMenu)>();
+            let (menu, _) = menus.single(world).expect("one pause menu");
+            menu
+        };
+
+        point(&mut app, Some(Vec2::ZERO));
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        key(&mut app, KeyCode::KeyB, ButtonState::Pressed);
+        assert!(frame(&mut app).is_empty());
+        assert_eq!(app.world().resource::<GameplayFrames>().0, gameplay_frames);
+        {
+            let world = app.world_mut();
+            assert!(world.query::<&Building>().iter(world).next().is_none());
+            assert!(world.get::<PauseMenu>(menu).is_some());
+        }
+
+        app.world_mut().write_message(PauseMenuAction {
+            menu,
+            action: PauseAction::Resume,
+        });
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        assert!(frame(&mut app).is_empty());
+        assert_eq!(app.world().resource::<GameplayFrames>().0, gameplay_frames);
+        assert!(selected(&mut app).is_empty());
+        assert!(!drag_box_visible(&mut app));
+
+        click(&mut app, Vec2::ZERO);
+        assert_eq!(selected(&mut app), [a]);
+        assert!(app.world().resource::<GameplayFrames>().0 > gameplay_frames);
+    }
+
+    #[test]
+    fn pause_settings_returns_to_menu_and_escape_resumes() {
+        let scratch = Scratch::new("input-pause-settings");
+        let mut app = app(&scratch);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        frame(&mut app);
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        frame(&mut app);
+
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+        frame(&mut app);
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
+        frame(&mut app);
+        key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+        frame(&mut app);
+        assert!(app.world().contains_resource::<gt_settings::SettingsOpen>());
+
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        frame(&mut app);
+        assert!(!app.world().contains_resource::<gt_settings::SettingsOpen>());
+        let world = app.world_mut();
+        let mut menus = world.query::<&PauseMenu>();
+        assert_eq!(menus.single(world).unwrap().page(), PausePage::Menu);
+
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        frame(&mut app);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        frame(&mut app);
+        let world = app.world_mut();
+        let mut menus = world.query::<&PauseMenu>();
+        assert!(menus.iter(world).next().is_none());
+    }
+
+    #[test]
+    fn pause_quit_requires_confirmation_with_cancel_focused_first() {
+        let scratch = Scratch::new("input-pause-quit");
+        let mut app = app(&scratch);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        frame(&mut app);
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        frame(&mut app);
+
+        for key_code in [KeyCode::ArrowDown, KeyCode::ArrowDown] {
+            key(&mut app, key_code, ButtonState::Pressed);
+            frame(&mut app);
+            key(&mut app, key_code, ButtonState::Released);
+            frame(&mut app);
+        }
+        key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+        frame(&mut app);
+        let menu = {
+            let world = app.world_mut();
+            let mut menus = world.query::<(Entity, &PauseMenu)>();
+            let (menu, pause) = menus.single(world).expect("one pause menu");
+            assert_eq!(pause.page(), PausePage::ConfirmQuit);
+            menu
+        };
+        assert!(app.world().resource::<Messages<AppExit>>().is_empty());
+        key(&mut app, KeyCode::Enter, ButtonState::Released);
+        frame(&mut app);
+
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        frame(&mut app);
+        {
+            let world = app.world_mut();
+            assert_eq!(
+                world.get::<PauseMenu>(menu).unwrap().page(),
+                PausePage::Menu
+            );
+        }
+        assert!(app.world().resource::<Messages<AppExit>>().is_empty());
+
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        frame(&mut app);
+        key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+        frame(&mut app);
+        key(&mut app, KeyCode::Enter, ButtonState::Released);
+        frame(&mut app);
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+        frame(&mut app);
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
+        frame(&mut app);
+        key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+        frame(&mut app);
+        assert_eq!(app.world().resource::<Messages<AppExit>>().len(), 1);
+    }
+
+    #[test]
+    fn pause_waits_until_intro_and_full_map_release_the_escape_action() {
+        let scratch = Scratch::new("input-pause-priority");
+        let mut app = app(&scratch);
+        app.insert_resource(some_scene());
+
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        frame(&mut app);
+        {
+            let world = app.world_mut();
+            let mut menus = world.query::<&PauseMenu>();
+            assert!(menus.iter(world).next().is_none());
+        }
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        frame(&mut app);
+
+        app.world_mut()
+            .remove_resource::<gt_cutscene::CutscenePlaying>();
+        app.insert_resource(gt_map::FullMapOpen);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        frame(&mut app);
+        {
+            let world = app.world_mut();
+            let mut menus = world.query::<&PauseMenu>();
+            assert!(menus.iter(world).next().is_none());
+        }
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        frame(&mut app);
+
+        app.world_mut().remove_resource::<gt_map::FullMapOpen>();
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        frame(&mut app);
+        let world = app.world_mut();
+        let mut menus = world.query::<&PauseMenu>();
+        assert!(menus.iter(world).next().is_some());
     }
 
     #[test]

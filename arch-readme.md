@@ -2148,26 +2148,30 @@ with the default units beside it and the town to the side.
 wheel zooms, J jumps 1.5 km along x (back when that is off the map), Home frames
 the whole map centred and nearly top-down and again restores the view before it
 (only a left click or drag on a map made in the overview keeps its new focus), M
-toggles the full map, and Esc closes the full map first or opens settings.
+toggles the full map, and Esc closes the full map first or opens Pause.
 Left-click picks a unit, left-drag boxes any on screen, Shift adds to the
 selection, right-click orders the selected units to the ground under the pointer,
 H stops the selected units, B places a 20 m x 12 m building at the pointer and X
-removes the building under it. A
-building is never moved: it is razed and built, or the solid index would report
-the move as one rectangle over both places.
+removes the building under it. Pause offers Resume, Settings and Quit; Quit
+opens a confirmation with Cancel selected. A building is never moved: it is
+razed and built, or the solid index would report the move as one rectangle over
+both places.
 
 **HUD** ([hud.rs](starters/rts/src/hud.rs)): `Units <n>   Selected <m>` at the
 top left; a panel at the bottom centre with the selection by kind and the
 buttons Stop, Deselect and Settings (`bevy_ui_widgets`, no `TabIndex`); above
 it a `Notice` saying what was just done (a `HudNote` message from the player's
 actions; the script's events send none). World input is gated on `gt_hud`'s
-conditions. The selection drag is the exception: `select` asks `WorldInput` at
-the press only, so a box begun on the world ends over a panel or the minimap too.
+conditions. Click picking tests the rendered unit mesh outline with a 10 logical
+pixel allowance through `gt_select`; ground distance and entity order rank hits.
+Box selection still tests projected unit centers. The selection drag is the
+exception: `select` asks `WorldInput` at the press only, so a box begun on the
+world ends over a panel or the minimap too.
 
 **Intro** ([scene.rs](starters/rts/src/scene.rs),
 [intro.rs](starters/rts/src/intro.rs)): on first entering `Playing`, a title card
 and then a flight over the town and the compound back to the start view. The
-settings key skips it; the next press opens the settings. While it plays the HUD,
+settings key skips it; the next eligible press opens Pause. While it plays the HUD,
 the notice line and the minimap are hidden (they are marked `GameUi`), no key,
 click, map or HUD command acts (`cutscene_idle()`; a new input or notice system
 needs it too), and the fine tiles follow the scene's view.
