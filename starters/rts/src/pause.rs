@@ -6,8 +6,8 @@ use gt_map::map_closed;
 use gt_npc::NpcSystems;
 use gt_path::PathSystems;
 use gt_settings::{
-    DialogPlugin, DialogRow, PauseAction, PauseMenu, PauseMenuAction, PauseMenuPlugin,
-    PauseSystems, PauseTexts, settings_closed,
+    Binding, Bindings, DialogPlugin, DialogRow, DialogSystems, PauseAction, PauseMenu,
+    PauseMenuAction, PauseMenuPlugin, PauseSystems, PauseTexts, settings_closed,
 };
 
 use crate::{Action, AppState, BeforePathPlanning};
@@ -27,6 +27,7 @@ pub(crate) fn add_pause(app: &mut App) {
         .add_systems(
             Update,
             open_pause
+                .before(DialogSystems::Keys)
                 .before(NpcSystems)
                 .before(BeforePathPlanning)
                 .run_if(in_state(AppState::Playing))
@@ -64,6 +65,9 @@ pub(crate) fn gameplay_running(frame: Res<PauseFrame>) -> bool {
 fn open_pause(
     mut commands: Commands,
     mut actions: ResMut<gt_settings::Actions<Action>>,
+    bindings: Res<Bindings<Action>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
     paused: Option<Res<Paused>>,
     mut frame: ResMut<PauseFrame>,
 ) {
@@ -87,6 +91,11 @@ fn open_pause(
     );
     commands.insert_resource(Paused { menu });
     actions.consume(Action::Settings);
+    // Dialogs read raw input. Leave simultaneous navigation presses intact.
+    match bindings.binding(Action::Settings) {
+        Binding::Key(key) => keys.clear_just_pressed(key),
+        Binding::Mouse(button) => mouse.clear_just_pressed(button),
+    };
     frame.0 = true;
 }
 
@@ -113,5 +122,41 @@ fn finish_pause(
             }
             PauseAction::GameRow(_) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::input::ButtonState;
+    use gt_settings::DialogCursor;
+
+    use super::*;
+    use crate::input::tests::app;
+    use crate::tests::{Scratch, key};
+
+    fn pause_cursor(app: &mut App) -> DialogCursor {
+        let world = app.world_mut();
+        let mut menus = world.query_filtered::<&DialogCursor, With<PauseMenu>>();
+        *menus.single(world).expect("one pause menu")
+    }
+
+    #[test]
+    fn escape_opens_pause_without_resuming() {
+        let scratch = Scratch::new("pause-escape");
+        let mut app = app(&scratch);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        assert_eq!(pause_cursor(&mut app), DialogCursor::at(0));
+        assert!(app.world().contains_resource::<Paused>());
+    }
+
+    #[test]
+    fn down_with_escape_moves_pause_to_settings_on_the_opening_frame() {
+        let scratch = Scratch::new("pause-escape-down");
+        let mut app = app(&scratch);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+        app.update();
+        assert_eq!(pause_cursor(&mut app), DialogCursor::at(1));
     }
 }

@@ -850,6 +850,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn pause_blocks_orders_for_a_selected_unit_until_resume() {
+        let scratch = Scratch::new("input-pause-order");
+        let mut app = app(&scratch);
+        let unit = unit(&mut app, Vec2::ZERO);
+        app.world_mut().entity_mut(unit).insert(Selected);
+        let to = Vec2::new(20.0, 30.0);
+        point(&mut app, Some(to));
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(selected(&mut app), [unit]);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        assert!(frame(&mut app).is_empty());
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        assert!(frame(&mut app).is_empty());
+
+        tap(&mut app, KeyCode::Escape);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        let sent = frame(&mut app);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].units, [unit]);
+        assert_eq!(sent[0].to, to);
+    }
+
+    #[test]
     fn pause_settings_returns_to_menu_and_escape_resumes() {
         let scratch = Scratch::new("input-pause-settings");
         let mut app = app(&scratch);
