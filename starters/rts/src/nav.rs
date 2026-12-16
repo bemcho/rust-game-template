@@ -44,10 +44,15 @@ struct LoadFill {
     started: Instant,
 }
 
+/// Solid changes can outlive their messages while Pause holds grid refills.
+#[derive(Resource, Default)]
+struct PendingRefill(Vec<Rect>);
+
 /// Fills the walk grid while loading, once the sites are in the solid index,
 /// and while playing again wherever a solid changed, before paths are planned.
 pub(crate) fn add_nav(app: &mut App) {
     app.init_resource::<RefillStats>()
+        .init_resource::<PendingRefill>()
         .add_systems(
             Update,
             (
@@ -59,6 +64,12 @@ pub(crate) fn add_nav(app: &mut App) {
             )
                 .chain()
                 .run_if(in_state(AppState::Loading)),
+        )
+        .add_systems(
+            Update,
+            collect_changes
+                .before(BeforePathPlanning)
+                .run_if(in_state(AppState::Playing)),
         )
         .add_systems(
             Update,
@@ -139,10 +150,17 @@ fn load_fill(
     }
 }
 
+fn collect_changes(mut changes: MessageReader<SolidsChanged>, mut pending: ResMut<PendingRefill>) {
+    pending.0.extend(changes.read().map(|change| Rect {
+        min: change.min.to_array(),
+        max: change.max.to_array(),
+    }));
+}
+
 /// Fills the cells around every solid that changed. The changes of the loading
 /// frames are in the load fill already, which reads the index after them.
 fn refill_changed(
-    mut changes: MessageReader<SolidsChanged>,
+    mut pending: ResMut<PendingRefill>,
     mut grid: ResMut<NavGrid>,
     heights: Res<TerrainHeights>,
     solids: Res<SolidIndex>,
@@ -150,16 +168,7 @@ fn refill_changed(
 ) {
     let started = Instant::now();
     let cell = grid.cell_size();
-    let changed = changes
-        .read()
-        .map(|change| {
-            let rect = Rect {
-                min: change.min.to_array(),
-                max: change.max.to_array(),
-            };
-            rect.grown(cell)
-        })
-        .collect();
+    let changed = pending.0.drain(..).map(|rect| rect.grown(cell)).collect();
     let rects = merge_meeting(changed);
     for &rect in &rects {
         fill_rect(&mut grid, &heights, &solids, rect);

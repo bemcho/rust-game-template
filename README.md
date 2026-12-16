@@ -15,6 +15,7 @@ no `gt_*` crate depends on another.
 | [`gt_collision`](crates/gt_collision) | Solid footprints and a spatial index, soft separation between many units, "what is near" queries; upright pillars with heights (step over, pass under, climb, stand on); a walker that moves one body over them (walk, run, crouch, crawl, jump, roll, climb) |
 | [`gt_path`](crates/gt_path) | A walk grid for the whole map and group move orders planned off the main thread; and for one mover, a trip searched on a grid the size of the trip and a waypoint order that follows it, with the line it draws on the ground |
 | [`gt_npc`](crates/gt_npc) | Non-player characters: route walks that wait and pass, following a leader's trail at a gap, and noticing and reacting (flee, chase, gather), each ending with a message that says why |
+| [`gt_select`](crates/gt_select) | Click selection against projected mesh outlines with a logical-pixel allowance and a stable tie-break for equal ranks |
 | [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, a timed notice line, and a floating panel kept clear of the text nodes marked `KeepClear` |
 | [`gt_sound`](crates/gt_sound) | One distance law for positional sounds (with an optional floor in metres for short reaches) and a voice budget for one-shots: thousands of events play as a few voices |
 | [`gt_map`](crates/gt_map) | A minimap and a full map: background, unit dots, the camera's view, clicks as world positions, and the player's pins, notes and pen strokes |
@@ -53,9 +54,9 @@ The map viewer (`rts`) opens with a flyover of its sites, which Esc skips
 
 In the map viewer (`rts`): W, A, S, D or the screen's edge pan, the middle button
 turns, the wheel zooms, J jumps 1.5 km, Home toggles the whole map and M the full
-map, and Esc closes the full map, else opens the settings. Left-click or left-drag
-selects units (Shift adds), right-click orders them, H stops them, B places a
-building and X removes one. The panel at the bottom has buttons to stop or
+map. Esc closes the full map if open. Otherwise it opens Pause.
+Left-click or left-drag selects units (Shift adds), right-click orders them, H stops
+them, B places a building and X removes one. The panel at the bottom has buttons to stop or
 deselect them and to open the settings. Clicking or dragging on the minimap
 jumps the view there. On the full map a left click jumps and closes it, a left
 drag pans and the wheel zooms. Right-clicking either map orders the selected

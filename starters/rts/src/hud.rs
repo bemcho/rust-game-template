@@ -178,7 +178,7 @@ fn spawn_buttons(panel: &mut ChildSpawnerCommands, font: &TextFont) {
                 BackgroundColor(BUTTON),
             ))
             .with_child((Text::new(label), font.clone(), TextColor(TEXT)))
-            .observe(run_command.run_if(cutscene_idle()));
+            .observe(run_command.run_if(cutscene_idle().and_then(crate::pause::gameplay_running)));
         }
     });
 }

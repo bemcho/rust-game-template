@@ -1,13 +1,14 @@
 //! The RTS starter's pause page and the frame barrier around gameplay.
 
+use bevy::picking::PickingSystems;
 use bevy::prelude::*;
 use gt_cutscene::cutscene_idle;
-use gt_map::map_closed;
+use gt_map::{MapSystems, map_closed};
 use gt_npc::NpcSystems;
 use gt_path::PathSystems;
 use gt_settings::{
-    Binding, Bindings, DialogPlugin, DialogRow, DialogSystems, PauseAction, PauseMenu,
-    PauseMenuAction, PauseMenuPlugin, PauseSystems, PauseTexts, settings_closed,
+    Binding, Bindings, DialogPlugin, DialogRow, PauseAction, PauseMenu, PauseMenuAction,
+    PauseMenuPlugin, PauseSystems, PauseTexts, SettingsSystems, settings_closed,
 };
 
 use crate::{Action, AppState, BeforePathPlanning};
@@ -23,17 +24,21 @@ pub(crate) struct PauseFrame(bool);
 pub(crate) fn add_pause(app: &mut App) {
     app.add_plugins((DialogPlugin, PauseMenuPlugin))
         .init_resource::<PauseFrame>()
-        .add_systems(PreUpdate, latch_pause_frame)
+        // Decide before picking can activate the HUD or publish map clicks.
         .add_systems(
-            Update,
-            open_pause
-                .before(DialogSystems::Keys)
-                .before(NpcSystems)
-                .before(BeforePathPlanning)
-                .run_if(in_state(AppState::Playing))
-                .run_if(cutscene_idle())
-                .run_if(settings_closed())
-                .run_if(map_closed()),
+            PreUpdate,
+            (
+                latch_pause_frame,
+                open_pause
+                    .run_if(in_state(AppState::Playing))
+                    .run_if(cutscene_idle())
+                    .run_if(settings_closed())
+                    .run_if(map_closed()),
+            )
+                .chain()
+                .after(SettingsSystems::Actions)
+                .before(PickingSystems::Hover)
+                .before(MapSystems::Input),
         )
         .add_systems(
             Update,
@@ -44,7 +49,6 @@ pub(crate) fn add_pause(app: &mut App) {
         .add_systems(
             Update,
             crate::input::cancel_drag
-                .after(open_pause)
                 .before(BeforePathPlanning)
                 .run_if(not(gameplay_running)),
         )

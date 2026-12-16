@@ -937,8 +937,8 @@ field.
   Units keep their old fields and slots until a replacement lands. A plan
   made from an older snapshot is applied, then refreshed if it touches a
   change since it started. A lost unit, or one whose cell has no field
-  distance, requests a one-unit replan at most once per second; one off the
-  map waits until it is back on.
+  distance, requests a one-unit replan at most once per second of virtual
+  time while `PathSystems` runs. A unit off the map waits until it is back on.
 - **Slots survive replans:** a unit keeps its slot while it still fits there
   and the goal's centre sees it within `snap_radius`. The others get new
   spots, clear of every slot a unit of the order still holds, as far as there
@@ -2124,7 +2124,8 @@ with the default units beside it and the town to the side.
   Without the flag, 200 stand by the start view.
 - `--script <EVENTS>`: what to do and when, so a walk or a load test repeats
   exactly. Events are separated by `;`, each `<seconds> <verb> <arguments>`, in
-  seconds of real time since the game began to play. Nine verbs:
+  seconds of real time starting at zero on the first playing update. Paused
+  updates do not advance the script. Nine verbs:
   `spawn N X Z [EVERY=5]` (a lattice of 5 m spots), `stack N X Z [EVERY=5]` (all
   on one point), `order X Z [all|small|large]`, `wander` (all units, in groups
   of 100, to seeded points of the area around the pad), `build X Z W D [YAW]`,
@@ -2156,6 +2157,12 @@ removes the building under it. Pause offers Resume, Settings and Quit; Quit
 opens a confirmation with Cancel selected. A building is never moved: it is
 razed and built, or the solid index would report the move as one rectangle over
 both places.
+
+Pause checks Escape in `PreUpdate` after action bindings and before picking.
+It holds gameplay, HUD commands and map input from the opening update through
+the update that handles Resume. Closing Settings opened from Pause returns
+to the same menu. Changed building footprints accumulate while paused so the walk grid
+catches up before path planning resumes.
 
 **HUD** ([hud.rs](starters/rts/src/hud.rs)): `Units <n>   Selected <m>` at the
 top left; a panel at the bottom centre with the selection by kind and the
@@ -2195,8 +2202,8 @@ Bevy; [npc.rs](starters/rts/src/npc.rs): the rest): put out on entering
 - **Order.** `NpcSystems` (before the starter's pre-path work, so none of it is
   in `path_ms`), the bridge, `PathSystems`, the motor. The motor is the units'
   own (`move_body`), by `NpcMove`, or along `NavDirection` while an order steers.
-- **When they run.** `NpcSystems` runs only in `Playing` and while an `Npc`
-  exists, so a game without NPCs does not index its units' bodies. A game that
+- **When they run.** `NpcSystems` runs only during unpaused play with an
+  `Npc` present, so a game without NPCs does not index its units' bodies. A game that
   takes the last `Npc` off a living entity must drop that condition, or the crate
   never stands it (`gt_npc` zeroes its `NpcMove` in that set).
 - **The bridge** sends the leader's every route point through `gt_path`, as
@@ -2423,7 +2430,7 @@ other:
 | `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
 | `gt_map` pins and pen | Reads the press over the open full map | Passes the keys; a note's text comes from the game | A game's own (none in the starters) |
 | `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS also keeps `settings_closed()` on world and map input |
-| `gt_settings` dialogs | Cover the window; only the top dialog (highest `z`) takes the pointer, and its presses, clicks, drags and wheel turns stop at its root (the pointer's moves do not) | Pass the keys: the game gates `DialogSystems::Keys` (`keys_on_world()`) and owns Esc | A game's own (none in the starters) |
+| `gt_settings` dialogs | Cover the window; only the top dialog (highest `z`) takes the pointer, and its presses, clicks, drags and wheel turns stop at its root (the pointer's moves do not) | Pass the keys: the game gates `DialogSystems::Keys` (`keys_on_world()`) and owns Esc | The RTS starter uses dialogs for Pause and Quit confirmation |
 
 A dialog is a covering layer that passes the keys, as `gt_map`'s
 `FullMapKeys::Pass`: do not open one over the settings screen (a press on it

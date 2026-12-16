@@ -37,7 +37,10 @@ pub fn pick<K: Copy + Ord>(candidates: impl IntoIterator<Item = (K, f32)>) -> Op
         .into_iter()
         .filter(|(_, rank)| rank.is_finite() && *rank >= 0.0)
         .min_by(|(key_a, rank_a), (key_b, rank_b)| {
-            rank_a.total_cmp(rank_b).then_with(|| key_a.cmp(key_b))
+            rank_a
+                .partial_cmp(rank_b)
+                .expect("ranks are finite")
+                .then_with(|| key_a.cmp(key_b))
         })
         .map(|(key, _)| key)
 }

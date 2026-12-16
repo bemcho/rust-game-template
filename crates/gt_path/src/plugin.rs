@@ -2,6 +2,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
@@ -136,7 +137,7 @@ pub struct NavOrder {
     anchor: Option<Vec2>,
     /// The time since then, in seconds.
     since_moved: f32,
-    next_lost_replan: f64,
+    next_lost_replan: Duration,
 }
 
 impl NavOrder {
@@ -330,7 +331,7 @@ fn read_orders(
                 since_best: 0.0,
                 anchor: None,
                 since_moved: 0.0,
-                next_lost_replan: previous.map_or(0.0, |order| order.next_lost_replan),
+                next_lost_replan: previous.map_or(Duration::ZERO, |order| order.next_lost_replan),
             });
             units.push(unit);
         }
@@ -428,8 +429,11 @@ fn steer(
     mut stats: ResMut<NavStats>,
     mut units: Query<(Entity, &mut NavDirection, MovingUnit)>,
     commands: ParallelCommands,
+    mut active_time: Local<Duration>,
 ) {
     let started = now();
+    *active_time += time.delta();
+    let elapsed = *active_time;
     let dt = time.delta_secs();
     let max_radius = orders.max_radius;
     let held_back_s = orders.held_back_s;
@@ -458,7 +462,6 @@ fn steer(
                 // as the field does.
                 Steer::Lost => to_slot.normalize_or_zero() * (distance / (2.0 * radius)).min(1.0),
             };
-            let elapsed = time.elapsed_secs_f64();
             // Off the map the field leads back onto it: nothing to replan until then.
             let needs_replan = elapsed >= order.next_lost_replan
                 && grid.cell_of(at.to_array()).is_some_and(|cell| {
@@ -500,7 +503,7 @@ fn steer(
                 // Rejoining or a clear shortcut can supply a direction even when
                 // the unit has no distance in its field.
                 if needs_replan {
-                    order.next_lost_replan = elapsed + 1.0;
+                    order.next_lost_replan = elapsed + Duration::from_secs(1);
                     commands.command_scope(|mut commands| {
                         commands.write_message(replan::LostUnit { unit, id: order.id });
                     });
@@ -613,7 +616,7 @@ mod tests {
                 since_best: 0.0,
                 anchor: None,
                 since_moved: 0.0,
-                next_lost_replan: 0.0,
+                next_lost_replan: Duration::ZERO,
             });
         }
 

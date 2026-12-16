@@ -57,7 +57,12 @@ pub(crate) fn add_minimap(app: &mut App, args: &[String]) {
     }
     app.add_plugins(MapPlugin::new(MapArea::centred(Layout::default().size)))
         .init_resource::<ClickedFocus>()
-        .configure_sets(PreUpdate, MapSystems::Input.run_if(settings_closed()))
+        .configure_sets(
+            PreUpdate,
+            MapSystems::Input
+                .run_if(settings_closed())
+                .run_if(crate::pause::gameplay_running),
+        )
         .add_systems(OnEnter(AppState::Playing), make_minimap)
         .add_systems(
             Update,
