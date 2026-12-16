@@ -134,6 +134,14 @@ pub(super) fn drive_full_map(
         let zoomed = view.0.zoomed(lines, at, config.0.zoom_max);
         view.set_if_neq(FullMapView(zoomed));
     }
+    // A release missed while input was held cannot finish a click. Keep a
+    // release seen this frame so the gesture can still report it below.
+    if let Some((button, _)) = *followed
+        && (buttons.just_pressed(button)
+            || (!buttons.pressed(button) && !buttons.just_released(button)))
+    {
+        *followed = None;
+    }
     if followed.is_none()
         && let Some(at) = at
         && let Some(button) = new_button(&buttons)
@@ -185,6 +193,15 @@ pub(super) fn track_pointer(
     let at = under.frame(shown);
     let pressed = buttons.get_pressed().next().is_some();
     let just_pressed = buttons.get_just_pressed().next().is_some();
+    // Keep ownership through a release frame, but let a fresh press choose
+    // its own panel if no button was held across the input gap.
+    if (just_pressed || buttons.get_just_released().next().is_none())
+        && buttons
+            .get_pressed()
+            .all(|&button| buttons.just_pressed(button))
+    {
+        *hold = Hold::Free;
+    }
     let (next, panel) = owner(*hold, at.map(|_| shown), pressed, just_pressed);
     *hold = next;
     let at = at.filter(|_| panel == Some(shown));
@@ -214,23 +231,23 @@ pub(super) fn click_minimap(
             drag,
         });
     };
-    if dragging.is_none()
-        && let Some(at) = pointer.at
-        && let Some(button) = new_button(&buttons)
+    // A fresh press of the same button also proves the old drag ended.
+    if let Some((button, _)) = *dragging
+        && (!buttons.pressed(button) || buttons.just_pressed(button))
     {
-        send(at, button, false);
-        *dragging = Some((button, at));
+        *dragging = None;
     }
-    let Some((button, sent)) = *dragging else {
+    let Some(at) = pointer.at else {
         return;
     };
-    if !buttons.pressed(button) {
-        *dragging = None;
-    } else if let Some(at) = pointer.at
-        && at != sent
-    {
-        send(at, button, true);
-        *dragging = Some((button, at));
+    if let Some((button, sent)) = *dragging {
+        if at != sent {
+            send(at, button, true);
+            *dragging = Some((button, at));
+        }
+    } else if let Some(button) = new_button(&buttons) {
+        send(at, button, false);
+        *dragging = buttons.pressed(button).then_some((button, at));
     }
 }
 

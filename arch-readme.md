@@ -2419,8 +2419,9 @@ other:
 - **A partial layer** takes no focus and gives its buttons no `TabIndex`, or a
   clicked button would take the keys. A text input is the exception: it holds
   them while focused.
-- **No layer consumes input** (no clearing or resetting `ButtonInput`). A layer
-  that polls asks `WorldInput` or its own picking hit.
+- A layer that polls checks `WorldInput` or its own picking hit. When RTS opens
+  Pause, it clears the `ButtonInput` press edge of just the accepted key or mouse
+  shortcut so the dialog cannot act on the same press.
 
 | Layer | Pointer | Keys | Today |
 |---|---|---|---|
@@ -2430,7 +2431,7 @@ other:
 | `gt_map` full map | Covers the window | Takes focus, Escape closes | Wired in RTS |
 | `gt_map` pins and pen | Reads the press over the open full map | Passes the keys; a note's text comes from the game | A game's own (none in the starters) |
 | `gt_settings` screen | Covers the window | Takes focus, reads its keys, Escape closes | Takes focus; RTS also keeps `settings_closed()` on world and map input |
-| `gt_settings` dialogs | Cover the window; only the top dialog (highest `z`) takes the pointer, and its presses, clicks, drags and wheel turns stop at its root (the pointer's moves do not) | Pass the keys: the game gates `DialogSystems::Keys` (`keys_on_world()`) and owns Esc | The RTS starter uses dialogs for Pause and Quit confirmation |
+| `gt_settings` dialogs | Cover the window; only the top dialog (highest `z`) takes the pointer, and its presses, clicks, drags and wheel turns stop at its root (the pointer's moves do not) | Pass the keys. RTS leaves `DialogSystems::Keys` ungated and relies on the Settings handoff to suppress Pause dialog keys while Settings opens, is open or closes | The RTS starter uses dialogs for Pause and Quit confirmation |
 
 A dialog is a covering layer that passes the keys, as `gt_map`'s
 `FullMapKeys::Pass`: do not open one over the settings screen (a press on it
