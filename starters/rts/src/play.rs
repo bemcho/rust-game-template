@@ -1,5 +1,7 @@
 //! Runs the script's events as their times come, once the game plays.
 
+use std::time::Duration;
+
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use gt_camera::OrbitCamera;
@@ -31,8 +33,8 @@ pub(crate) struct Script {
     events: Vec<Event>,
     /// The first of them that has not happened.
     next: usize,
-    /// Gameplay seconds elapsed; paused frames do not advance it.
-    elapsed: f64,
+    /// Gameplay time elapsed; paused frames do not advance it.
+    elapsed: Duration,
 }
 
 /// Runs `events` while playing, before paths are planned, so that an order is
@@ -42,7 +44,7 @@ pub(crate) fn add_play(app: &mut App, events: Vec<Event>) {
     app.insert_resource(Script {
         events,
         next: 0,
-        elapsed: 0.0,
+        elapsed: Duration::ZERO,
     })
     .add_systems(
         Update,
@@ -55,7 +57,7 @@ pub(crate) fn add_play(app: &mut App, events: Vec<Event>) {
 
 /// Does each event once, in order, when its time has come.
 fn run_script(time: Res<Time<Real>>, mut script: ResMut<Script>, mut stage: Stage) {
-    let playing_for = script.elapsed;
+    let playing_for = script.elapsed.as_secs_f64();
     while let Some(event) = script.events.get(script.next).cloned() {
         if f64::from(event.at_s) > playing_for {
             break;
@@ -63,7 +65,7 @@ fn run_script(time: Res<Time<Real>>, mut script: ResMut<Script>, mut stage: Stag
         stage.act(event.act, script.next);
         script.next += 1;
     }
-    script.elapsed += time.delta_secs_f64();
+    script.elapsed += time.delta();
 }
 
 /// What the events act on.
@@ -233,8 +235,6 @@ impl Stage<'_, '_> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::time::Duration;
-
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use gt_collision::{CollisionPlugin, Shape, Solid};
