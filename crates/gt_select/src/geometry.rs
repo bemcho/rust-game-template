@@ -46,7 +46,8 @@ pub fn pick<K: Copy + Ord>(candidates: impl IntoIterator<Item = (K, f32)>) -> Op
 }
 
 fn convex_hull(vertices: &[[f32; 2]]) -> Vec<[f32; 2]> {
-    let mut points = vertices.to_vec();
+    // Normalize signed zeros so total_cmp keeps equal vertices adjacent for deduplication.
+    let mut points: Vec<_> = vertices.iter().map(|&[x, y]| [x + 0.0, y + 0.0]).collect();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
     points.dedup_by(|a, b| a == b);
     if points.len() < 3 {

@@ -112,6 +112,8 @@ fn new_button(buttons: &ButtonInput<MouseButton>) -> Option<MouseButton> {
 }
 
 /// A button held last update ended its press while map input was skipped.
+/// The map relies on release edges from `ButtonInput`, so games must clear or
+/// reset mouse buttons only after `MapSystems::Input`.
 fn missed_release(buttons: &ButtonInput<MouseButton>, button: MouseButton) -> bool {
     !buttons.just_released(button) && (!buttons.pressed(button) || buttons.just_pressed(button))
 }
