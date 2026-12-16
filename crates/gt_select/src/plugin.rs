@@ -42,11 +42,11 @@ mod select_geometry {
     use bevy::camera::RenderTargetInfo;
     use bevy::math::UVec2;
     use bevy::mesh::{Mesh, PrimitiveTopology};
-    use bevy::prelude::{OrthographicProjection, Transform};
+    use bevy::prelude::{Cuboid, OrthographicProjection, Transform};
 
     #[test]
     fn allowance_tracks_the_mesh_edge_across_zoom_resolution_and_scale() {
-        let mesh = Mesh::from(bevy::math::primitives::Cuboid::new(2.0, 4.0, 1.0));
+        let mesh = Mesh::from(Cuboid::new(2.0, 4.0, 1.0));
         let view = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 10.0));
         for physical_size in [UVec2::new(1280, 720), UVec2::new(3840, 2160)] {
             for scale_factor in [1.0, 2.0] {
