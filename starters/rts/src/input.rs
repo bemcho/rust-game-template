@@ -853,6 +853,10 @@ pub(crate) mod tests {
     fn rts_pause_preserves_build_and_raze_on_the_previous_update() {
         let scratch = Scratch::new("pause-grid");
         let mut app = app(&scratch);
+        // Messages expire only once fixed updates run, which needs time to pass.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
         let at = Vec2::new(20.0, -10.0);
         point(&mut app, Some(at));
         for (command, cost) in [
