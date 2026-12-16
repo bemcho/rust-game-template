@@ -119,6 +119,23 @@ mod select_geometry {
     }
 
     #[test]
+    fn outline_accepts_a_repeated_corner_with_mixed_signed_zeros_on_x() {
+        let vertices = [[-0.0, 1.0], [0.0, 0.0], [0.0, 1.0], [1.0, 0.0]];
+        assert!(hits_outline([0.25, 0.25], &vertices, 0.0));
+    }
+
+    #[test]
+    fn outline_normalizes_mixed_signed_zeros_on_y() {
+        let vertices = [[1.0, -0.0], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        assert!(hits_outline([0.25, 0.25], &vertices, 0.0));
+        assert!(
+            convex_hull(&vertices)
+                .iter()
+                .all(|[_, y]| y.is_sign_positive())
+        );
+    }
+
+    #[test]
     fn repeated_vertices_are_hulled_and_invalid_geometry_is_rejected() {
         let repeated = [
             [0.0, 0.0],
