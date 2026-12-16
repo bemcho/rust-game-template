@@ -7,8 +7,8 @@ use gt_map::{MapSystems, map_closed};
 use gt_npc::NpcSystems;
 use gt_path::PathSystems;
 use gt_settings::{
-    Binding, Bindings, DialogPlugin, DialogRow, PauseAction, PauseMenu, PauseMenuAction,
-    PauseMenuPlugin, PauseSystems, PauseTexts, SettingsSystems, settings_closed,
+    Binding, Bindings, DialogPlugin, DialogRow, DialogSystems, PauseAction, PauseMenu,
+    PauseMenuAction, PauseMenuPlugin, PauseSystems, PauseTexts, SettingsSystems, settings_closed,
 };
 
 use crate::{Action, AppState, BeforePathPlanning};
@@ -42,8 +42,10 @@ pub(crate) fn add_pause(app: &mut App) {
         )
         .add_systems(
             Update,
+            // A menu opened and resumed in one update must be gone before it is drawn.
             finish_pause
                 .after(PauseSystems::Action)
+                .before(DialogSystems::Draw)
                 .run_if(in_state(AppState::Playing)),
         )
         .add_systems(
