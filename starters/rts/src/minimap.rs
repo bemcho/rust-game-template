@@ -57,7 +57,12 @@ pub(crate) fn add_minimap(app: &mut App, args: &[String]) {
     }
     app.add_plugins(MapPlugin::new(MapArea::centred(Layout::default().size)))
         .init_resource::<ClickedFocus>()
-        .configure_sets(PreUpdate, MapSystems::Input.run_if(settings_closed()))
+        .configure_sets(
+            PreUpdate,
+            MapSystems::Input
+                .run_if(settings_closed())
+                .run_if(crate::pause::gameplay_running),
+        )
         .add_systems(OnEnter(AppState::Playing), make_minimap)
         .add_systems(
             Update,
@@ -216,7 +221,7 @@ mod tests {
     use bevy::window::PrimaryWindow;
     use gt_cutscene::CutscenePlaying;
     use gt_map::MapStats;
-    use gt_settings::SettingsOpen;
+    use gt_settings::{PauseMenu, SettingsOpen};
 
     #[test]
     fn map_colour_follows_height_and_slope() {
@@ -260,8 +265,8 @@ mod tests {
         .add_systems(
             PreUpdate,
             dispatch_focused_input::<KeyboardInput>.after(bevy::input::InputSystems),
-        )
-        .add_systems(Update, crate::open_settings.run_if(settings_closed()));
+        );
+        crate::pause::add_pause(&mut app);
         add_minimap(&mut app, &[]);
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut().spawn((
@@ -270,6 +275,42 @@ mod tests {
         ));
         app.update();
         app
+    }
+
+    #[test]
+    fn rts_pause_discards_a_minimap_press_even_with_immediate_resume() {
+        use crate::input::tests::mouse;
+        use crate::tests::{Scratch, key, orbit};
+        use bevy::input::ButtonState;
+        use bevy::picking::{backend::HitData, pointer::PointerId};
+        let scratch = Scratch::new("pause-minimap");
+        let mut app = app(&scratch);
+        let before = orbit(&mut app).focus;
+        let world = app.world_mut();
+        let panel = world
+            .query_filtered::<&Children, With<Minimap>>()
+            .single(world)
+            .unwrap()[0];
+        let hit = HitData::new(
+            Entity::PLACEHOLDER,
+            0.0,
+            Some(Vec3::new(0.25, 0.0, 0.0)),
+            None,
+        );
+        world
+            .resource_mut::<HoverMap>()
+            .insert(PointerId::Mouse, [(panel, hit)].into_iter().collect());
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        app.update();
+        assert_eq!(orbit(&mut app).focus, before);
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        app.update();
+        assert_eq!(orbit(&mut app).focus, before);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        app.update();
+        assert_ne!(orbit(&mut app).focus, before);
     }
 
     #[test]
@@ -469,7 +510,9 @@ mod tests {
         crate::tests::key(&mut app, KeyCode::Escape, bevy::input::ButtonState::Pressed);
         app.update();
         app.update();
-        assert!(app.world().contains_resource::<SettingsOpen>());
+        let world = app.world_mut();
+        let mut menus = world.query::<&PauseMenu>();
+        assert!(menus.iter(world).next().is_some());
     }
 
     #[test]

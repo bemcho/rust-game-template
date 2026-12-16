@@ -172,7 +172,6 @@ fn mix_voice(add: On<Add<Loudness>>, voices: Query<&Loudness>, mut commands: Com
 mod tests {
     use bevy::asset::AssetPlugin;
     use bevy::input::{ButtonState, InputPlugin};
-    use gt_camera::Orbit;
     use gt_settings::{MenuMove, MenuMoved};
     use gt_sound::{SoundStats, Voice};
 
@@ -353,12 +352,13 @@ mod tests {
         let scratch = Scratch::new("cue-ears");
         let mut app = app(&scratch);
         let turn = Quat::from_euler(EulerRot::YXZ, 1.0, -0.9, 0.0);
-        let orbit = Orbit {
-            focus: [10.0, 2.0, -5.0],
-            ..Orbit::default()
-        };
-        app.world_mut()
-            .spawn((OrbitCamera(orbit), Transform::from_rotation(turn)));
+        let world = app.world_mut();
+        let (mut camera, mut view) = world
+            .query::<(&mut OrbitCamera, &mut Transform)>()
+            .single_mut(world)
+            .expect("one orbit camera");
+        camera.0.focus = [10.0, 2.0, -5.0];
+        view.rotation = turn;
         app.update();
         let world = app.world_mut();
         let ears = world

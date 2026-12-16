@@ -12,6 +12,7 @@ mod motion;
 mod nav;
 mod npc;
 mod npcs;
+mod pause;
 mod play;
 mod scene;
 mod script;
@@ -43,8 +44,8 @@ use gt_npc::NpcPlugin;
 use gt_path::PathPlugin;
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
 use gt_settings::{
-    Actions, Binding, Defaults, DisplayMode, DisplaySettings, OpenSettings, PixelSize,
-    PresetChanged, SettingsPlugin, settings_closed,
+    Actions, Binding, Defaults, DisplayMode, DisplaySettings, PixelSize, PresetChanged,
+    SettingsPlugin, settings_closed,
 };
 use gt_terrain::{Layout, TerrainFocus, TerrainHeights, TerrainPlugin};
 use gt_vfx::{BlastLook, VfxPlugin, VfxSystems};
@@ -99,7 +100,7 @@ pub enum Action {
     WholeMap,
     /// Opens or closes the full map.
     Map,
-    /// Opens the settings screen over the view.
+    /// Opens the pause menu after the intro and full map have had priority.
     Settings,
     /// Places a building on the ground under the pointer.
     Build,
@@ -187,6 +188,7 @@ impl Plugin for RtsPlugin {
         add_units(app);
         add_npcs(app, cast);
         add_play(app, events);
+        pause::add_pause(app);
         add_input(app);
         add_hud(app);
         minimap::add_minimap(app, args);
@@ -202,8 +204,11 @@ impl Plugin for RtsPlugin {
                 OrbitCameraSystems
                     .run_if(settings_closed())
                     .run_if(map_closed())
+                    .run_if(pause::gameplay_running)
                     .run_if(keys_on_world()),
-                OrbitCameraMouse.run_if(pointer_on_world()),
+                OrbitCameraMouse
+                    .run_if(pointer_on_world())
+                    .run_if(pause::gameplay_running),
             ),
         );
     }
@@ -226,7 +231,7 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .label("raze", "Remove a building")
         .label("jump", "Jump 1.5 km")
         .label("whole_map", "Whole map")
-        .label("settings", "Settings")
+        .label("settings", "Pause")
         .volume_channel(CHANNEL, "Effects")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .defaults(Defaults {
@@ -248,10 +253,10 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
 fn add_view_systems(app: &mut App) {
     app.add_systems(
         Update,
-        (jump.run_if(map_closed()), open_settings)
-            .run_if(settings_closed())
+        jump.run_if(settings_closed())
             .run_if(keys_on_world())
             .run_if(cutscene_idle())
+            .run_if(pause::gameplay_running)
             .run_if(in_state(AppState::Playing)),
     )
     .add_systems(
@@ -259,6 +264,7 @@ fn add_view_systems(app: &mut App) {
         (whole_map, follow_focus)
             .chain()
             .in_set(OrbitCameraAdjust)
+            .run_if(pause::gameplay_running)
             .run_if(in_state(AppState::Playing)),
     )
     .add_systems(
@@ -268,6 +274,7 @@ fn add_view_systems(app: &mut App) {
             .after(CutsceneSystems::Roll)
             .before(TransformSystems::Propagate)
             .run_if(cutscene_idle())
+            .run_if(pause::gameplay_running)
             .run_if(in_state(AppState::Playing)),
     );
 }
@@ -505,16 +512,6 @@ fn whole_map(
     p.far = p.far.max(orbit.max_distance + diagonal + 1.0);
 }
 
-fn open_settings(
-    actions: Res<Actions<Action>>,
-    map: Option<Res<gt_map::FullMapOpen>>,
-    mut open: MessageWriter<OpenSettings>,
-) {
-    if actions.just_pressed(Action::Settings) && map.is_none() {
-        open.write(OpenSettings);
-    }
-}
-
 /// Puts the ring where the camera's view line meets the ground, and hides it
 /// when that line misses.
 fn place_ring(
@@ -562,7 +559,7 @@ mod tests {
     use bevy::input_focus::InputFocus;
     use bevy::state::app::StatesPlugin;
     use gt_hud::HudPlugin;
-    use gt_settings::{Bindings, SettingsOpen};
+    use gt_settings::{Bindings, PauseMenu, SettingsOpen};
     use gt_terrain::{Heightfield, Layout};
 
     use super::*;
@@ -712,10 +709,12 @@ mod tests {
         let file = scratch.0.join("settings.txt");
         let args = ["rts", "--settings", file.to_str().expect("UTF-8")];
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, InputPlugin))
+        app.add_plugins((MinimalPlugins, InputPlugin, StatesPlugin))
             .add_plugins(settings_plugin(args.map(String::from).to_vec()))
+            .insert_state(AppState::Playing)
             .insert_resource(plane_heights())
-            .add_systems(Update, (jump, whole_map, open_settings));
+            .add_systems(Update, (jump, whole_map));
+        pause::add_pause(&mut app);
         app.world_mut()
             .spawn((orbit_at([0.0; 3]), Camera3d::default()));
         app.update();
@@ -745,6 +744,7 @@ mod tests {
         .add_plugins(settings_plugin(args.map(String::from).to_vec()))
         .insert_resource(plane_heights())
         .insert_state(AppState::Playing);
+        pause::add_pause(&mut app);
         add_view_systems(&mut app);
         add(&mut app);
         app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()));
@@ -999,7 +999,18 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_jump_toggle_the_whole_map_and_open_the_settings() {
+    fn rts_pause_blocks_jump_on_the_opening_update() {
+        let scratch = Scratch::new("pause-jump");
+        let (mut app, _) = view_app(&scratch);
+        let before = orbit(&mut app).focus;
+        key(&mut app, KeyCode::KeyJ, ButtonState::Pressed);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        assert_eq!(orbit(&mut app).focus, before);
+    }
+
+    #[test]
+    fn the_keys_jump_toggle_the_whole_map_and_open_pause() {
         let scratch = Scratch::new("acts");
         let mut app = keys_app(&scratch);
 
@@ -1019,6 +1030,8 @@ mod tests {
 
         assert!(!app.world().contains_resource::<SettingsOpen>());
         tap(&mut app, KeyCode::Escape);
-        assert!(app.world().contains_resource::<SettingsOpen>());
+        let world = app.world_mut();
+        let mut menus = world.query::<&PauseMenu>();
+        assert!(menus.iter(world).next().is_some());
     }
 }

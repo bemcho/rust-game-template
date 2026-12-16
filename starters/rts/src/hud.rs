@@ -178,7 +178,7 @@ fn spawn_buttons(panel: &mut ChildSpawnerCommands, font: &TextFont) {
                 BackgroundColor(BUTTON),
             ))
             .with_child((Text::new(label), font.clone(), TextColor(TEXT)))
-            .observe(run_command.run_if(cutscene_idle()));
+            .observe(run_command.run_if(cutscene_idle().and_then(crate::pause::gameplay_running)));
         }
     });
 }
@@ -364,6 +364,37 @@ mod tests {
         app.world_mut().entity_mut(a).insert(Selected);
         app.update();
         assert_eq!(lines(&mut app), [by_kind(1, 0), readout(2, 1)]);
+    }
+
+    #[test]
+    fn rts_pause_rejects_hud_activations_during_opening_picking() {
+        use bevy::ecs::schedule::common_conditions::run_once;
+        use bevy::picking::PickingSystems;
+        let scratch = Scratch::new("pause-hud");
+        let mut app = app(&scratch);
+        let units = under_way(&mut app);
+        app.add_systems(
+            PreUpdate,
+            (|buttons: Query<Entity, With<Command>>, mut commands: Commands| {
+                for entity in &buttons {
+                    commands.trigger(Activate { entity });
+                }
+            })
+            .in_set(PickingSystems::Hover)
+            .run_if(run_once),
+        );
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        let unchanged = |app: &mut App| {
+            assert_eq!(ordered(app, units), [true; 3]);
+            assert_eq!(selected(app).len(), 2);
+            assert!(!app.world().contains_resource::<gt_settings::SettingsOpen>());
+        };
+        unchanged(&mut app);
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        app.update();
+        crate::tests::tap(&mut app, KeyCode::Escape);
+        unchanged(&mut app);
     }
 
     #[test]

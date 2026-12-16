@@ -183,3 +183,23 @@ or completion can diverge between dialogs and buttons, and HUD notices. Keep
 the two small implementations aligned when changing motion. If another crate
 needs this primitive, consider a shared Bevy-facing helper that preserves the
 independence of the two plugins.
+
+## starters/rts: one Escape closes the full map and skips the intro
+
+- **What:** with the intro playing and the full map open, `close_on_escape` reads the raw Escape key and
+  `skip_intro` reads the same press through `Actions`. Both respond.
+- **Shows:** run with the default intro and `--script "0 map open"`, then press Escape while both are active.
+  The map key is ignored during the intro, so use the script to open it.
+- **Where:** `crates/gt_map/src/plugin/full.rs` (`close_on_escape`) and `starters/rts/src/scene.rs` (`skip_intro`).
+- **Found:** 2026-12-16, the B015 review. Already present at `ad66bbb`.
+- **Suggested fix:** run `skip_intro` only while the full map is closed.
+
+## gt_map: a fresh press can inherit the previous pointer owner
+
+- **What:** `track_pointer` can give a fresh press to the previous owner because `Hold` remembers the owner
+  but not which button began the hold.
+- **Shows:** press left over the world and release it while map input is held. On the update that resumes
+  input, tap middle over the minimap and press and hold right. The world owns the right press until release.
+- **Where:** `crates/gt_map/src/plugin/input.rs` (`track_pointer`) and `crates/gt_map/src/pointer.rs` (`Hold`, `owner`).
+- **Found:** 2026-12-16, the B015 review. Already present at `ad66bbb`.
+- **Suggested fix:** have `Hold` remember the button that began the hold.

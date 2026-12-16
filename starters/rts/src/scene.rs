@@ -1,5 +1,5 @@
 //! The intro: a flyover of the demo sites on entering the game, which the
-//! settings key skips, and what holds still or hides while it plays.
+//! pause key skips, and what holds still or hides while it plays.
 
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
@@ -113,7 +113,7 @@ fn play_intro(
     commands.remove_resource::<IntroPending>();
 }
 
-/// The settings key skips the scene; it opens the screen only once it is gone.
+/// The pause key skips the scene; the pause menu opens only once it is gone.
 fn skip_intro(actions: Res<Actions<Action>>, mut skip: MessageWriter<SkipCutscene>) {
     if actions.just_pressed(Action::Settings) {
         skip.write(SkipCutscene);
@@ -165,7 +165,7 @@ pub(crate) mod tests {
     use bevy::input::ButtonState;
     use bevy::time::TimeUpdateStrategy;
     use gt_cutscene::Outcome;
-    use gt_settings::SettingsOpen;
+    use gt_settings::PauseMenu;
 
     use super::*;
     use crate::tests::{Scratch, key, orbit, tap, view_app_with};
@@ -278,7 +278,11 @@ pub(crate) mod tests {
         key(&mut app, KeyCode::Escape, ButtonState::Pressed);
         app.update();
         assert_eq!(ends(&app), [Outcome::Skipped]);
-        assert!(!app.world().contains_resource::<SettingsOpen>());
+        {
+            let world = app.world_mut();
+            let mut menus = world.query::<&PauseMenu>();
+            assert!(menus.iter(world).next().is_none());
+        }
         key(&mut app, KeyCode::Escape, ButtonState::Released);
         app.update();
         let (camera, start) = (camera_pose(&mut app), orbit_pose(&mut app));
@@ -292,7 +296,9 @@ pub(crate) mod tests {
         );
 
         tap(&mut app, KeyCode::Escape);
-        assert!(app.world().contains_resource::<SettingsOpen>());
+        let world = app.world_mut();
+        let mut menus = world.query::<&PauseMenu>();
+        assert!(menus.iter(world).next().is_some());
     }
 
     #[test]
