@@ -799,6 +799,38 @@ mod tests {
     }
 
     #[test]
+    fn lost_retry_counts_only_updates_with_path_systems_running() {
+        #[derive(Resource)]
+        struct HeldPaths;
+
+        for held_frames in [0, 15] {
+            let mut walk = Walk::new();
+            walk.app.configure_sets(
+                Update,
+                PathSystems.run_if(not(resource_exists::<HeldPaths>)),
+            );
+            walk.lost_unit(Vec2::new(10.5, 0.5));
+            // The wall predates the plan. Discard its grid change and the first
+            // retry request so the same lost plan stays in place throughout.
+            walk.grid().take_changes();
+            walk.step();
+            assert_eq!(walk.stats().queued, 1);
+            walk.app.world_mut().resource_mut::<Orders>().queued.clear();
+            walk.app.insert_resource(HeldPaths);
+            for _ in 0..held_frames {
+                walk.step();
+            }
+            walk.app.world_mut().remove_resource::<HeldPaths>();
+            for _ in 0..9 {
+                walk.step();
+                assert_eq!(walk.stats().queued, 0);
+            }
+            walk.step();
+            assert_eq!(walk.stats().queued, 1);
+        }
+    }
+
+    #[test]
     fn a_lost_fallback_brakes_over_the_last_two_radii() {
         let mut walk = Walk::new();
         // 0.8 m from the slot, of a unit of 0.5 m radius, which brakes over its last metre.

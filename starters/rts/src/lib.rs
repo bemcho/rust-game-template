@@ -999,6 +999,17 @@ mod tests {
     }
 
     #[test]
+    fn rts_pause_blocks_jump_on_the_opening_update() {
+        let scratch = Scratch::new("pause-jump");
+        let (mut app, _) = view_app(&scratch);
+        let before = orbit(&mut app).focus;
+        key(&mut app, KeyCode::KeyJ, ButtonState::Pressed);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        assert_eq!(orbit(&mut app).focus, before);
+    }
+
+    #[test]
     fn the_keys_jump_toggle_the_whole_map_and_open_pause() {
         let scratch = Scratch::new("acts");
         let mut app = keys_app(&scratch);

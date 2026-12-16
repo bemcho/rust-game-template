@@ -924,6 +924,42 @@ mod tests {
     }
 
     #[test]
+    fn rts_pause_holds_news_bridge_and_motor_on_the_opening_update() {
+        use crate::tests::{Scratch, key};
+        use bevy::input::ButtonState;
+        let scratch = Scratch::new("pause-npc");
+        let mut app = crate::input::tests::app(&scratch);
+        app.add_plugins(NpcPlugin::new())
+            .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        add_npcs(&mut app, false);
+        fill_whole_grid(&mut app);
+        let route = Route::new(vec![[-5.0, 0.0], [25.0, 0.0]], Ends::Loop).unwrap();
+        let npc = walker(&mut app, NpcKind::Deer, route, None).unwrap();
+        app.update();
+        app.update();
+        let before = at(&app, npc);
+        assert!(app.world().get::<NpcMove>(npc).unwrap().velocity.length() > 0.0);
+        app.world_mut().entity_mut(npc).insert((
+            Pathed,
+            NavAgent {
+                radius: NpcKind::Deer.radius(),
+            },
+        ));
+        let building = app.world_mut().spawn(News { left_s: 0.01 }).id();
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        assert!(app.world().get::<News>(building).is_some());
+        assert!(app.world().get::<SentLeg>(npc).is_none());
+        assert_eq!(at(&app, npc), before);
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        app.update();
+        crate::tests::tap(&mut app, KeyCode::Escape);
+        assert!(app.world().get::<News>(building).is_none());
+        assert!(app.world().get::<SentLeg>(npc).is_some());
+        assert_ne!(at(&app, npc), before);
+    }
+
+    #[test]
     fn a_pathed_npc_uses_the_field() {
         let mut app = app(128.0);
         fill_whole_grid(&mut app);

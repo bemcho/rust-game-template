@@ -304,6 +304,66 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn script_ignores_the_delta_entering_play_and_counts_the_current_step() {
+        let scratch = crate::tests::Scratch::new("script-start");
+        let mut app = crate::input::tests::app(&scratch);
+        app.update();
+        add_play(&mut app, parse("0 look 1 0 80; 0.05 look 2 0 80").unwrap());
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        app.update();
+        assert_eq!(app.world().resource::<Script>().next, 1);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            16,
+        )));
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(app.world().resource::<Script>().next, 1);
+        }
+        app.update();
+        assert_eq!(app.world().resource::<Script>().next, 2);
+    }
+
+    #[test]
+    fn rts_pause_holds_a_moving_unit_and_script_through_resume() {
+        use crate::tests::{Scratch, key, orbit};
+        use bevy::input::ButtonState;
+        let scratch = Scratch::new("script-pause");
+        let mut app = crate::input::tests::app(&scratch);
+        let unit = crate::input::tests::unit(&mut app, Vec2::ZERO);
+        let x = |app: &App| app.world().get::<Transform>(unit).unwrap().translation.x;
+        add_play(&mut app, parse("0 order 40 0; 1 look 12 0 80").unwrap());
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        app.update();
+        let start = x(&app);
+        run(&mut app, 5);
+        let before = x(&app);
+        assert!(before > start);
+        let focus = orbit(&mut app).focus;
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        for frame in 0..15 {
+            match frame {
+                1 => key(&mut app, KeyCode::Escape, ButtonState::Released),
+                14 => key(&mut app, KeyCode::Escape, ButtonState::Pressed),
+                _ => {}
+            }
+            app.update();
+            assert_eq!(x(&app), before);
+            assert_eq!(orbit(&mut app).focus, focus);
+            assert_eq!(app.world().resource::<Script>().next, 1);
+        }
+        run(&mut app, 4);
+        assert!(x(&app) > before);
+        assert_eq!(app.world().resource::<Script>().next, 1);
+        app.update();
+        assert_eq!(orbit(&mut app).focus[0], 12.0);
+        assert_eq!(app.world().resource::<Script>().next, 2);
+    }
+
+    #[test]
     fn events_fire_once_at_their_time() {
         let mut app = app("0 spawn 10 0 0; 1 order 20 0");
         assert!(run(&mut app, 1).is_empty());

@@ -273,6 +273,42 @@ mod tests {
     }
 
     #[test]
+    fn rts_pause_discards_a_minimap_press_even_with_immediate_resume() {
+        use crate::input::tests::mouse;
+        use crate::tests::{Scratch, key, orbit};
+        use bevy::input::ButtonState;
+        use bevy::picking::{backend::HitData, pointer::PointerId};
+        let scratch = Scratch::new("pause-minimap");
+        let mut app = app(&scratch);
+        let before = orbit(&mut app).focus;
+        let world = app.world_mut();
+        let panel = world
+            .query_filtered::<&Children, With<Minimap>>()
+            .single(world)
+            .unwrap()[0];
+        let hit = HitData::new(
+            Entity::PLACEHOLDER,
+            0.0,
+            Some(Vec3::new(0.25, 0.0, 0.0)),
+            None,
+        );
+        world
+            .resource_mut::<HoverMap>()
+            .insert(PointerId::Mouse, [(panel, hit)].into_iter().collect());
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        app.update();
+        assert_eq!(orbit(&mut app).focus, before);
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        app.update();
+        assert_eq!(orbit(&mut app).focus, before);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        app.update();
+        assert_ne!(orbit(&mut app).focus, before);
+    }
+
+    #[test]
     fn a_left_minimap_click_moves_the_focus() {
         let scratch = crate::tests::Scratch::new("map-left");
         let mut app = app(&scratch);

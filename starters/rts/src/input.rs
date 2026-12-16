@@ -850,6 +850,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rts_pause_preserves_build_and_raze_on_the_previous_update() {
+        let scratch = Scratch::new("pause-grid");
+        let mut app = app(&scratch);
+        let at = Vec2::new(20.0, -10.0);
+        point(&mut app, Some(at));
+        for (command, cost) in [
+            (KeyCode::KeyB, gt_path::BLOCKED),
+            (KeyCode::KeyX, gt_path::OPEN),
+        ] {
+            key(&mut app, command, ButtonState::Pressed);
+            app.update();
+            key(&mut app, command, ButtonState::Released);
+            tap(&mut app, KeyCode::Escape);
+            for _ in 0..5 {
+                app.update();
+            }
+            tap(&mut app, KeyCode::Escape);
+            assert_eq!(
+                app.world()
+                    .resource::<gt_path::NavGrid>()
+                    .cost_at(at.to_array()),
+                cost
+            );
+        }
+    }
+
+    #[test]
+    fn rts_pause_blocks_fresh_orders_and_placement_on_both_edges_and_between() {
+        let scratch = Scratch::new("pause-edges");
+        let mut app = app(&scratch);
+        let selected = unit(&mut app, Vec2::ZERO);
+        app.world_mut().entity_mut(selected).insert(Selected);
+        point(&mut app, Some(Vec2::new(20.0, 20.0)));
+        for toggle in [true, false, true] {
+            if toggle {
+                key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+            }
+            mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+            key(&mut app, KeyCode::KeyB, ButtonState::Pressed);
+            assert!(frame(&mut app).is_empty());
+            let world = app.world_mut();
+            assert_eq!(world.query::<&Building>().iter(world).count(), 0);
+            if toggle {
+                key(&mut app, KeyCode::Escape, ButtonState::Released);
+            }
+            mouse(&mut app, MouseButton::Right, ButtonState::Released);
+            key(&mut app, KeyCode::KeyB, ButtonState::Released);
+            assert!(frame(&mut app).is_empty());
+        }
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        key(&mut app, KeyCode::KeyB, ButtonState::Pressed);
+        assert_eq!(frame(&mut app).len(), 1);
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Building>().iter(world).count(), 1);
+    }
+
+    #[test]
     fn pause_blocks_orders_for_a_selected_unit_until_resume() {
         let scratch = Scratch::new("input-pause-order");
         let mut app = app(&scratch);

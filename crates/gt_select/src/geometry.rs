@@ -139,6 +139,12 @@ mod select_geometry {
     }
 
     #[test]
+    fn signed_zero_ranks_share_the_stable_tie_break() {
+        assert_eq!(pick([(1, 0.0), (2, -0.0)]), Some(1));
+        assert_eq!(pick([(2, -0.0), (1, 0.0)]), Some(1));
+    }
+
+    #[test]
     fn picks_stably_when_candidate_order_is_reversed() {
         assert_eq!(pick([('b', 3.0), ('a', 3.0)]), Some('a'));
         assert_eq!(pick([('a', 3.0), ('b', 3.0)]), Some('a'));
