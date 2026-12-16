@@ -848,6 +848,101 @@ mod tests {
         assert_eq!(pointer(&app).panel, Some(MapPanel::Minimap));
     }
 
+    /// Skip one update of map input, as a game does under a menu.
+    fn hold_input(app: &mut App) {
+        #[derive(Resource)]
+        struct MenuOpen;
+
+        app.configure_sets(
+            PreUpdate,
+            MapSystems::Input.run_if(|menu: Option<Res<MenuOpen>>| menu.is_none()),
+        );
+        app.insert_resource(MenuOpen);
+        frame(app);
+        app.world_mut().remove_resource::<MenuOpen>();
+    }
+
+    fn minimap_drag() -> App {
+        let mut app = app();
+        point(&mut app, MapPanel::Minimap, Some([0.5, 0.5]));
+        press(&mut app, MouseButton::Left);
+        assert_eq!(clicks(&mut app).len(), 1);
+        point(&mut app, MapPanel::Minimap, Some([0.75, 0.5]));
+        app
+    }
+
+    #[test]
+    fn a_right_click_follows_a_minimap_drag_released_while_input_was_held() {
+        let mut app = minimap_drag();
+        buttons(&mut app).release(MouseButton::Left);
+        hold_input(&mut app);
+        press(&mut app, MouseButton::Right);
+        assert_eq!(
+            clicks(&mut app),
+            [click(1024.0, 0.0, MouseButton::Right, MapPanel::Minimap)]
+        );
+    }
+
+    #[test]
+    fn pressing_left_again_after_a_missed_release_starts_a_new_minimap_click() {
+        let mut app = minimap_drag();
+        buttons(&mut app).release(MouseButton::Left);
+        hold_input(&mut app);
+        press(&mut app, MouseButton::Left);
+        assert_eq!(
+            clicks(&mut app),
+            [click(1024.0, 0.0, MouseButton::Left, MapPanel::Minimap)]
+        );
+    }
+
+    #[test]
+    fn a_minimap_drag_held_through_a_menu_keeps_its_button() {
+        let mut app = minimap_drag();
+        hold_input(&mut app);
+        press(&mut app, MouseButton::Right);
+        assert_eq!(
+            clicks(&mut app),
+            [MapClicked {
+                drag: true,
+                ..click(1024.0, 0.0, MouseButton::Left, MapPanel::Minimap)
+            }]
+        );
+    }
+
+    #[test]
+    fn a_world_press_released_under_a_menu_leaves_the_minimap_free() {
+        let mut app = app();
+        press(&mut app, MouseButton::Left);
+        buttons(&mut app).release(MouseButton::Left);
+        hold_input(&mut app);
+        point(&mut app, MapPanel::Minimap, Some([0.5, 0.5]));
+        press(&mut app, MouseButton::Right);
+        assert_eq!(pointer(&app).panel, Some(MapPanel::Minimap));
+        assert_eq!(
+            clicks(&mut app),
+            [click(0.0, 0.0, MouseButton::Right, MapPanel::Minimap)]
+        );
+    }
+
+    #[test]
+    fn a_full_map_press_released_under_a_menu_leaves_the_next_click_free() {
+        for button in [MouseButton::Right, MouseButton::Left] {
+            let mut app = app();
+            open(&mut app);
+            point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
+            press(&mut app, MouseButton::Left);
+            buttons(&mut app).release(MouseButton::Left);
+            hold_input(&mut app);
+            point(&mut app, MapPanel::Full, Some([0.75, 0.5]));
+            press(&mut app, button);
+            release(&mut app, button);
+            assert_eq!(
+                clicks(&mut app),
+                [click(1024.0, 0.0, button, MapPanel::Full)]
+            );
+        }
+    }
+
     #[test]
     fn held_input_sends_nothing() {
         let mut app = app();
