@@ -504,6 +504,27 @@ mod tests {
     }
 
     #[test]
+    fn a_new_press_does_not_take_the_release_frame_from_the_pointer_owner() {
+        let centre = Some([0.5, 0.5]);
+        for (start, end, owner) in [
+            (None, centre, None),
+            (centre, None, Some(MapPanel::Minimap)),
+        ] {
+            let mut app = app();
+            point(&mut app, MapPanel::Minimap, start);
+            press(&mut app, MouseButton::Left);
+            point(&mut app, MapPanel::Minimap, end);
+            frame(&mut app);
+            assert_eq!(pointer(&app).panel, owner);
+
+            buttons(&mut app).release(MouseButton::Left);
+            buttons(&mut app).press(MouseButton::Right);
+            frame(&mut app);
+            assert_eq!(pointer(&app).panel, owner);
+        }
+    }
+
+    #[test]
     fn a_minimap_drag_ends_when_the_full_map_opens() {
         let mut app = app();
         point(&mut app, MapPanel::Minimap, Some([0.5, 0.5]));
@@ -705,6 +726,40 @@ mod tests {
         assert_sheet(&mut app, [-30.0, -50.0, 200.0]);
         release(&mut app, MouseButton::Left);
         release(&mut app, MouseButton::Right);
+        assert!(clicks(&mut app).is_empty());
+    }
+
+    #[test]
+    fn releasing_and_pressing_again_in_one_frame_continues_a_full_map_pan() {
+        let mut app = zoomed_with_pan(Some(MouseButton::Left));
+        point(&mut app, MapPanel::Full, Some([0.5, 0.5]));
+        press(&mut app, MouseButton::Left);
+        point(&mut app, MapPanel::Full, Some([0.6, 0.5]));
+        frame(&mut app);
+        assert_sheet(&mut app, [-40.0, -50.0, 200.0]);
+
+        point(&mut app, MapPanel::Full, Some([0.7, 0.5]));
+        buttons(&mut app).release(MouseButton::Left);
+        buttons(&mut app).press(MouseButton::Left);
+        frame(&mut app);
+        assert_sheet(&mut app, [-30.0, -50.0, 200.0]);
+        release(&mut app, MouseButton::Left);
+        assert!(clicks(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_right_press_in_the_release_frame_of_a_minimap_drag_is_ignored() {
+        let mut app = app();
+        point(&mut app, MapPanel::Minimap, Some([0.5, 0.5]));
+        press(&mut app, MouseButton::Left);
+        clicks(&mut app);
+        point(&mut app, MapPanel::Minimap, Some([0.75, 0.5]));
+        frame(&mut app);
+        assert!(clicks(&mut app)[0].drag);
+
+        buttons(&mut app).press(MouseButton::Right);
+        buttons(&mut app).release(MouseButton::Left);
+        frame(&mut app);
         assert!(clicks(&mut app).is_empty());
     }
 
