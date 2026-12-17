@@ -203,3 +203,49 @@ independence of the two plugins.
 - **Where:** `crates/gt_map/src/plugin/input.rs` (`track_pointer`) and `crates/gt_map/src/pointer.rs` (`Hold`, `owner`).
 - **Found:** 2026-12-16, the B015 review. Already present at `ad66bbb`.
 - **Suggested fix:** have `Hold` remember the button that began the hold.
+
+## gt_collision: how fast a crowd spreads depends on the frame time
+
+- **What:** `strength` closes a share of each overlap per frame, not per second. A slow frame closes no more than a
+  fast one, so a crowd spreads slower and shakes more at a low frame rate. No fix is in: three were dropped (below).
+- **Shows:** the rts-stack walk can exceed its 0.05 overlap limit at 19.5 s now and then, whatever was changed last.
+  Seen in the game: 0.051 in 1 of 8 runs at `ad66bbb`, 0.067 in 1 of 10 at `00aa7ab`, 0.000 to 0.023 in the others.
+  Simulated median at 19.5 s: 0.072 at 30 fps, 0.163 at 20, 0.345 at 10. A crowd of 200 steered to one point shook
+  by 23 mm a frame at 30 fps and 64 mm at 20 (simulation).
+- **Where:** `crates/gt_collision/src/units.rs` (`separation`); the limit is in `pwq.json` (rts-stack log check).
+- **Found:** 2026-12-17, the B015 playtest. Branch `task/separation-frame-time` keeps the code and the tests. The
+  journal is in superpowers-docs, `rust-game-template/reviews/2026-12-17-separation-frame-time-factory`.
+- **Tried:**
+  1. `5c7ffd5`, strength raised to a power of the frame time. Rejected in review: a small unit between two large
+     ones oscillates, and at 10 fps it spreads no better than now (0.314).
+  2. `bdefd3f`, up to six steps of 1/60 s at full strength. Rejected in review: two units steered together shake by
+     17 mm when frame times alternate around 18.3 ms, where the second step switches on (now 0.4 mm). One unit of
+     the gate's town test gave up.
+  3. `9c4c25d` (`diag/separation-scaled`), the same with `strength * min(1, step_seconds * 60)` on split frames.
+     The simulated stack ends below 0.0001 at 10 to 60 fps and that shake falls to 2.2 mm. Dropped for the town
+     order at 12 fixed frame times from 16.7 to 50 ms: units gave up at 3 of 12 with the rule as it is, 5 with
+     `bdefd3f` and 6 with this one. The limit set beforehand was 6. The sample is small.
+     Cost was not the reason. Median time of one collision update on several cores (job `f140eab4`, 5 runs each, now
+     against this rule): 2,000 units 0.49 to 0.97 ms at 40 fps and 0.48 to 1.44 ms at 20, 5,000 units 1.01 to 2.01 ms
+     at 40 fps. No real difference at 60 fps, where a frame is one step in both.
+- **Suggested fix:** first fix the town units that give up (the first three entries of this file), so that the town
+  order can judge a change here. Then try the third rule again, with the tests of the branch and a per-unit limit on
+  the shake, and time it with `bevy/multi_threaded`, as the games run it.
+
+## gt_collision: separation can use units that changed after the index was filled
+
+- **What:** `refill_units` and `separate_units` are two systems. A unit despawned, moved or resized between them
+  still pushes its neighbours from its old place for that frame.
+- **Shows:** by reading the code. It needs a game system that does this between the two in `PreUpdate`.
+- **Where:** `crates/gt_collision/src/plugin.rs` (`refill_units`, `separate_units`).
+- **Found:** 2026-12-17, the review of `bdefd3f`. Already present at `ad66bbb`.
+- **Suggested fix:** fill the index and compute the pushes in one system.
+
+## gt_collision: two of the collision stats leave cases out
+
+- **What:** `CollisionStats::max_overlap` ignores an overlap between two units that both lack `Separation`, and
+  `pair_tests` counts checks while time is paused, though nothing is pushed.
+- **Shows:** by reading the code. Two such units at one point give `max_overlap` 0.
+- **Where:** `crates/gt_collision/src/plugin.rs` (`separate_units`, `CollisionStats`).
+- **Found:** 2026-12-17, the review of `bdefd3f`. Already present at `ad66bbb`.
+- **Suggested fix:** say so in the field docs, or count both cases.
