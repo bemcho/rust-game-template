@@ -3355,6 +3355,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt_splash"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "gt_stream"
 version = "0.1.0"
 dependencies = [

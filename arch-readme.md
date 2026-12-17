@@ -1476,6 +1476,37 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   `3d` profile has it), and `multi_threaded` for off-thread colour background
   painting. To be seen, `bevy_ui_render` and a UI camera.
 
+### `gt_splash`: a picture while the game loads
+
+| | |
+|---|---|
+| Plugin | `SplashPlugin` |
+| Components | `Splash { picture, background, hold, fade }`, `SplashReady` |
+| Receive | `SplashClosed { visible }` |
+| Hooks | `SplashSystems::{Skip, Advance}` |
+| Also | `cover_size(picture, window)`, both sizes in (width, height) pairs |
+| Flags | none |
+
+- Spawn a UI root with `Splash`. The game supplies its camera, z order, picking
+  and any children. The plugin centres the picture over the primary window,
+  clips the excess and gives the picture the lowest local `ZIndex`.
+  The background shows through until the picture loads.
+- Insert `SplashReady` on that entity when the scene can be shown. The hold
+  starts when the picture loads. A failed load waives the hold. A picture
+  still missing one second after readiness times out. Both cases log a warning.
+- Any fresh key or mouse press skips the hold, even before readiness.
+  The plugin leaves input messages for the game. A game that filters keys
+  itself orders its filter in `First` with `.after(SplashSystems::Skip)`.
+- `Advance` runs in `PostUpdate` before visibility propagation and UI layout.
+  The fade scales each
+  `ImageNode` tint, `TextColor`, `BackgroundColor` and `BackgroundGradient`
+  stop on the root and its descendants by the ratio
+  of current to previous fade alpha (1 before fading). The factors multiply
+  to the fade curve. No colours are copied or restored. Game edits persist,
+  and additions fade from their own alpha to zero in the remaining time.
+  All times use `Time<Real>`. On despawn `visible` includes loading and fading
+  from the first update. Despawning the root yourself sends no message.
+
 ### `gt_cutscene`: cut scenes over the running world
 
 | | |
