@@ -19,6 +19,7 @@ no `gt_*` crate depends on another.
 | [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, a timed notice line, and a floating panel kept clear of the text nodes marked `KeepClear` |
 | [`gt_sound`](crates/gt_sound) | One distance law for positional sounds (with an optional floor in metres for short reaches) and a voice budget for one-shots: thousands of events play as a few voices |
 | [`gt_map`](crates/gt_map) | A minimap and a full map: background, unit dots, the camera's view, clicks as world positions, and the player's pins, notes and pen strokes |
+| [`gt_splash`](crates/gt_splash) | A full-window picture that waits for readiness, with a skippable hold and a fade including the game’s children. Order input filters after `SplashSystems::Skip` in `First` |
 | [`gt_cutscene`](crates/gt_cutscene) | Cut scenes: eased camera shots that can follow actors, a letterbox with captions and a card, skip, and one end message |
 | [`gt_ragdoll`](crates/gt_ragdoll) | A physical body for a skinned character, on Avian: a fall from the animated pose with a bounded hit, the solved pose on the skin, measured rest, and an authored get-up fitted to the ground |
 | [`gt_stream`](crates/gt_stream) | Big glTF models on the GPU within the live VRAM budget: asked for by distance, loaded nearest first, uploaded a few parts a frame, shown once resident, dropped least recently shown first; and, behind a loading screen, the files read into RAM |
