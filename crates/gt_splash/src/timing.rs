@@ -84,7 +84,7 @@ impl Clock {
         if elapsed >= fade {
             Frame::Close(now - first)
         } else {
-            let alpha = (fade - elapsed).div_duration_f32(fade);
+            let alpha = (fade - elapsed).div_duration_f32(fade).min(*previous);
             let factor = alpha / *previous;
             *previous = alpha;
             Frame::Fade(factor)
@@ -108,6 +108,17 @@ mod tests {
             assert!((x - w).abs() < 0.01 || (y - h).abs() < 0.01);
             assert!((x / y - picture.0 / picture.1).abs() < 0.001);
         }
+    }
+
+    #[test]
+    fn extending_a_fade_does_not_brighten_the_splash() {
+        let mut clock = Clock::default();
+        clock.ready(Duration::ZERO);
+        clock.loaded(Duration::ZERO);
+        let second = Duration::from_secs(1);
+        clock.advance(second, Duration::ZERO, second * 2);
+        let frame = clock.advance(second * 2, Duration::ZERO, second * 8);
+        assert!(matches!(frame, Frame::Fade(1.0)));
     }
 
     #[test]

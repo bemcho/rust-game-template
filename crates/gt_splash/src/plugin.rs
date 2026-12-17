@@ -6,7 +6,7 @@ use bevy::ecs::message::MessageUpdateSystems;
 use bevy::input::{keyboard::KeyboardInput, mouse::MouseButtonInput};
 use bevy::prelude::*;
 use bevy::time::TimeSystems;
-use bevy::ui::{FocusPolicy, UiSystems};
+use bevy::ui::UiSystems;
 use bevy::window::PrimaryWindow;
 
 use crate::timing::{Clock, Frame, cover_size};
@@ -140,7 +140,6 @@ fn prepare(
             let picture = (
                 Picture,
                 Pickable::IGNORE,
-                FocusPolicy::Pass,
                 ZIndex(i32::MIN),
                 ImageNode::new(splash.picture.clone()),
                 Node {
@@ -610,7 +609,6 @@ mod tests {
             s.step(16);
             let pic = s.picture();
             assert_eq!(*s.get::<Pickable>(pic), Pickable::IGNORE);
-            assert_eq!(*s.get::<FocusPolicy>(pic), FocusPolicy::Pass);
             let size = size.as_vec2();
             assert!(s.get::<InheritedVisibility>(pic).get());
             assert_eq!(s.get::<ComputedNode>(s.root).size(), size);
@@ -656,6 +654,21 @@ mod tests {
         fading.step(200);
         assert_eq!(fading.alpha(), 0.5);
         remove_before_advance(&mut fading);
+
+        let mut closing = Scene::loaded(0, 400);
+        closing.ready();
+        closing.step(0);
+        let root = closing.root;
+        // Queue after prepare's command flush so advance still sees the splash.
+        closing.app.add_systems(
+            PostUpdate,
+            (move |mut commands: Commands| commands.entity(root).despawn())
+                .after(resize)
+                .before_ignore_deferred(advance),
+        );
+        closing.step(400);
+        assert!(closing.closed.is_empty());
+        assert!(closing.app.world().get_entity(root).is_err());
 
         let mut s = Scene::loaded(0, 400);
         s.app
