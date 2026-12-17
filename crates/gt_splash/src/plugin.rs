@@ -6,7 +6,7 @@ use bevy::ecs::message::MessageUpdateSystems;
 use bevy::input::{keyboard::KeyboardInput, mouse::MouseButtonInput};
 use bevy::prelude::*;
 use bevy::time::TimeSystems;
-use bevy::ui::UiSystems;
+use bevy::ui::{FocusPolicy, UiSystems};
 use bevy::window::PrimaryWindow;
 
 use crate::timing::{Clock, Frame, cover_size};
@@ -113,7 +113,7 @@ fn prepare(
     let failed: Vec<_> = failures.read().collect();
     for (root, splash, ready, mut playback) in &mut splashes {
         if splash.is_added() {
-            commands.entity(root).insert((
+            commands.entity(root).try_insert((
                 Node {
                     position_type: PositionType::Absolute,
                     width: percent(100),
@@ -137,18 +137,23 @@ fn prepare(
         }
         if images.contains(id) {
             clock.loaded(now);
-            let picture = commands
-                .spawn((
-                    Picture,
-                    ZIndex(i32::MIN),
-                    ImageNode::new(splash.picture.clone()),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        ..default()
-                    },
-                ))
-                .id();
-            commands.entity(root).insert_child(0, picture);
+            let picture = (
+                Picture,
+                Pickable::IGNORE,
+                FocusPolicy::Pass,
+                ZIndex(i32::MIN),
+                ImageNode::new(splash.picture.clone()),
+                Node {
+                    position_type: PositionType::Absolute,
+                    ..default()
+                },
+            );
+            commands.queue(move |world: &mut World| {
+                if let Ok(mut root) = world.get_entity_mut(root) {
+                    let child = root.world_scope(|world| world.spawn(picture).id());
+                    root.insert_child(0, child);
+                }
+            });
             continue;
         }
         // The splash may have been spawned after the failure message expired.
@@ -423,6 +428,14 @@ mod tests {
     fn a_press_skips_once_ready() {
         use ButtonState::{Pressed, Released};
         for press in [Scene::send_key, Scene::mouse] {
+            let mut s = Scene::loaded(5000, 0);
+            s.ready();
+            s.step(0);
+            assert_eq!(s.alpha(), 1.);
+            press(&mut s, Pressed);
+            s.step(100);
+            assert_eq!(s.closed, [Duration::from_millis(100)]);
+
             for before_ready in [true, false] {
                 let mut s = Scene::loaded(5000, 400);
                 s.step(0);
@@ -596,6 +609,8 @@ mod tests {
             camera.computed.target_info = Some(target);
             s.step(16);
             let pic = s.picture();
+            assert_eq!(*s.get::<Pickable>(pic), Pickable::IGNORE);
+            assert_eq!(*s.get::<FocusPolicy>(pic), FocusPolicy::Pass);
             let size = size.as_vec2();
             assert!(s.get::<InheritedVisibility>(pic).get());
             assert_eq!(s.get::<ComputedNode>(s.root).size(), size);
@@ -617,6 +632,31 @@ mod tests {
 
     #[test]
     fn a_splash_the_game_removes_sends_nothing() {
+        fn remove_before_advance(s: &mut Scene) {
+            let root = s.root;
+            s.app.add_systems(
+                PostUpdate,
+                (move |mut commands: Commands| commands.entity(root).despawn())
+                    .before_ignore_deferred(SplashSystems::Advance),
+            );
+            s.step(100);
+            assert!(s.closed.is_empty());
+            let world = s.app.world_mut();
+            assert!(world.get_entity(root).is_err());
+            assert!(world.query::<&Picture>().iter(world).next().is_none());
+        }
+
+        let mut attaching = Scene::loaded(0, 400);
+        attaching.ready();
+        remove_before_advance(&mut attaching);
+
+        let mut fading = Scene::loaded(0, 400);
+        fading.ready();
+        fading.step(0);
+        fading.step(200);
+        assert_eq!(fading.alpha(), 0.5);
+        remove_before_advance(&mut fading);
+
         let mut s = Scene::loaded(0, 400);
         s.app
             .world_mut()
