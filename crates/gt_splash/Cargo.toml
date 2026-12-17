@@ -5,4 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["bevy_log", "bevy_ui", "keyboard", "mouse"] }
+bevy = { workspace = true, features = ["bevy_log", "bevy_ui"] }
+
+[dev-dependencies]
+bevy = { workspace = true, features = ["bevy_picking"] }

@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use bevy::asset::{AssetLoadFailedEvent, LoadState};
-use bevy::ecs::{message::MessageUpdateSystems, query::QueryData};
+use bevy::camera::visibility::VisibilitySystems;
+use bevy::ecs::message::MessageUpdateSystems;
 use bevy::input::{keyboard::KeyboardInput, mouse::MouseButtonInput};
 use bevy::prelude::*;
 use bevy::time::TimeSystems;
@@ -15,6 +16,10 @@ pub struct SplashPlugin;
 
 /// A full-window picture. Children draw over it. The root and descendants fade
 /// their ImageNode tint, TextColor, BackgroundColor and every BackgroundGradient stop.
+/// Each update multiplies current alphas by this frame's fade alpha divided by
+/// the previous frame's (1 before fading). The factors multiply to the fade
+/// curve. No colours are copied or restored, so game edits persist and anything
+/// added mid-fade fades from its own alpha to zero over the remaining time.
 #[derive(Component)]
 #[require(Playback)]
 pub struct Splash {
@@ -42,7 +47,7 @@ pub struct SplashClosed {
 pub enum SplashSystems {
     /// Reads presses in First. Order input filters after this set.
     Skip,
-    /// Updates the splash in PostUpdate before UI layout.
+    /// Updates the splash in PostUpdate before visibility propagation and UI layout.
     Advance,
 }
 
@@ -61,14 +66,19 @@ impl Plugin for SplashPlugin {
                     .after(MessageUpdateSystems)
                     .after(TimeSystems),
             )
+            .configure_sets(
+                PostUpdate,
+                SplashSystems::Advance
+                    .before(VisibilitySystems::VisibilityPropagate)
+                    .before(UiSystems::Prepare)
+                    .before(UiSystems::Stack)
+                    .before(UiSystems::Layout),
+            )
             .add_systems(
                 PostUpdate,
                 (prepare, resize, advance)
                     .chain()
-                    .in_set(SplashSystems::Advance)
-                    .before(UiSystems::Prepare)
-                    .before(UiSystems::Stack)
-                    .before(UiSystems::Layout),
+                    .in_set(SplashSystems::Advance),
             );
     }
 }
@@ -130,6 +140,7 @@ fn prepare(
             let picture = commands
                 .spawn((
                     Picture,
+                    ZIndex(i32::MIN),
                     ImageNode::new(splash.picture.clone()),
                     Node {
                         position_type: PositionType::Absolute,
@@ -206,11 +217,11 @@ fn advance(
         }
         match clock.advance(now, splash.hold, splash.fade) {
             Frame::Waiting => {}
-            Frame::Fade(alpha) => {
+            Frame::Fade(factor) => {
                 let tree = std::iter::once(root).chain(children.iter_descendants::<Children>(root));
                 let mut nodes = colors.iter_many_mut(tree).matched();
-                while let Some(mut node) = nodes.fetch_next() {
-                    node.fade(&mut commands, alpha);
+                while let Some(node) = nodes.fetch_next() {
+                    fade(node, factor);
                 }
             }
             Frame::Close(visible) => commands.queue(move |world: &mut World| {
@@ -223,124 +234,77 @@ fn advance(
     }
 }
 
-#[derive(QueryData)]
-#[query_data(mutable)]
-struct Colors {
-    entity: Entity,
-    image: Option<&'static mut ImageNode>,
-    text: Option<&'static mut TextColor>,
-    background: Option<&'static mut BackgroundColor>,
-    gradient: Option<&'static mut BackgroundGradient>,
-    original: Option<&'static Original>,
-}
+type Colors = (
+    Option<&'static mut ImageNode>,
+    Option<&'static mut TextColor>,
+    Option<&'static mut BackgroundColor>,
+    Option<&'static mut BackgroundGradient>,
+);
 
-#[derive(Component)]
-struct Original {
-    image: Option<f32>,
-    text: Option<f32>,
-    background: Option<f32>,
-    gradient: Option<BackgroundGradient>,
-}
-
-impl ColorsItem<'_, '_> {
-    fn fade(&mut self, commands: &mut Commands, alpha: f32) {
-        if let Some(original) = self.original {
-            self.apply(original, alpha);
-        } else {
-            let original = Original {
-                image: self.image.as_ref().map(|img| img.color.alpha()),
-                text: self.text.as_ref().map(|text| text.0.alpha()),
-                background: self.background.as_ref().map(|bg| bg.0.alpha()),
-                gradient: self.gradient.as_deref().cloned(),
-            };
-            self.apply(&original, alpha);
-            commands.entity(self.entity).try_insert(original);
-        }
+fn fade(
+    (image, text, background, gradient): bevy::ecs::query::QueryItem<'_, '_, Colors>,
+    factor: f32,
+) {
+    let dim = |color: &mut Color| color.set_alpha(color.alpha() * factor);
+    if let Some(mut image) = image {
+        dim(&mut image.color);
     }
-
-    fn apply(&mut self, base: &Original, alpha: f32) {
-        if let (Some(img), Some(a)) = (&mut self.image, base.image) {
-            img.color.set_alpha(a * alpha);
-        }
-        if let (Some(text), Some(a)) = (&mut self.text, base.text) {
-            text.0.set_alpha(a * alpha);
-        }
-        if let (Some(bg), Some(a)) = (&mut self.background, base.background) {
-            bg.0.set_alpha(a * alpha);
-        }
-        if let (Some(gradient), Some(original)) = (&mut self.gradient, &base.gradient) {
-            gradient.0.clone_from(&original.0);
-            for layer in &mut gradient.0 {
-                match layer {
-                    Gradient::Linear(line) => fade_stops(&mut line.stops, alpha),
-                    Gradient::Radial(circle) => fade_stops(&mut circle.stops, alpha),
-                    Gradient::Conic(cone) => {
-                        for stop in &mut cone.stops {
-                            stop.color.set_alpha(stop.color.alpha() * alpha);
-                        }
-                    }
-                }
+    if let Some(mut text) = text {
+        dim(&mut text.0);
+    }
+    if let Some(mut background) = background {
+        dim(&mut background.0);
+    }
+    if let Some(mut gradient) = gradient {
+        for layer in &mut gradient.0 {
+            match layer {
+                Gradient::Linear(line) => line.stops.iter_mut().for_each(|s| dim(&mut s.color)),
+                Gradient::Radial(circle) => circle.stops.iter_mut().for_each(|s| dim(&mut s.color)),
+                Gradient::Conic(cone) => cone.stops.iter_mut().for_each(|s| dim(&mut s.color)),
             }
         }
-    }
-}
-
-fn fade_stops(stops: &mut [ColorStop], alpha: f32) {
-    for stop in stops {
-        stop.color.set_alpha(stop.color.alpha() * alpha);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::app::Plugins;
     use bevy::asset::AssetLoadError;
     use bevy::input::{ButtonState, keyboard::Key};
     use bevy::time::TimeUpdateStrategy;
-    use bevy::window::WindowResolution;
-
-    #[derive(Resource, Default)]
-    struct Closed(Vec<Duration>);
 
     struct Scene {
         app: App,
         root: Entity,
         window: Entity,
-        image: Handle<Image>,
+        closed: Vec<Duration>,
     }
 
     impl Scene {
         fn loading(hold: u64, fade: u64) -> Self {
+            Self::with_plugins(hold, fade, ())
+        }
+
+        fn with_plugins<M>(hold: u64, fade: u64, plugins: impl Plugins<M>) -> Self {
             let mut app = App::new();
-            app.add_plugins(MinimalPlugins)
+            app.add_plugins((MinimalPlugins, WindowPlugin::default()))
+                .add_plugins(plugins)
                 .init_resource::<Assets<Image>>()
                 .init_resource::<UiScale>()
-                .init_resource::<Closed>()
                 .add_message::<KeyboardInput>()
                 .add_message::<MouseButtonInput>()
                 .add_message::<AssetLoadFailedEvent<Image>>()
-                .add_plugins(SplashPlugin)
-                .add_systems(
-                    Last,
-                    |mut closed: ResMut<Closed>, mut events: MessageReader<SplashClosed>| {
-                        closed.0.extend(events.read().map(|event| event.visible));
-                    },
-                );
+                .add_plugins(SplashPlugin);
             let world = app.world_mut();
             let window = world
-                .spawn((
-                    Window {
-                        resolution: WindowResolution::new(1920, 1080)
-                            .with_scale_factor_override(2.),
-                        ..default()
-                    },
-                    PrimaryWindow,
-                ))
-                .id();
+                .query_filtered::<Entity, With<PrimaryWindow>>()
+                .single(world)
+                .unwrap();
             let image = world.resource::<Assets<Image>>().reserve_handle();
             let root = world
                 .spawn(Splash {
-                    picture: image.clone(),
+                    picture: image,
                     background: Color::WHITE.with_alpha(0.8),
                     hold: Duration::from_millis(hold),
                     fade: Duration::from_millis(fade),
@@ -350,7 +314,7 @@ mod tests {
                 app,
                 root,
                 window,
-                image,
+                closed: Vec::new(),
             }
         }
 
@@ -361,11 +325,9 @@ mod tests {
         }
 
         fn load(&mut self) {
-            self.app
-                .world_mut()
-                .resource_mut::<Assets<Image>>()
-                .insert(self.image.id(), Image::default())
-                .unwrap();
+            let id = self.get::<Splash>(self.root).picture.id();
+            let mut images = self.app.world_mut().resource_mut::<Assets<Image>>();
+            images.insert(id, Image::default()).unwrap();
         }
 
         fn ready(&mut self) {
@@ -376,15 +338,16 @@ mod tests {
         }
 
         fn step(&mut self, millis: u64) {
+            let delta = Duration::from_millis(millis);
             self.app
-                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-                    millis,
-                )));
+                .insert_resource(TimeUpdateStrategy::ManualDuration(delta));
             self.app.update();
-        }
-
-        fn closed(&self) -> &[Duration] {
-            &self.app.world().resource::<Closed>().0
+            let mut events = self
+                .app
+                .world_mut()
+                .resource_mut::<Messages<SplashClosed>>();
+            self.closed
+                .extend(events.drain().map(|event| event.visible));
         }
 
         fn get<T: Component>(&self, id: Entity) -> &T {
@@ -410,20 +373,28 @@ mod tests {
             }
         }
 
-        fn mouse(&self, state: ButtonState) -> MouseButtonInput {
-            MouseButtonInput {
+        fn send_key(&mut self, state: ButtonState) {
+            let key = self.key(state);
+            self.app.world_mut().write_message(key);
+        }
+
+        fn mouse(&mut self, state: ButtonState) {
+            self.app.world_mut().write_message(MouseButtonInput {
                 button: MouseButton::Right,
                 state,
                 window: self.window,
-            }
+            });
         }
     }
 
     #[test]
     fn it_stays_for_the_hold_after_the_picture_loaded() {
-        let mut s = Scene::loaded(2600, 400);
+        let mut s = Scene::loading(2600, 400);
         s.ready();
         s.step(0);
+        assert_eq!(s.get::<BackgroundColor>(s.root).0.alpha(), 0.8);
+        s.load();
+        s.step(900);
         s.step(2500);
         assert_eq!(s.alpha(), 1.);
         s.step(300);
@@ -431,21 +402,7 @@ mod tests {
         s.step(300);
         assert!(s.app.world().get_entity(s.root).is_err());
         s.step(100);
-        assert_eq!(s.closed(), &[Duration::from_millis(3100)]);
-    }
-
-    #[test]
-    fn a_picture_arriving_within_a_second_gets_its_whole_hold() {
-        let mut s = Scene::loading(2600, 0);
-        s.ready();
-        s.step(0);
-        assert_eq!(s.get::<BackgroundColor>(s.root).0.alpha(), 0.8);
-        s.load();
-        s.step(900);
-        s.step(2599);
-        assert_eq!(s.alpha(), 1.);
-        s.step(1);
-        assert_eq!(s.closed(), &[Duration::from_millis(3500)]);
+        assert_eq!(s.closed, [Duration::from_millis(4000)]);
     }
 
     #[test]
@@ -459,30 +416,20 @@ mod tests {
         s.step(200);
         assert_eq!(s.alpha(), 0.5);
         s.step(200);
-        assert_eq!(s.closed(), &[Duration::from_millis(5400)]);
+        assert_eq!(s.closed, [Duration::from_millis(5400)]);
     }
 
     #[test]
     fn a_press_skips_once_ready() {
         use ButtonState::{Pressed, Released};
-        let presses: [fn(&mut Scene); 2] = [
-            |s: &mut Scene| {
-                let key = s.key(Pressed);
-                s.app.world_mut().write_message(key);
-            },
-            |s: &mut Scene| {
-                let mouse = s.mouse(Pressed);
-                s.app.world_mut().write_message(mouse);
-            },
-        ];
-        for press in presses {
+        for press in [Scene::send_key, Scene::mouse] {
             for before_ready in [true, false] {
                 let mut s = Scene::loaded(5000, 400);
                 s.step(0);
                 if !before_ready {
                     s.ready();
                 }
-                press(&mut s);
+                press(&mut s, Pressed);
                 s.step(100);
                 if before_ready {
                     s.step(500);
@@ -490,13 +437,13 @@ mod tests {
                     s.ready();
                     s.step(0);
                 }
-                press(&mut s);
+                press(&mut s, Pressed);
                 s.step(200);
                 assert_eq!(s.alpha(), 0.5);
                 s.step(200);
                 assert_eq!(
-                    s.closed(),
-                    &[Duration::from_millis(if before_ready { 1000 } else { 500 })]
+                    s.closed,
+                    [Duration::from_millis(if before_ready { 1000 } else { 500 })]
                 );
             }
         }
@@ -506,11 +453,9 @@ mod tests {
             repeat: true,
             ..s.key(Pressed)
         };
-        let key = s.key(Released);
-        let mouse = s.mouse(Released);
         s.app.world_mut().write_message(repeat);
-        s.app.world_mut().write_message(key);
-        s.app.world_mut().write_message(mouse);
+        s.send_key(Released);
+        s.mouse(Released);
         s.step(0);
         assert_eq!(s.alpha(), 1.);
     }
@@ -524,20 +469,20 @@ mod tests {
         let mut s = Scene::loaded(5000, 0);
         s.app.add_systems(First, filter.after(SplashSystems::Skip));
         s.ready();
-        let press = s.key(ButtonState::Pressed);
-        s.app.world_mut().write_message(press);
+        s.send_key(ButtonState::Pressed);
         s.step(0);
-        assert_eq!(s.closed(), &[Duration::ZERO]);
+        assert_eq!(s.closed, [Duration::ZERO]);
     }
 
     #[test]
     fn a_failed_picture_never_blocks() {
         let mut s = Scene::loading(5000, 0);
         let path = bevy::asset::AssetPath::from("missing.png");
+        let id = s.get::<Splash>(s.root).picture.id();
         s.app
             .world_mut()
             .write_message(AssetLoadFailedEvent::<Image> {
-                id: s.image.id(),
+                id,
                 path: path.clone(),
                 error: AssetLoadError::EmptyPath(path),
             });
@@ -545,7 +490,7 @@ mod tests {
         s.step(200);
         s.ready();
         s.step(0);
-        assert_eq!(s.closed(), &[Duration::from_millis(200)]);
+        assert_eq!(s.closed, [Duration::from_millis(200)]);
 
         let mut s = Scene::loading(5000, 0);
         s.step(0);
@@ -553,46 +498,50 @@ mod tests {
         s.ready();
         s.step(0);
         s.step(999);
-        assert!(s.closed().is_empty());
+        assert!(s.closed.is_empty());
         s.step(1);
-        assert_eq!(s.closed(), &[Duration::from_millis(4000)]);
+        assert_eq!(s.closed, [Duration::from_millis(4000)]);
     }
 
     #[test]
     fn children_fade_with_the_picture() {
         let mut s = Scene::loaded(0, 400);
         let half = Color::WHITE.with_alpha(0.5);
-        let child = s
-            .app
-            .world_mut()
-            .spawn((
-                ChildOf(s.root),
-                BackgroundColor(half),
-                BackgroundGradient::from(LinearGradient::to_top(vec![
-                    ColorStop::new(half, percent(0)),
-                    ColorStop::new(Color::WHITE, percent(100)),
-                ])),
-            ))
-            .id();
-        let text = s
-            .app
-            .world_mut()
-            .spawn((ChildOf(child), TextColor(half)))
-            .id();
+        let gradient = |color: Color, alpha| {
+            BackgroundGradient::from(LinearGradient::to_top(vec![
+                color.with_alpha(alpha).into(),
+                Color::WHITE.with_alpha(alpha).into(),
+            ]))
+        };
+        let world = s.app.world_mut();
+        let child = world.spawn((ChildOf(s.root), BackgroundColor(half))).id();
+        world.entity_mut(s.root).insert(gradient(Color::WHITE, 0.5));
+        let text = world.spawn((ChildOf(child), TextColor(half))).id();
         s.ready();
         s.step(0);
         s.step(100);
         s.step(100);
         assert_eq!(s.alpha(), 0.5);
-        assert_eq!(s.get::<BackgroundColor>(s.root).0.alpha(), 0.4);
+        assert!((s.get::<BackgroundColor>(s.root).0.alpha() - 0.4).abs() < 0.0001);
         assert_eq!(s.get::<TextColor>(text).0.alpha(), 0.25);
         assert_eq!(s.get::<BackgroundColor>(child).0.alpha(), 0.25);
-        let Gradient::Linear(line) = &s.get::<BackgroundGradient>(child).0[0] else {
-            panic!()
-        };
-        assert_eq!(line.stops[0].color.alpha(), 0.25);
-        assert_eq!(line.stops[1].color.alpha(), 0.5);
-        s.step(200);
+        assert_eq!(
+            *s.get::<BackgroundGradient>(s.root),
+            gradient(Color::WHITE, 0.25)
+        );
+        let world = s.app.world_mut();
+        world
+            .entity_mut(child)
+            .insert(ImageNode::solid_color(Color::WHITE));
+        world.entity_mut(s.root).insert(gradient(Color::BLACK, 1.));
+        s.step(199);
+        let alpha = s.get::<ImageNode>(child).color.alpha();
+        assert!((alpha - 0.005).abs() < 0.0001);
+        assert_eq!(
+            *s.get::<BackgroundGradient>(s.root),
+            gradient(Color::BLACK, alpha)
+        );
+        s.step(1);
         assert!(s.app.world().get_entity(text).is_err());
     }
 
@@ -602,44 +551,68 @@ mod tests {
         s.ready();
         s.step(0);
         assert!(s.app.world().get_entity(s.root).is_err());
-        assert_eq!(s.closed(), &[Duration::ZERO]);
+        assert_eq!(s.closed, [Duration::ZERO]);
     }
 
     #[test]
     fn the_picture_fills_the_window_after_a_resize() {
-        let mut s = Scene::loaded(5000, 0);
-        fn at_layout(
-            pictures: Query<&Node, With<Picture>>,
-            windows: Query<&Window, With<PrimaryWindow>>,
-        ) {
-            let node = pictures.single().unwrap();
-            let size = windows.single().unwrap().size() / 1.5;
-            assert_eq!(node.width, px(size.max_element()));
+        use bevy::camera::{CameraPlugin, RenderTargetInfo};
+        use bevy::ui::{ComputedStackIndex, UiPlugin};
+
+        let mut s = Scene::with_plugins(
+            5000,
+            0,
+            (
+                bevy::input::InputPlugin,
+                AssetPlugin::default(),
+                bevy::image::ImagePlugin::default(),
+                bevy::image::TextureAtlasPlugin,
+                bevy::mesh::MeshPlugin,
+                TransformPlugin,
+                CameraPlugin,
+                bevy::text::TextPlugin,
+                UiPlugin,
+                bevy::picking::DefaultPickingPlugins,
+            ),
+        );
+        s.app.insert_resource(UiScale(1.5));
+        let world = s.app.world_mut();
+        let camera = world.spawn(Camera::default()).id();
+        let child = world
+            .spawn((ChildOf(s.root), Node::default(), ZIndex(-1)))
+            .id();
+        s.load();
+        for size in [UVec2::new(1920, 1080), UVec2::new(900, 1500)] {
+            let world = s.app.world_mut();
+            let mut window = world.get_mut::<Window>(s.window).unwrap();
+            window.resolution.set_scale_factor_override(Some(2.));
+            window.resolution.set_physical_resolution(size.x, size.y);
+            // Supply the target information normally filled in by the renderer.
+            let target = RenderTargetInfo {
+                physical_size: size,
+                scale_factor: window.scale_factor(),
+            };
+            let mut camera = world.get_mut::<Camera>(camera).unwrap();
+            camera.computed.target_info = Some(target);
+            s.step(16);
+            let pic = s.picture();
+            let size = size.as_vec2();
+            assert!(s.get::<InheritedVisibility>(pic).get());
+            assert_eq!(s.get::<ComputedNode>(s.root).size(), size);
+            let clip = s.get::<CalculatedClip>(pic).rects().unwrap();
+            assert_eq!(clip[0].rect.size(), size);
+            let cover = Vec2::splat(size.max_element());
+            assert_eq!(s.get::<ComputedNode>(pic).size(), cover);
+            assert_eq!(s.get::<UiGlobalTransform>(pic).translation, size * 0.5);
+            assert!(s.get::<ComputedStackIndex>(pic).0 < s.get::<ComputedStackIndex>(child).0);
         }
-        s.app
-            .insert_resource(UiScale(1.5))
-            .add_systems(PostUpdate, at_layout.in_set(UiSystems::Layout));
-        s.step(0);
-        assert_eq!(s.get::<Node>(s.root).overflow, Overflow::clip());
-        let pic = s.picture();
-        let node = s.get::<Node>(pic);
-        assert_eq!(node.position_type, PositionType::Absolute);
-        assert_eq!(
-            (node.width, node.height, node.left, node.top),
-            (px(640), px(640), px(0), px(-140))
-        );
-        s.app
-            .world_mut()
-            .get_mut::<Window>(s.window)
-            .unwrap()
-            .resolution
-            .set_physical_resolution(900, 1500);
-        s.step(16);
-        let node = s.get::<Node>(pic);
-        assert_eq!(
-            (node.width, node.height, node.left, node.top),
-            (px(500), px(500), px(-100), px(0))
-        );
+        // An unordered schedule could pass by chance on a particular executor.
+        let graph = s.app.get_schedule(PostUpdate).unwrap().graph();
+        let key = |set| graph.system_sets.get_key(set).unwrap().into();
+        assert!(graph.dependency().graph().contains_edge(
+            key(SplashSystems::Advance.intern()),
+            key(VisibilitySystems::VisibilityPropagate.intern()),
+        ));
     }
 
     #[test]
@@ -654,6 +627,6 @@ mod tests {
         assert_eq!(s.get::<GlobalZIndex>(s.root).0, 123);
         s.app.world_mut().despawn(s.root);
         s.step(500);
-        assert!(s.closed().is_empty());
+        assert!(s.closed.is_empty());
     }
 }

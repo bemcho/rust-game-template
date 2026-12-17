@@ -24,7 +24,7 @@ pub(crate) struct Clock {
     ready: Option<Duration>,
     picture: Picture,
     skipped: Option<Duration>,
-    fading: Option<Duration>,
+    fading: Option<(Duration, f32)>,
 }
 
 pub(crate) enum Frame {
@@ -79,11 +79,15 @@ impl Clock {
         let Some(start) = self.fade_start(hold).filter(|at| *at <= now) else {
             return Frame::Waiting;
         };
-        let elapsed = now - *self.fading.get_or_insert(start);
+        let (start, previous) = self.fading.get_or_insert((start, 1.));
+        let elapsed = now - *start;
         if elapsed >= fade {
             Frame::Close(now - first)
         } else {
-            Frame::Fade(1. - elapsed.as_secs_f32() / fade.as_secs_f32())
+            let alpha = (fade - elapsed).div_duration_f32(fade);
+            let factor = alpha / *previous;
+            *previous = alpha;
+            Frame::Fade(factor)
         }
     }
 }
