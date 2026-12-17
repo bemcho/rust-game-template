@@ -311,7 +311,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `PauseMenuAction`, `MenuMoved`, `WidgetMoved` |
 | Controls and Game layout | Lists scroll with the wheel and follow keyboard selection. The tab bar, Apply/Back and the note stay fixed. Short lists keep their natural height. Set `ScreenStyle::whole_rows` to snap scrolling to rows. |
-| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`with_answers`, `input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `AnswerOrder`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
@@ -567,6 +567,8 @@ faster per query, and the two can differ in the last bit on the same function
   your own markers go on the same entity. A row with `confirm`
   asks its `Question` before it is picked, one with `delete` on Delete; while a
   question is asked the list holds still and Left and Right choose the answer.
+  The left answer is lit first: yes by default, so a second Enter says yes, or no
+  with `DialogStyle::answers` set to `AnswerOrder::NoFirst`.
   The keys are `menu_keys`: Up and Down step round a column, Left and Right (and
   Up and Down) go along a row of buttons and never wrap, Enter picks, Escape says
   `Back`. The pointer: moving over a row lights it, a primary click picks it and

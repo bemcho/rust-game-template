@@ -14,8 +14,8 @@ mod values;
 
 pub use countdown::CONFIRM_SECONDS;
 pub use dialog::{
-    Asked, DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuKey, MenuMove,
-    Question, step,
+    AnswerOrder, Asked, DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState,
+    MenuKey, MenuMove, Question, step,
 };
 pub use folder::data_folder;
 #[cfg(feature = "screen")]

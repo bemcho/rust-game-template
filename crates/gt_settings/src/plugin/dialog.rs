@@ -23,7 +23,9 @@ use super::motion::{Motion, MotionClock};
 use super::raised::HeldBy;
 use super::screen::stop_pointer_events;
 use super::{HoverItem, MenuMoved, SettingsOpen, WidgetMoved, WidgetSystems};
-use crate::dialog::{DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuMove};
+use crate::dialog::{
+    AnswerOrder, DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuMove,
+};
 use crate::{Raised, SelectionLook};
 
 /// What a game has of the dialogs: add it beside the settings plugin. No dialog
@@ -198,6 +200,8 @@ pub struct DialogStyle {
     /// `Some`: a row shows its name in this node (to line the names up), then
     /// its detail, not wrapped. `None`: its name alone.
     pub name: Option<Node>,
+    /// Which answer of a question stands left and is lit first.
+    pub answers: AnswerOrder,
     /// The row of buttons under the list.
     pub buttons: Node,
     /// Layout of the answers and Delete. Their idle material is `button_raised`.
@@ -325,6 +329,7 @@ impl Default for DialogStyle {
             row_text: look(20.0, text),
             dim,
             name: None,
+            answers: AnswerOrder::default(),
             buttons: Node {
                 justify_content: JustifyContent::Center,
                 column_gap: px(12),
@@ -579,6 +584,7 @@ fn read_dialog_keys(
 
 type InputDialog = (
     &'static Dialog,
+    &'static DialogStyle,
     &'static mut DialogCursor,
     Has<Drawn>,
     Has<super::PauseMenu>,
@@ -603,7 +609,7 @@ fn run_dialogs(
         if Some(dialog) != top {
             continue;
         }
-        let Ok((content, mut cursor, drawn, pause)) = dialogs.get_mut(dialog) else {
+        let Ok((content, style, mut cursor, drawn, pause)) = dialogs.get_mut(dialog) else {
             continue;
         };
         if pause && handoff.as_ref().is_some_and(|handoff| handoff.covered) {
@@ -615,9 +621,7 @@ fn run_dialogs(
             QueuedInput::HoverDelete(widget) => {
                 if widget_active
                     && cursor.asking().is_none()
-                    && styles.get(dialog).is_ok_and(|(_, style)| {
-                        !style.paints_widgets() || cursor.0.can_delete(&content.rows)
-                    })
+                    && (!style.paints_widgets() || cursor.0.can_delete(&content.rows))
                 {
                     widgets.write(WidgetMoved {
                         widget,
@@ -627,7 +631,7 @@ fn run_dialogs(
                 continue;
             }
         };
-        let before = cursor.0;
+        let before = cursor.0.with_answers(style.answers);
         let mut state = before;
         let choice = state.input(&content.rows, content.direction, input);
         cursor.set_if_neq(DialogCursor(state));
@@ -713,6 +717,8 @@ fn open_dialogs(
 
 #[cfg(test)]
 pub(super) mod tests {
+    mod window;
+
     use std::time::Duration;
 
     use bevy::camera::NormalizedRenderTarget;
@@ -1013,6 +1019,41 @@ pub(super) mod tests {
         app.update();
         assert!(chosen(&app).is_empty());
         assert_eq!(cursor(&app, next), 0);
+    }
+
+    #[test]
+    fn a_second_enter_says_no_in_a_game_whose_dialogs_start_on_no() {
+        let mut app = dialog_app();
+        app.insert_resource(DialogDefaults(DialogStyle {
+            answers: AnswerOrder::NoFirst,
+            ..default()
+        }));
+        let mut asks = rows(1);
+        asks[0].confirm = Some(question());
+        asks[0].delete = Some(question());
+        app.world_mut().spawn(Dialog {
+            rows: asks,
+            ..default()
+        });
+        for (opener, asked) in [
+            (KeyCode::Enter, Asked::Pick),
+            (KeyCode::Delete, Asked::Delete),
+        ] {
+            for (keys, yes) in [
+                (&[KeyCode::Enter][..], false),
+                (&[KeyCode::ArrowLeft, KeyCode::Enter][..], false),
+                (&[KeyCode::ArrowRight, KeyCode::Enter][..], true),
+                (&[KeyCode::ArrowRight, KeyCode::Escape][..], false),
+            ] {
+                tap(&mut app, opener);
+                for &key in keys {
+                    tap(&mut app, key);
+                }
+                let answer = DialogChoice::Answer { row: 0, asked, yes };
+                assert_eq!(chosen(&app).last(), Some(&answer), "{opener:?}, {keys:?}");
+            }
+        }
+        assert_eq!(chosen(&app).len(), 8, "one answer a question");
     }
 
     #[test]

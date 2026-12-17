@@ -2120,11 +2120,12 @@ fn text_font(style: &ScreenStyle, role_font: Option<&Handle<Font>>) -> TextFont 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     mod pause_menu;
 
     use std::time::Duration;
 
+    use bevy::app::Plugins;
     use bevy::camera::{
         CameraPlugin, ComputedCameraValues, NormalizedRenderTarget, RenderTargetInfo,
     };
@@ -3421,7 +3422,7 @@ mod tests {
     }
 
     /// Presses `key_code` for a frame and lets it go in the next.
-    fn tap(app: &mut App, key_code: KeyCode) {
+    pub(in crate::plugin) fn tap(app: &mut App, key_code: KeyCode) {
         key(app, key_code, ButtonState::Pressed);
         app.update();
         key(app, key_code, ButtonState::Released);
@@ -3478,10 +3479,7 @@ mod tests {
         )
     }
 
-    fn pointer_app_with<A: Copy + Eq + std::hash::Hash + Send + Sync + 'static>(
-        plugin: SettingsPlugin<A>,
-        size: UVec2,
-    ) -> App {
+    pub(in crate::plugin) fn pointer_app_with<M>(plugins: impl Plugins<M>, size: UVec2) -> App {
         let window = WindowPlugin {
             primary_window: Some(Window {
                 resolution: (size.x, size.y).into(),
@@ -3505,7 +3503,7 @@ mod tests {
             UiPlugin,
             DefaultPickingPlugins,
         ))
-        .add_plugins(plugin);
+        .add_plugins(plugins);
         // The size of its window, which the renderer would tell it.
         let target_info = Some(RenderTargetInfo {
             physical_size: size,
@@ -3552,7 +3550,7 @@ mod tests {
         app.update();
     }
 
-    fn press_and_release(app: &mut App, position: Vec2) {
+    pub(in crate::plugin) fn press_and_release(app: &mut App, position: Vec2) {
         move_to(app, position);
         mouse(app, MouseButton::Left, ButtonState::Pressed);
         mouse(app, MouseButton::Left, ButtonState::Released);
@@ -3632,7 +3630,7 @@ mod tests {
         app
     }
 
-    fn bounds(app: &App, entity: Entity) -> Rect {
+    pub(in crate::plugin) fn bounds(app: &App, entity: Entity) -> Rect {
         let world = app.world();
         let node = world.get::<ComputedNode>(entity).expect("laid out");
         let transform = world.get::<UiGlobalTransform>(entity).expect("laid out");

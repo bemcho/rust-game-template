@@ -245,26 +245,16 @@ fn spawn_buttons(
     }
     panel.spawn(style.buttons.clone()).with_children(|buttons| {
         if let Some(question) = question {
-            let yes = DialogAnswer {
-                dialog: root,
-                yes: true,
-            };
-            let no = DialogAnswer {
-                dialog: root,
-                yes: false,
-            };
-            spawn_button(
-                buttons,
-                (yes, CursorHover(Hoverable::new(root, 1))),
-                &question.yes,
-                style,
-            );
-            spawn_button(
-                buttons,
-                (no, CursorHover(Hoverable::new(root, 2))),
-                &question.no,
-                style,
-            );
+            for yes in style.answers.left_to_right() {
+                let (slot, word) = if yes {
+                    (1, &question.yes)
+                } else {
+                    (2, &question.no)
+                };
+                let answer = DialogAnswer { dialog: root, yes };
+                let item = CursorHover(Hoverable::new(root, slot));
+                spawn_button(buttons, (answer, item), word, style);
+            }
         } else if let Some(word) = &dialog.delete_button
             && dialog.rows.iter().any(|row| row.delete.is_some())
         {
@@ -671,6 +661,7 @@ mod tests {
     use super::super::tests::{cursor, dialog_app, question, rows, tap};
     use super::super::{DialogDefaults, DialogSystems};
     use super::*;
+    use crate::AnswerOrder;
     use crate::plugin::SettingsOpen;
 
     use crate::plugin::raised::tests::{
@@ -2001,6 +1992,30 @@ mod tests {
 
         tap(&mut app, KeyCode::ArrowRight);
         assert_eq!(answers(&mut app), [(true, plain), (false, lit)]);
+    }
+
+    #[test]
+    fn with_no_first_no_is_drawn_left_and_lit() {
+        let mut app = dialog_app();
+        let style = DialogStyle {
+            answers: AnswerOrder::NoFirst,
+            ..list_style()
+        };
+        let (lit, plain) = (style.lit_background, style.button_background);
+        spawn_with(&mut app, list_dialog(asking_rows()), style);
+        tap(&mut app, KeyCode::Delete);
+        let panel = panel(&mut app);
+        let buttons = *children(&app, panel).last().expect("the buttons");
+        assert_eq!(labels(&app, buttons), ["no", "yes"]);
+        let looks = |app: &mut App| {
+            [false, true].map(|yes| {
+                let button = answer(app, yes);
+                background(app, button)
+            })
+        };
+        assert_eq!(looks(&mut app), [lit, plain]);
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(looks(&mut app), [plain, lit]);
     }
 
     #[test]

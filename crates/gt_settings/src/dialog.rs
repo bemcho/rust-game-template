@@ -46,7 +46,7 @@ pub fn step(at: usize, count: usize, forward: bool) -> usize {
 }
 
 /// A yes/no question, shown in place of a dialog's title and hint. Its answers
-/// run left to right: yes is lit first.
+/// run left to right in an [`AnswerOrder`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Question {
     pub text: String,
@@ -92,6 +92,26 @@ pub enum DialogDirection {
     Row,
 }
 
+/// How a question's answers stand. The left one is lit first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnswerOrder {
+    /// Yes left: a second Enter says yes.
+    #[default]
+    YesFirst,
+    /// No left, the safe answer: a second Enter changes nothing.
+    NoFirst,
+}
+
+impl AnswerOrder {
+    /// The two answers, true for yes.
+    pub(crate) fn left_to_right(self) -> [bool; 2] {
+        match self {
+            Self::YesFirst => [true, false],
+            Self::NoFirst => [false, true],
+        }
+    }
+}
+
 /// What a question was asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
@@ -135,8 +155,9 @@ pub enum DialogInput {
 pub struct DialogState {
     lit: usize,
     asking: Option<(usize, Asked)>,
-    /// The answer that is lit while asking: yes until Right.
+    /// The answer that is lit while asking.
     yes: bool,
+    answers: AnswerOrder,
 }
 
 impl DialogState {
@@ -146,6 +167,11 @@ impl DialogState {
             lit: row,
             ..Self::default()
         }
+    }
+
+    /// The same state with the answers of its questions standing in `answers`.
+    pub fn with_answers(self, answers: AnswerOrder) -> Self {
+        Self { answers, ..self }
     }
 
     /// The row under the cursor.
@@ -259,15 +285,16 @@ impl DialogState {
     /// until the question closes: only an answer ends it.
     fn answer(&mut self, input: DialogInput) -> Option<DialogChoice> {
         let (row, asked) = self.asking?;
+        let [left, right] = self.answers.left_to_right();
         let yes = match input {
             // By side, not a toggle: a second Right must not come back round to
-            // yes.
+            // the left answer.
             DialogInput::Key(MenuKey::Left) => {
-                self.yes = true;
+                self.yes = left;
                 return None;
             }
             DialogInput::Key(MenuKey::Right) => {
-                self.yes = false;
+                self.yes = right;
                 return None;
             }
             DialogInput::Key(MenuKey::Confirm) => self.yes,
@@ -316,7 +343,7 @@ impl DialogState {
 
     fn ask(&mut self, asked: Asked) {
         self.asking = Some((self.lit, asked));
-        self.yes = true;
+        [self.yes, _] = self.answers.left_to_right();
     }
 }
 
@@ -431,6 +458,54 @@ mod tests {
             yes: true,
         };
         assert_eq!(key(&mut state, &rows, MenuKey::Confirm), Some(yes));
+    }
+
+    /// What `input` would choose in `state`, which stays as it is.
+    fn answered_by(
+        mut state: DialogState,
+        rows: &[DialogRow],
+        input: DialogInput,
+    ) -> Option<DialogChoice> {
+        feed(&mut state, rows, Column, input)
+    }
+
+    #[test]
+    fn with_no_first_a_second_enter_says_no_and_the_sides_are_swapped() {
+        let rows = [asking("a")];
+        for (opener, asked) in [
+            (MenuKey::Confirm, Asked::Pick),
+            (MenuKey::Delete, Asked::Delete),
+        ] {
+            let mut state = DialogState::default().with_answers(AnswerOrder::NoFirst);
+            let [yes, no] = [true, false].map(|yes| Some(Answer { row: 0, asked, yes }));
+            key(&mut state, &rows, opener);
+            assert!(!state.yes_lit(), "no is lit first");
+            let enter = DialogInput::Key(MenuKey::Confirm);
+            assert_eq!(answered_by(state, &rows, enter), no);
+
+            // Twice each: a side, not a toggle.
+            for (side, lit) in [(MenuKey::Right, true), (MenuKey::Left, false)] {
+                key(&mut state, &rows, side);
+                key(&mut state, &rows, side);
+                assert_eq!(state.yes_lit(), lit, "{side:?}");
+            }
+            key(&mut state, &rows, MenuKey::Right);
+            assert_eq!(answered_by(state, &rows, enter), yes);
+            let escape = DialogInput::Key(MenuKey::Back);
+            assert_eq!(answered_by(state, &rows, escape), no);
+            for (clicked, answer) in [(true, yes), (false, no)] {
+                let click = DialogInput::Answer(clicked);
+                assert_eq!(answered_by(state, &rows, click), answer);
+            }
+            feed(&mut state, &rows, Column, DialogInput::HoverAnswer(false));
+            assert!(!state.yes_lit(), "the pointer lights the answer it is on");
+
+            // Asked again, it starts on no again.
+            key(&mut state, &rows, MenuKey::Right);
+            key(&mut state, &rows, MenuKey::Back);
+            key(&mut state, &rows, opener);
+            assert!(!state.yes_lit());
+        }
     }
 
     #[test]
