@@ -353,7 +353,6 @@ struct Screen<A: Send + Sync + 'static> {
     reveal_selected: bool,
     /// Unsnapped logical pixels, retained across redraws of the same list.
     wheel_y: f32,
-    wheel_moved: bool,
     visible_selection: Option<usize>,
     /// Skip the opening press for direct requests. Pause already consumed it last frame.
     just_opened: bool,
@@ -551,7 +550,6 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         viewport: None,
         reveal_selected: false,
         wheel_y: 0.0,
-        wheel_moved: false,
         visible_selection: None,
         // Pause chose Settings last update. This update's keys already
         // belong to Settings, before any later pointer movement.
@@ -1085,6 +1083,10 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
                 }
             }
         });
+    if previous_viewport.is_none() {
+        screen.wheel_y = 0.0;
+        screen.visible_selection = None;
+    }
     screen.reveal_selected |= viewport.is_some()
         && (previous_viewport.is_none() || (clearance_changed && !style.whole_rows));
     screen.viewport = viewport;
@@ -1737,7 +1739,6 @@ fn scroll_rows<A: Send + Sync + 'static>(
     let delta = event.to_pixels(&conversion).y;
     if screen.drawn_style.whole_rows {
         screen.wheel_y = (screen.wheel_y - delta).clamp(0.0, limit);
-        screen.wheel_moved = true;
     } else {
         scroll.y = (scroll.y.clamp(0.0, limit) - delta).clamp(0.0, limit);
     }
@@ -1842,7 +1843,6 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
         screen.visible_selection = None;
     }
     screen.reveal_selected = false;
-    screen.wheel_moved = false;
     if scroll.y != offset {
         scroll.y = offset;
     }
@@ -1869,24 +1869,34 @@ fn whole_row_offset<A: Copy + Eq + Send + Sync + 'static>(
     };
     let selected = screen.menu.selected();
     let selection = rows.get(selected).and_then(bounds);
-    let wheeling = screen.wheel_moved && !screen.reveal_selected;
-    let follow = selection.is_some()
-        && (screen.reveal_selected || (!wheeling && screen.visible_selection == Some(selected)));
     screen.wheel_y = screen.wheel_y.clamp(0.0, limit);
-    let wanted = if wheeling { screen.wheel_y } else { shown };
+    let wanted = screen.wheel_y;
     let visible = |y: f32| selection.is_some_and(|(top, bottom)| y <= top && bottom <= y + height);
-    let offset = rows
+    let stops = rows
         .iter()
         .filter_map(bounds)
         .map(|(top, _)| top)
         .take_while(|&top| top < limit)
-        .chain([limit])
-        .filter(|&y| !follow || visible(y))
-        .min_by(|a, b| (a - wanted).abs().total_cmp(&(b - wanted).abs()))
-        .unwrap_or_else(|| selection.map_or(limit, |(top, _)| top.min(limit)));
+        .chain([limit]);
+    let nearest = |target: f32, follow: bool| {
+        stops
+            .clone()
+            .filter(|&y| !follow || visible(y))
+            .min_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()))
+            .unwrap_or_else(|| selection.map_or(limit, |(top, _)| top.min(limit)))
+    };
+    // Compare both positions in the new layout so a shifted row is not a wheel step.
+    let stop = nearest(wanted, false);
+    let moved = wanted != shown && stop != nearest(shown, false);
+    let follow = screen.reveal_selected || (!moved && screen.visible_selection == Some(selected));
+    let offset = if follow && selection.is_some() && !visible(stop) {
+        nearest(wanted, true)
+    } else {
+        stop
+    };
     screen.visible_selection = visible(offset).then_some(selected);
     // Keep sub-row travel across idle frames, but resume from a navigation or layout correction.
-    if screen.reveal_selected || (!wheeling && offset != shown) {
+    if screen.reveal_selected || (!moved && offset != shown) {
         screen.wheel_y = offset;
     }
     offset
@@ -3801,17 +3811,74 @@ mod tests {
     }
 
     fn trackpad(app: &mut App, y: f32) {
+        trackpad_delta(app, 0., y);
+    }
+
+    fn trackpad_delta(app: &mut App, x: f32, y: f32) {
         let window = primary_window(app);
         send(
             app,
             WindowEvent::MouseWheel(MouseWheel {
                 unit: MouseScrollUnit::Pixel,
-                x: 0.,
+                x,
                 y,
                 window,
                 phase: TouchPhase::Moved,
             }),
         );
+    }
+
+    #[test]
+    fn whole_rows_wheel_and_down_share_a_frame() {
+        let scratch = Scratch::new("whole_rows_wheel_and_down");
+        for scale in [1., 2.] {
+            let mut app = whole_rows_app(&scratch, scale);
+            let first = centre(&mut app, Target::Row(1));
+            move_to(&mut app, first);
+            key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+            trackpad(&mut app, -48.);
+            key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
+            app.update();
+            assert_eq!(scroll_y(&mut app), 44.);
+            assert_whole(&mut app, 2);
+        }
+    }
+
+    fn capture_prompt(app: &mut App, text: &str) {
+        app.world_mut()
+            .resource_mut::<ScreenStyle>()
+            .texts
+            .press_a_key = text.into();
+    }
+
+    #[test]
+    fn whole_rows_follow_capture_through_small_scrolls_and_row_growth() {
+        let scratch = Scratch::new("whole_rows_capture_growth");
+        for scale in [1., 2.] {
+            for (x, y) in [(0., -1.), (48., 0.)] {
+                let mut app = whole_rows_app(&scratch, scale);
+                capture_prompt(&mut app, "");
+                app.update();
+                let last = centre(&mut app, Target::Row(4));
+                press_and_release(&mut app, last);
+                assert_eq!(scroll_y(&mut app), 0.);
+                capture_prompt(&mut app, "Waiting");
+                trackpad_delta(&mut app, x, y);
+                app.update();
+                assert_whole(&mut app, 4);
+                assert_eq!(scroll_y(&mut app), 44.);
+
+                let viewport = list_viewport(&mut app);
+                let column = app.world().get::<Children>(viewport).unwrap()[0];
+                let earlier = app.world().get::<Children>(column).unwrap()[2];
+                app.world_mut().get_mut::<Node>(earlier).unwrap().min_height = px(60);
+                app.update();
+                app.update();
+                assert!(app.world().resource::<Screen<usize>>().capture.is_some());
+                assert_whole(&mut app, 4);
+                assert_eq!(scroll_y(&mut app), 92.);
+            }
+        }
     }
 
     #[test]
@@ -3844,10 +3911,7 @@ mod tests {
         for scale in [1., 2.] {
             let mut app = whole_rows_app(&scratch, scale);
             let message = |app: &mut App, text: &str| {
-                app.world_mut()
-                    .resource_mut::<ScreenStyle>()
-                    .texts
-                    .press_a_key = text.into();
+                capture_prompt(app, text);
                 app.update();
                 app.update();
             };
