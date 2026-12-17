@@ -149,6 +149,13 @@ pub enum DialogInput {
     Delete,
 }
 
+impl DialogInput {
+    /// The pointer only passed over something.
+    pub(crate) fn is_hover(self) -> bool {
+        matches!(self, Self::Hover(_) | Self::HoverAnswer(_))
+    }
+}
+
 /// A dialog's cursor and the question waiting, if any. The rows are the game's:
 /// every call is given them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -270,8 +277,7 @@ impl DialogState {
         if self.asking.is_some() && self.asking != before.asking {
             Some(MenuMove::Confirm)
         } else if (self.lit, self.yes) != (before.lit, before.yes) {
-            let hovered = matches!(input, DialogInput::Hover(_) | DialogInput::HoverAnswer(_));
-            Some(if hovered {
+            Some(if input.is_hover() {
                 MenuMove::Hover
             } else {
                 MenuMove::Step

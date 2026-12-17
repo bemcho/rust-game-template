@@ -11,9 +11,10 @@ use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::schedule::common_conditions::any_with_component;
 use bevy::ecs::world::DeferredWorld;
+use bevy::input::mouse::MouseScrollPixelsPerLine;
 use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
-use bevy::ui::{InteractionDisabled, Pressed};
+use bevy::ui::{InteractionDisabled, Pressed, UiGlobalTransform, UiSystems};
 
 use draw::{Drawn, draw_dialogs, hide_dialogs, paint_raised, sample_entrances};
 
@@ -21,6 +22,7 @@ use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
 use super::keys::menu_keys;
 use super::motion::{Motion, MotionClock};
 use super::raised::HeldBy;
+use super::row_scroll::{RowScroll, scroll_limit};
 use super::screen::stop_pointer_events;
 use super::{HoverItem, MenuMoved, SettingsOpen, WidgetMoved, WidgetSystems};
 use crate::dialog::{
@@ -70,7 +72,10 @@ impl Plugin for DialogPlugin {
             // settings screen opens, and one built under it never shows.
             .add_systems(
                 PostUpdate,
-                hide_dialogs.before(VisibilitySystems::VisibilityPropagate),
+                (
+                    hide_dialogs.before(VisibilitySystems::VisibilityPropagate),
+                    reveal_lit_rows.after(UiSystems::Layout),
+                ),
             )
             .add_observer(hover_row)
             .add_observer(hover_answer)
@@ -80,6 +85,7 @@ impl Plugin for DialogPlugin {
             .add_observer(click_answer)
             .add_observer(click_delete)
             .add_observer(click_back)
+            .add_observer(scroll_rows)
             .add_observer(note_press);
     }
 }
@@ -116,7 +122,13 @@ pub enum DialogSystems {
 /// opened it would pick its first row: spawn it from a system that runs after
 /// [`DialogSystems::Keys`], or a frame after the press.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
-#[require(ImplicitDialogStyle, Node, DialogCursor, DialogStyle = DialogStyle::required())]
+#[require(
+    ImplicitDialogStyle,
+    Node,
+    DialogCursor,
+    RowScroll,
+    DialogStyle = DialogStyle::required()
+)]
 pub struct Dialog {
     pub title: String,
     /// Shown under the title or under the list, as [`DialogStyle::hint_under_title`]
@@ -190,6 +202,13 @@ pub struct DialogStyle {
     pub hint_under_title: bool,
     /// The list of rows; its `flex_direction` is the dialog's `direction`.
     pub list: Node,
+    /// `Some`: the list of a [`DialogDirection::Column`] dialog scrolls in this
+    /// node by whole rows, with the lit row in view. The node, which the
+    /// [`DialogViewport`] wears, needs a height or a panel that bounds it, and
+    /// takes the place of the list's `margin`. Give the list, not this node, a
+    /// `padding` as room for a focus outline, and size both and the rows so that
+    /// whole rows fit. `None`: every row shows.
+    pub viewport: Option<Node>,
     pub row: Node,
     pub row_border: Color,
     pub row_background: Color,
@@ -322,6 +341,7 @@ impl Default for DialogStyle {
                 row_gap: px(4),
                 ..default()
             },
+            viewport: None,
             row: Node {
                 column_gap: px(16),
                 padding: UiRect::axes(px(10), px(4)),
@@ -378,6 +398,20 @@ pub struct DialogTitle;
 /// A dialog's hint line.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DialogHint;
+
+/// The node that a dialog's list scrolls in, when [`DialogStyle::viewport`] is
+/// set. Its `ComputedNode` says after layout whether rows lie below: compare
+/// `content_size` with `size` and `scroll_position`. It is a new entity whenever
+/// the dialog is drawn again.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogViewport {
+    pub dialog: Entity,
+}
+
+/// The size a viewport had when its lit row was last brought into view: none yet
+/// for a new one.
+#[derive(Component, Default)]
+struct RevealedAt(Vec2);
 
 /// A row of a dialog.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -565,6 +599,61 @@ fn click_back(
     }
 }
 
+/// Wheel and trackpad events bubble from the row under the pointer to the
+/// viewport. The rows move after the next layout.
+fn scroll_rows(
+    mut event: On<PointerScroll>,
+    viewports: Query<(&DialogViewport, &ComputedNode)>,
+    mut scrolls: Query<&mut RowScroll>,
+    conversion: Res<MouseScrollPixelsPerLine>,
+) {
+    let Ok((viewport, node)) = viewports.get(event.entity) else {
+        return;
+    };
+    event.propagate(false);
+    if let Ok(mut scroll) = scrolls.get_mut(viewport.dialog) {
+        scroll.wheel(event.to_pixels(&conversion).y, scroll_limit(node));
+    }
+}
+
+type ListViewport = (
+    &'static DialogViewport,
+    &'static mut RevealedAt,
+    &'static ComputedNode,
+    &'static Children,
+    &'static mut ScrollPosition,
+);
+
+/// After layout, so that new rows have their real height and position. A list
+/// that was drawn again or resized shows its lit row, also if the player had
+/// scrolled away from it. Bevy applies the offset at the next layout.
+fn reveal_lit_rows(
+    mut viewports: Query<ListViewport>,
+    mut dialogs: Query<(&DialogCursor, &mut RowScroll)>,
+    children: Query<&Children>,
+    layout: Query<(&ComputedNode, &UiGlobalTransform)>,
+) {
+    for (viewport, mut revealed_at, view, content, mut shown) in &mut viewports {
+        let list = content[0];
+        let (Ok((cursor, mut scroll)), Ok(rows), Ok(column)) = (
+            dialogs.get_mut(viewport.dialog),
+            children.get(list),
+            layout.get(list),
+        ) else {
+            continue;
+        };
+        scroll.reveal_selected |= revealed_at.0 != view.size();
+        let Some(offset) = scroll.offset(cursor.lit(), view, column, rows, &layout, shown.y) else {
+            continue;
+        };
+        revealed_at.0 = view.size();
+        scroll.settle();
+        if shown.y != offset {
+            shown.y = offset;
+        }
+    }
+}
+
 type PressTargets = (
     Option<&'static DialogAnswer>,
     Option<&'static DialogBack>,
@@ -636,6 +725,7 @@ type InputDialog = (
     &'static Dialog,
     &'static DialogStyle,
     &'static mut DialogCursor,
+    &'static mut RowScroll,
     Has<Drawn>,
     Has<super::PauseMenu>,
 );
@@ -659,7 +749,8 @@ fn run_dialogs(
         if Some(dialog) != top {
             continue;
         }
-        let Ok((content, style, mut cursor, drawn, pause)) = dialogs.get_mut(dialog) else {
+        let Ok((content, style, mut cursor, mut scroll, drawn, pause)) = dialogs.get_mut(dialog)
+        else {
             continue;
         };
         if pause && handoff.as_ref().is_some_and(|handoff| handoff.covered) {
@@ -694,6 +785,7 @@ fn run_dialogs(
         let mut state = before;
         let choice = state.input(&content.rows, content.direction, input);
         cursor.set_if_neq(DialogCursor(state));
+        scroll.reveal_selected |= !input.is_hover();
         let moved = state.moved(&before, input, choice);
         if let Some(kind) = moved {
             moves.write(MenuMoved { kind });

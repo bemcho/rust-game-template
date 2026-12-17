@@ -17,6 +17,8 @@ mod pause;
 #[cfg(feature = "screen")]
 mod raised;
 #[cfg(feature = "screen")]
+mod row_scroll;
+#[cfg(feature = "screen")]
 mod screen;
 
 use std::hash::Hash;
@@ -45,7 +47,7 @@ use audio::{apply_volumes, set_pending_volumes};
 pub use dialog::{
     Dialog, DialogAnswer, DialogBack, DialogChosen, DialogCursor, DialogDefaults, DialogDelete,
     DialogHint, DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle,
-    TextLook,
+    DialogViewport, TextLook,
 };
 use display::{
     HeldSize, WindowOutdated, apply_held_size, apply_keep_display, apply_set_display,

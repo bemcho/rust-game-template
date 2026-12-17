@@ -12,7 +12,7 @@ use super::super::raised::{
 use super::top_dialog;
 use super::{
     Dialog, DialogAnswer, DialogBack, DialogCursor, DialogDelete, DialogHint, DialogPanel,
-    DialogRowNode, DialogStyle, DialogTitle, TextLook,
+    DialogRowNode, DialogStyle, DialogTitle, DialogViewport, RevealedAt, TextLook,
 };
 use crate::Raised;
 use crate::dialog::{Asked, DialogDirection, DialogRow, Question};
@@ -32,6 +32,7 @@ pub(super) fn draw_dialogs(
     mut commands: Commands,
     mut dialogs: Query<(Entity, Ref<Dialog>, Ref<DialogStyle>, &mut DialogCursor)>,
     drawn: Query<&Drawn>,
+    viewports: Query<(&DialogViewport, &ScrollPosition)>,
 ) {
     for (root, dialog, style, mut cursor) in &mut dialogs {
         // The game may have shortened the rows in this very frame.
@@ -50,10 +51,16 @@ pub(super) fn draw_dialogs(
         {
             continue;
         }
+        let scrolled = viewports
+            .iter()
+            .find_map(|(viewport, offset)| (viewport.dialog == root).then(|| offset.clone()))
+            .unwrap_or_default();
         commands
             .entity(root)
             .despawn_children()
-            .with_children(|root_node| spawn_panel(root_node, root, &dialog, &style, question))
+            .with_children(|root_node| {
+                spawn_panel(root_node, root, &dialog, &style, question, scrolled);
+            })
             .insert(Drawn {
                 asking,
                 style: (*style).clone(),
@@ -88,6 +95,7 @@ fn spawn_panel(
     dialog: &Dialog,
     style: &DialogStyle,
     question: Option<&Question>,
+    scrolled: ScrollPosition,
 ) {
     let panel = (
         DialogPanel,
@@ -102,7 +110,7 @@ fn spawn_panel(
         if style.hint_under_title {
             spawn_hint(panel, dialog, style, question);
         }
-        spawn_list(panel, root, dialog, style);
+        spawn_list(panel, root, dialog, style, scrolled);
         if !style.hint_under_title {
             spawn_hint(panel, dialog, style, question);
         }
@@ -123,11 +131,13 @@ fn spawn_hint(
     }
 }
 
+/// The list, in the style's viewport if it has one and the rows form a column.
 fn spawn_list(
     panel: &mut ChildSpawnerCommands,
     root: Entity,
     dialog: &Dialog,
     style: &DialogStyle,
+    scrolled: ScrollPosition,
 ) {
     let flex_direction = match dialog.direction {
         DialogDirection::Column => FlexDirection::Column,
@@ -137,7 +147,41 @@ fn spawn_list(
         flex_direction,
         ..style.list.clone()
     };
-    panel.spawn(list).with_children(|list| {
+    let viewport = match dialog.direction {
+        DialogDirection::Column => style.viewport.as_ref(),
+        DialogDirection::Row => None,
+    };
+    let Some(viewport) = viewport else {
+        spawn_rows(panel, list, root, dialog, style);
+        return;
+    };
+    let viewport = Node {
+        flex_direction: FlexDirection::Column,
+        overflow: Overflow::scroll_y(),
+        ..viewport.clone()
+    };
+    // A column of its natural height from the viewport's upper edge, or there
+    // is nothing to scroll.
+    let list = Node {
+        margin: UiRect::ZERO,
+        flex_shrink: 0.0,
+        flex_wrap: FlexWrap::NoWrap,
+        ..list
+    };
+    let marker = (DialogViewport { dialog: root }, RevealedAt::default());
+    panel
+        .spawn((marker, viewport, scrolled))
+        .with_children(|viewport| spawn_rows(viewport, list, root, dialog, style));
+}
+
+fn spawn_rows(
+    parent: &mut ChildSpawnerCommands,
+    list: Node,
+    root: Entity,
+    dialog: &Dialog,
+    style: &DialogStyle,
+) {
+    parent.spawn(list).with_children(|list| {
         for (row, content) in dialog.rows.iter().enumerate() {
             let marker = (
                 DialogRowNode { dialog: root, row },
@@ -1869,6 +1913,56 @@ mod tests {
         let list = children(&app, panel)[1];
         let node = app.world().get::<Node>(list).expect("a node");
         assert_eq!(node.flex_direction, FlexDirection::Row);
+    }
+
+    #[test]
+    fn a_dialog_without_the_option_and_a_row_of_buttons_have_no_viewport() {
+        for (direction, viewport) in [
+            (DialogDirection::Column, None),
+            (DialogDirection::Row, Some(Node::default())),
+        ] {
+            let mut app = dialog_app();
+            let content = Dialog {
+                direction,
+                ..list_dialog(asking_rows())
+            };
+            let style = DialogStyle {
+                viewport,
+                ..list_style()
+            };
+            spawn_with(&mut app, content, style);
+            assert_eq!(kinds(&mut app), ["title", "list", "hint", "buttons"]);
+            assert!(all::<DialogViewport>(&mut app).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_viewport_holds_the_list_in_its_place() {
+        let mut app = dialog_app();
+        let margin = UiRect::top(px(8));
+        let mut style = list_style();
+        style.list.margin = UiRect::top(px(20));
+        style.viewport = Some(Node {
+            margin,
+            max_height: px(244),
+            ..default()
+        });
+        let dialog = spawn_with(&mut app, list_dialog(rows(3)), style);
+
+        let panel = panel(&mut app);
+        let viewport = children(&app, panel)[1];
+        let marker = app.world().get::<DialogViewport>(viewport);
+        assert_eq!(marker, Some(&DialogViewport { dialog }));
+        let node = app.world().get::<Node>(viewport).expect("a node");
+        assert_eq!((node.margin, node.max_height), (margin, px(244)));
+        assert_eq!(node.overflow, Overflow::scroll_y());
+
+        let [list] = children(&app, viewport)[..] else {
+            panic!("one list in the viewport");
+        };
+        assert_eq!(children(&app, list), rows_drawn(&mut app));
+        let node = app.world().get::<Node>(list).expect("a node");
+        assert_eq!(node.margin, UiRect::ZERO);
     }
 
     #[test]

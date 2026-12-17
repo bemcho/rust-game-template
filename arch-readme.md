@@ -306,7 +306,7 @@ faster per query, and the two can differ in the last bit on the same function
 |---|---|
 | Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); optional `PauseMenuPlugin` alongside it; `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogBack`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogBack`, `DialogDelete`, `DialogViewport`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `PauseMenuAction`, `MenuMoved`, `WidgetMoved` |
@@ -625,6 +625,19 @@ faster per query, and the two can differ in the last bit on the same function
   While `SettingsOpen` exists the panel is `Hidden` (in `PostUpdate`, so in the
   frame the screen opens and also for a dialog built under it) and the backdrop
   stays. The markers are for your trace and tests.
+  **A list longer than its window.** With a node in `DialogStyle::viewport` (`None`
+  by default) the list of a `Column` dialog scrolls in that node by whole rows, on
+  the code and the sizing rules of the settings screen's `whole_rows`; title, hint
+  and buttons stay. Give the node a height, or bound the panel. It takes the place
+  of the list's `margin`; room for a focus outline is the list's `padding`. The lit
+  row is brought into view after a key or a click, when the `Dialog`, the question
+  or the viewport's size changes, also if the player had scrolled away from it, and
+  never by hovering. As in Settings, Bevy shows the new offset at the next layout.
+  The scrolling node wears `DialogViewport { dialog }`: for a "more below" sign of
+  your own, read its `ComputedNode` after `UiSystems::Layout`. Rows lie below while
+  `content_size().y - size().y - scroll_position.y` is more than one physical pixel
+  (Bevy floors the position). The node is a new entity after each rebuild, so put
+  the sign back on `Added<DialogViewport>`, outside the node, or it scrolls along.
 - **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
   `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
   by writing `BaseVolume`, not the sink.

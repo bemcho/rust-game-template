@@ -23,6 +23,7 @@ use super::raised::{
     HeldBy, LiftVisual, OutlineBase, Raised, RaisedNode, SelectionLook, lift_content,
     paint_outline, surface,
 };
+use super::row_scroll::{RowScroll, scroll_limit};
 use super::{
     ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, HoverItem, Hoverable,
     KeepDisplay, MenuMoved, OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay,
@@ -349,12 +350,7 @@ struct Screen<A: Send + Sync + 'static> {
     drawn_style: ScreenStyle,
     /// The active tab's scrolling viewport, whose offset survives redraws.
     viewport: Option<(Tab, Entity)>,
-    /// Navigation, activation or capture completion wants its row in view.
-    reveal_selected: bool,
-    /// Unsnapped logical pixels, retained across redraws of the same list.
-    wheel_y: f32,
-    wheel_moved: bool,
-    visible_selection: Option<usize>,
+    scroll: RowScroll,
     /// Skip the opening press for direct requests. Pause already consumed it last frame.
     just_opened: bool,
     /// False while a layer over the screen holds the input focus.
@@ -549,10 +545,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         drawn_rows: None,
         drawn_style: (*style).clone(),
         viewport: None,
-        reveal_selected: false,
-        wheel_y: 0.0,
-        wheel_moved: false,
-        visible_selection: None,
+        scroll: RowScroll::default(),
         // Pause chose Settings last update. This update's keys already
         // belong to Settings, before any later pointer movement.
         just_opened: !from_pause,
@@ -726,7 +719,7 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         };
         screen.capture = None;
         screen.redraw = true;
-        screen.reveal_selected = true;
+        screen.scroll.reveal_selected = true;
         let effects = screen.menu.captured(binding);
         carry_out(screen, effects, &mut outbox, &mut commands);
         return;
@@ -757,7 +750,7 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
     } else {
         Vec::new()
     };
-    screen.reveal_selected |= !typed.is_empty();
+    screen.scroll.reveal_selected |= !typed.is_empty();
     // Emit pointer cues in observer order, with keyboard actions before the
     // clicks as usual. The hover pass above already accepted the entries.
     let first_click = pointer
@@ -799,7 +792,7 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
         screen.focus_visible = matches!(input, ScreenInput::Key(_));
         for input in [Some(first), next].into_iter().flatten() {
             screen.redraw = true;
-            screen.reveal_selected |= matches!(input, MenuInput::Tab(_) | MenuInput::Row(_));
+            screen.scroll.reveal_selected |= matches!(input, MenuInput::Tab(_) | MenuInput::Row(_));
             let before = screen.menu.focus();
             let (effects, changed) = if cue == Some(MenuMove::Confirm) {
                 screen.menu.activate(input)
@@ -1086,10 +1079,9 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
             }
         });
     if previous_viewport.is_none() {
-        screen.wheel_y = 0.0;
-        screen.visible_selection = None;
+        screen.scroll.rest_at(0.0);
     }
-    screen.reveal_selected |= viewport.is_some()
+    screen.scroll.reveal_selected |= viewport.is_some()
         && (previous_viewport.is_none() || (clearance_changed && !style.whole_rows));
     screen.viewport = viewport;
     screen.drawn_rows = Some(drawn);
@@ -1740,15 +1732,10 @@ fn scroll_rows<A: Send + Sync + 'static>(
     let limit = scroll_limit(node);
     let delta = event.to_pixels(&conversion).y;
     if screen.drawn_style.whole_rows {
-        screen.wheel_y = (screen.wheel_y - delta).clamp(0.0, limit);
-        screen.wheel_moved |= delta != 0.0;
+        screen.scroll.wheel(delta, limit);
     } else {
         scroll.y = (scroll.y.clamp(0.0, limit) - delta).clamp(0.0, limit);
     }
-}
-
-fn scroll_limit(node: &ComputedNode) -> f32 {
-    ((node.content_size().y - node.size().y) * node.inverse_scale_factor).max(0.0)
 }
 
 /// Space each scroll end by the greatest selected effect that can extend
@@ -1803,8 +1790,7 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
         return;
     };
     let Some((_, viewport)) = screen.viewport else {
-        screen.reveal_selected = false;
-        screen.wheel_moved = false;
+        screen.scroll.settle();
         return;
     };
     let Ok((node, transform, column, mut scroll)) = viewports.get_mut(viewport) else {
@@ -1821,8 +1807,15 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
         let Ok(column) = layout.get(column) else {
             return;
         };
-        whole_row_offset(&mut screen, node, column, rows, &layout, scroll.y)
-    } else if screen.reveal_selected
+        let selected = screen.menu.selected();
+        let Some(offset) = screen
+            .scroll
+            .offset(selected, node, column, rows, &layout, scroll.y)
+        else {
+            return;
+        };
+        offset
+    } else if screen.scroll.reveal_selected
         && let Some(&entity) = rows.get(screen.menu.selected())
         && let Ok((row, row_transform)) = layout.get(entity)
     {
@@ -1843,68 +1836,12 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
         clamped
     };
     if !screen.drawn_style.whole_rows {
-        screen.wheel_y = offset;
-        screen.visible_selection = None;
+        screen.scroll.rest_at(offset);
     }
-    screen.reveal_selected = false;
-    screen.wheel_moved = false;
+    screen.scroll.settle();
     if scroll.y != offset {
         scroll.y = offset;
     }
-}
-
-fn whole_row_offset<A: Copy + Eq + Send + Sync + 'static>(
-    screen: &mut Screen<A>,
-    view: &ComputedNode,
-    (node, transform): (&ComputedNode, &UiGlobalTransform),
-    rows: &[Entity],
-    layout: &Query<(&ComputedNode, &UiGlobalTransform)>,
-    shown: f32,
-) -> f32 {
-    let limit = scroll_limit(view);
-    let padding = node.padding();
-    let origin = transform.translation.y - node.size().y / 2.0 + padding.min_inset.y;
-    let scale = view.inverse_scale_factor;
-    let height = (view.size().y - padding.min_inset.y - padding.max_inset.y) * scale;
-    // The column includes headers, so its child indices match the menu exactly.
-    let bounds = |&entity: &Entity| {
-        let (row, transform) = layout.get(entity).ok()?;
-        let top = transform.translation.y - row.size().y / 2.0 - origin;
-        Some((top * scale, (top + row.size().y) * scale))
-    };
-    let selected = screen.menu.selected();
-    let selection = rows.get(selected).and_then(bounds);
-    screen.wheel_y = screen.wheel_y.clamp(0.0, limit);
-    let wanted = screen.wheel_y;
-    let visible = |y: f32| selection.is_some_and(|(top, bottom)| y <= top && bottom <= y + height);
-    let stops = rows
-        .iter()
-        .filter_map(bounds)
-        .map(|(top, _)| top)
-        .take_while(|&top| top < limit)
-        .chain([limit]);
-    let nearest = |target: f32, follow: bool| {
-        stops
-            .clone()
-            .filter(|&y| !follow || visible(y))
-            .min_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()))
-            .unwrap_or_else(|| selection.map_or(limit, |(top, _)| top.min(limit)))
-    };
-    // Compare both positions in the new layout so a shifted row is not a wheel step.
-    let stop = nearest(wanted, false);
-    let moved = screen.wheel_moved && wanted != shown && stop != nearest(shown, false);
-    let follow = screen.reveal_selected || (!moved && screen.visible_selection == Some(selected));
-    let offset = if follow && selection.is_some() && !visible(stop) {
-        nearest(wanted, true)
-    } else {
-        stop
-    };
-    screen.visible_selection = visible(offset).then_some(selected);
-    // Keep sub-row travel across idle frames, but resume from a navigation or layout correction.
-    if screen.reveal_selected || (!moved && offset != shown) {
-        screen.wheel_y = offset;
-    }
-    offset
 }
 
 /// A row: its label, and on the right a value between arrows, or a binding
@@ -3526,7 +3463,7 @@ pub(super) mod tests {
         windows.single(world).expect("one window")
     }
 
-    fn move_to(app: &mut App, position: Vec2) {
+    pub(in crate::plugin) fn move_to(app: &mut App, position: Vec2) {
         let window = primary_window(app);
         app.world_mut()
             .write_message(WindowEvent::CursorMoved(CursorMoved {
@@ -3813,7 +3750,7 @@ pub(super) mod tests {
         }
     }
 
-    fn trackpad(app: &mut App, y: f32) {
+    pub(in crate::plugin) fn trackpad(app: &mut App, y: f32) {
         trackpad_delta(app, 0., y);
     }
 
@@ -3928,7 +3865,7 @@ pub(super) mod tests {
             assert_whole(&mut app, 10);
             assert_eq!(scroll_y(&mut app), 268.);
             trackpad(&mut app, 15.);
-            assert_eq!(app.world().resource::<Screen<usize>>().wheel_y, 253.);
+            assert_eq!(app.world().resource::<Screen<usize>>().scroll.wheel_y, 253.);
             assert_eq!(scroll_y(&mut app), 268.);
 
             app.world_mut()
