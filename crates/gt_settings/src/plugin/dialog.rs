@@ -6,6 +6,7 @@ mod clicks;
 mod draw;
 
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use bevy::asset::StrongHandle;
 use bevy::camera::visibility::VisibilitySystems;
@@ -667,7 +668,7 @@ fn note_press(
         || style.button_pressed != Raised::default())
         && can_delete
         && item.is_some_and(|item| item.live)
-        && !clicks.meant_for_an_earlier_node(press.entity, &press.pointer)
+        && !clicks.meant_for_an_earlier_node(press.entity, &press.pointer, Duration::ZERO)
         && top_dialog(
             dialogs
                 .iter()
@@ -845,8 +846,6 @@ fn open_dialogs(
 pub(super) mod tests {
     mod window;
 
-    use std::time::Duration;
-
     use bevy::camera::NormalizedRenderTarget;
     use bevy::picking::backend::HitData;
     use bevy::picking::events::Pointer;
@@ -987,17 +986,22 @@ pub(super) mod tests {
         wait(app, 2 * PickingSettings::default().multi_click_interval);
     }
 
-    /// A single click on `entity`, as picking reports it; no frame runs.
-    fn click_with(app: &mut App, entity: Entity, button: PointerButton) {
-        wait_out_a_double_click(app);
-        app.world_mut().trigger(PointerClick {
+    /// A short click on `entity`, as picking reports it.
+    fn click_event(entity: Entity, button: PointerButton) -> PointerClick {
+        PointerClick {
             entity,
             pointer: pointer(),
             button,
             hit: hit(),
             duration: Duration::ZERO,
             count: 1,
-        });
+        }
+    }
+
+    /// A single click on `entity`; no frame runs.
+    fn click_with(app: &mut App, entity: Entity, button: PointerButton) {
+        wait_out_a_double_click(app);
+        app.world_mut().trigger(click_event(entity, button));
     }
 
     pub(in crate::plugin) fn click(app: &mut App, entity: Entity) {

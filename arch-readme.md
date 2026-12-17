@@ -578,9 +578,14 @@ faster per query, and the two can differ in the last bit on the same function
   once: when its first half changed what stands under the pointer (a question's
   answers, a dialog that opened over this one), the second half does nothing, and
   neither does a third click. That holds for clicks at most picking's
-  `PickingSettings::multi_click_interval` and 10 logical pixels apart. Keys, clicks
+  `PickingSettings::multi_click_interval` and 10 logical pixels apart, from the
+  release of one to the press of the next, however long that is held. Keys, clicks
   elsewhere and fast clicks on a row that still stands act at once; a row that was
-  drawn again, as after a change of the `Dialog`, counts as a new one. **Only the
+  drawn again, as after a change of the `Dialog`, counts as a new one. Two
+  neighbouring rows can be nearer than those 10 pixels (the stock gap is 4): of quick
+  clicks on the edge of one and then of the other, the second does nothing. The
+  distance is meant for a mouse: two taps of a finger often land further apart, and
+  then both act. **Only the
   dialog with the highest `DialogStyle::z` takes input.** The crate reads the keys
   and clears none; **gate `DialogSystems::Keys`** with a condition taken before `Update`
   (`configure_sets(Update, DialogSystems::Keys.run_if(gt_hud::keys_on_world()))`),

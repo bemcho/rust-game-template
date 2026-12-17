@@ -449,6 +449,34 @@ fn no_further_click_of_a_burst_answers_the_question_that_the_first_one_asked() {
     }
 }
 
+/// A click on the question's yes at `at`, let go now and pressed `held` ago, and a
+/// frame. Made by hand: picking takes the duration from the real clock, which
+/// [`wait`] does not move.
+fn let_go_of_yes(app: &mut App, at: Vec2, held: Duration) {
+    let mut click = click_event(answer_node(app, true), PointerButton::Primary);
+    click.pointer.position = at;
+    click.duration = held;
+    app.world_mut().trigger(click);
+    app.update();
+}
+
+#[test]
+fn a_second_press_in_time_answers_nothing_however_late_it_is_let_go() {
+    let (mut app, dialog, at) = asked_by_a_click(Asked::Delete, 1.);
+    wait(&mut app, Duration::from_millis(600));
+    let_go_of_yes(&mut app, at, Duration::from_millis(400));
+    assert_eq!(asking(&app, dialog), Some((0, Asked::Delete)));
+    assert!(chosen(&app).is_empty());
+}
+
+#[test]
+fn a_press_after_the_time_answers_also_when_it_is_held() {
+    let (mut app, _, at) = asked_by_a_click(Asked::Delete, 1.);
+    wait(&mut app, Duration::from_millis(1000));
+    let_go_of_yes(&mut app, at, Duration::from_millis(400));
+    assert_eq!(chosen(&app), [answered(Asked::Delete, true)]);
+}
+
 #[test]
 fn right_after_a_double_click_another_button_and_a_key_answer() {
     for scale in [1., 2.] {

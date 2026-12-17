@@ -16,6 +16,9 @@ use crate::dialog::DialogInput;
 /// How far the pointer may slip between the two halves of a double click, in its
 /// logical pixels. Desktops allow 4 or 5. Twice that forgives a hasty hand, and is
 /// less than the gap of 12 between two stock buttons: going on to another one acts.
+/// Stock rows are only 4 apart, so quick clicks on the edges of two neighbours count
+/// as one double click. It is meant for a mouse: two taps of a finger often land
+/// further apart, and then both act.
 const SAME_PLACE_PX: f32 = 10.0;
 
 /// The last primary click queued for a dialog. Kept apart from the dialogs: the
@@ -26,7 +29,7 @@ pub(super) struct LastClick(Option<QueuedClick>);
 struct QueuedClick {
     node: Entity,
     position: Vec2,
-    /// When it was queued, or when the last further click of the same burst was dropped.
+    /// When it was released, or the last further click of the same burst, which was dropped.
     at: Duration,
 }
 
@@ -53,7 +56,7 @@ impl DialogClicks<'_> {
             return;
         }
         let at = self.time.elapsed();
-        if self.meant_for_an_earlier_node(click.entity, &click.pointer) {
+        if self.meant_for_an_earlier_node(click.entity, &click.pointer, click.duration) {
             // The third of a triple click is measured from this one.
             if let Some(last) = &mut self.last.0 {
                 last.at = at;
@@ -71,12 +74,19 @@ impl DialogClicks<'_> {
     /// Whether `node` has taken the place of the one that the first half of this
     /// double click was made on. A node that still stands may be clicked as fast as
     /// the player likes. The pointer's id does not count: a finger has a new one at
-    /// each touch.
-    pub(super) fn meant_for_an_earlier_node(&self, node: Entity, pointer: &Pointer) -> bool {
+    /// each touch. The press decides, `held` ago, so a button held down or a late
+    /// frame does not turn the second half into a click of its own.
+    pub(super) fn meant_for_an_earlier_node(
+        &self,
+        node: Entity,
+        pointer: &Pointer,
+        held: Duration,
+    ) -> bool {
+        let pressed_at = self.time.elapsed().saturating_sub(held);
         self.last.0.as_ref().is_some_and(|last| {
             last.node != node
                 && last.position.distance(pointer.position) <= SAME_PLACE_PX
-                && self.time.elapsed().saturating_sub(last.at) <= self.picking.multi_click_interval
+                && pressed_at.saturating_sub(last.at) <= self.picking.multi_click_interval
         })
     }
 }
