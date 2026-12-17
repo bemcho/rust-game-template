@@ -310,7 +310,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `PauseMenuAction`, `MenuMoved`, `WidgetMoved` |
-| Controls layout | The list scrolls with the wheel and follows keyboard selection; the tab bar, Apply/Back and the note remain fixed inside the window. Short lists keep their natural height. |
+| Controls and Game layout | Lists scroll with the wheel and follow keyboard selection. The tab bar, Apply/Back and the note stay fixed. Short lists keep their natural height. Set `ScreenStyle::whole_rows` to snap scrolling to rows. |
 | Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
@@ -530,6 +530,14 @@ faster per query, and the two can differ in the last bit on the same function
   choices, scroll. Wheel or trackpad turns over the list move it, and keyboard
   navigation reveals the selected row. A list that fits keeps its natural
   height and spacing with no scroll gutter.
+- **Whole rows.** With `ScreenStyle::whole_rows` (off by default), wheel and
+  trackpad movement accumulates between stops. The list snaps to the nearest
+  row top or the end. Navigation reveals the selected row with the smallest
+  move. When a note or resize changes the layout, a fully visible selection
+  stays visible unless the player scrolled away. The game sizes the rows,
+  gaps and viewport so whole rows fit between the list column's actual top
+  and bottom padding. Allow room there for the focus outline. Shadows do
+  not affect the visibility check. Bevy shows the correction at the next layout.
 - A click is the primary button (or a touch) pressed and released on the same
   part of a button (its text, or its bare area), and acts on the release. The
   screen blocks the pointer from what is behind it.
