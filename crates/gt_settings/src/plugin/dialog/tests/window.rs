@@ -1,7 +1,9 @@
 //! Dialogs in a window: laid out, with the input messages that winit sends.
 
 use bevy::input::ButtonState;
+use bevy::text::LineBreak;
 use bevy::time::TimeUpdateStrategy;
+use bevy::ui::CalculatedClip;
 use bevy::window::PrimaryWindow;
 
 use super::*;
@@ -409,18 +411,25 @@ fn asked_by_a_click(asked: Asked, scale: f32) -> (App, Entity, Vec2) {
         Asked::Pick => (KeyCode::Enter, row_bounds(&mut app, dialog, 0)),
         Asked::Delete => (KeyCode::Delete, bounds_of::<DialogDelete>(&mut app)),
     };
-    tap(&mut app, opener);
-    let shared = input.intersect(answer_bounds(&mut app, true));
-    assert!(shared.size().min_element() > 10., "{asked:?}: {shared:?}");
-    tap(&mut app, KeyCode::Escape);
-    app.world_mut().resource_mut::<Chosen>().0.clear();
-
-    let at = shared.center();
-    press_and_release(&mut app, at);
+    let at = click_where_yes_will_stand(&mut app, opener, input);
     assert_eq!(asking(&app, dialog), Some((0, asked)));
     assert!(answer_bounds(&mut app, true).contains(at));
     moves(&mut app);
     (app, dialog, at)
+}
+
+/// Clicks on the part of `input` where the yes of the question stands that `opener`
+/// asks, and gives the place.
+fn click_where_yes_will_stand(app: &mut App, opener: KeyCode, input: Rect) -> Vec2 {
+    tap(app, opener);
+    let shared = input.intersect(answer_bounds(app, true));
+    assert!(shared.size().min_element() > 10., "{opener:?}: {shared:?}");
+    tap(app, KeyCode::Escape);
+    app.world_mut().resource_mut::<Chosen>().0.clear();
+
+    let at = shared.center();
+    press_and_release(app, at);
+    at
 }
 
 fn answered(asked: Asked, yes: bool) -> DialogChoice {
@@ -548,4 +557,336 @@ fn an_answer_does_not_look_held_under_a_press_that_will_not_give_it() {
     assert!(!press_looks_held(&mut app));
     wait_out_a_double_click(&mut app);
     assert!(press_looks_held(&mut app));
+}
+
+/// The gap between a row's text and its Delete in [`on_row_style`].
+const ROW_GAP: f32 = 16.;
+
+/// A list of names and details, 38 px a row, with Delete on the lit one.
+fn on_row_style() -> DialogStyle {
+    DialogStyle {
+        delete_place: DeletePlace::OnLitRow,
+        row: Node {
+            min_height: px(38),
+            align_items: AlignItems::Center,
+            column_gap: px(ROW_GAP),
+            padding: UiRect::horizontal(px(20)),
+            border: UiRect::all(px(1)),
+            ..default()
+        },
+        name: Some(Node {
+            width: px(72),
+            flex_shrink: 0.0,
+            ..default()
+        }),
+        ..default()
+    }
+}
+
+fn with_details(mut dialog: Dialog) -> Dialog {
+    for row in &mut dialog.rows {
+        row.detail = "Month 1, day 19".into();
+    }
+    dialog
+}
+
+fn delete_on_row(app: &mut App, row: usize) -> Entity {
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &DialogDelete)>()
+        .iter(world)
+        .find_map(|(entity, button)| (button.row == Some(row)).then_some(entity))
+        .expect("a Delete on the row")
+}
+
+fn delete_bounds(app: &mut App, row: usize) -> Rect {
+    let button = delete_on_row(app, row);
+    bounds(app, button)
+}
+
+fn click_here(app: &mut App) {
+    mouse(app, MouseButton::Left, ButtonState::Pressed);
+    mouse(app, MouseButton::Left, ButtonState::Released);
+}
+
+/// The pointer goes in a straight line and in small steps, as a hand moves it.
+fn glide(app: &mut App, from: Vec2, to: Vec2) {
+    const STEPS: u8 = 30;
+    for step in 0..=STEPS {
+        move_to(app, from.lerp(to, f32::from(step) / f32::from(STEPS)));
+    }
+}
+
+#[test]
+fn a_pointer_that_crossed_other_rows_deletes_the_row_it_stopped_on() {
+    for scale in [1., 1.25] {
+        for (row, answers) in [(0, AnswerOrder::YesFirst), (2, AnswerOrder::NoFirst)] {
+            let style = DialogStyle {
+                answers,
+                ..on_row_style()
+            };
+            let (mut app, dialog) = shown(with_details(deletable(4)), style, scale);
+            let first = row_bounds(&mut app, dialog, 0);
+            let start = vec2(first.min.x + 5., first.center().y);
+            let button = delete_bounds(&mut app, row).center();
+            glide(&mut app, start, button);
+            assert_eq!(cursor(&app, dialog), row);
+            click_here(&mut app);
+            assert_eq!(asking(&app, dialog), Some((row, Asked::Delete)));
+            assert!(chosen(&app).is_empty(), "the row was picked");
+
+            let yes = answer_bounds(&mut app, true).center();
+            press_and_release(&mut app, yes);
+            let deleted = DialogChoice::Answer {
+                row,
+                asked: Asked::Delete,
+                yes: true,
+            };
+            assert_eq!(chosen(&app), [deleted]);
+        }
+    }
+}
+
+/// Where a click lands on row 1 of a dialog whose lit row is row 1, and whether it
+/// lands on the row's Delete.
+fn click_on_row_1(place: impl Fn(Rect) -> Vec2, on_delete: bool) {
+    let content = with_details(deletable(2));
+    let (mut app, dialog) = shown_to_a_fast_hand(content, on_row_style(), 1.);
+    let button = delete_bounds(&mut app, 1);
+    let at = place(button);
+    move_to(&mut app, at);
+    moves(&mut app);
+    click_here(&mut app);
+    let (asked, picked) = if on_delete {
+        (Some((1, Asked::Delete)), vec![])
+    } else {
+        (None, vec![DialogChoice::Row(1)])
+    };
+    assert_eq!(asking(&app, dialog), asked, "at {at} of {button:?}");
+    assert_eq!(chosen(&app), picked, "at {at} of {button:?}");
+    assert_eq!(moves(&mut app), [MenuMove::Confirm], "one input at {at}");
+}
+
+#[test]
+fn a_click_on_a_rows_delete_asks_and_one_beside_it_picks() {
+    click_on_row_1(|button| button.center(), true);
+    click_on_row_1(|button| vec2(button.min.x + 1., button.center().y), true);
+    click_on_row_1(|button| vec2(button.min.x - 1., button.center().y), false);
+    click_on_row_1(|button| vec2(button.center().x, button.min.y - 1.), false);
+    // On the detail.
+    click_on_row_1(|button| vec2(button.min.x - 40., button.center().y), false);
+}
+
+#[test]
+fn a_disabled_row_that_can_be_deleted_is_deleted_by_its_button_and_picks_nothing() {
+    let mut content = with_details(deletable(3));
+    content.rows[1].enabled = false;
+    let (mut app, dialog) = shown_to_a_fast_hand(content, on_row_style(), 1.);
+    let button = delete_bounds(&mut app, 1);
+    move_to(&mut app, vec2(button.min.x - 40., button.center().y));
+    assert_eq!(cursor(&app, dialog), 1);
+    click_here(&mut app);
+    assert!(chosen(&app).is_empty() && asking(&app, dialog).is_none());
+
+    wait_out_a_double_click(&mut app);
+    press_and_release(&mut app, button.center());
+    assert_eq!(asking(&app, dialog), Some((1, Asked::Delete)));
+}
+
+#[test]
+fn a_row_that_cannot_be_deleted_has_no_button_and_its_whole_width_picks() {
+    let mut content = with_details(deletable(2));
+    content.rows[1].delete = None;
+    let (mut app, dialog) = shown_to_a_fast_hand(content, on_row_style(), 1.);
+    let lit_button = delete_bounds(&mut app, 0);
+    let row = row_bounds(&mut app, dialog, 1);
+    press_and_release(&mut app, vec2(lit_button.center().x, row.center().y));
+    assert_eq!(chosen(&app), [DialogChoice::Row(1)]);
+    let world = app.world_mut();
+    let buttons = world.query::<&DialogDelete>().iter(world).count();
+    assert_eq!(buttons, 1);
+}
+
+#[test]
+fn a_rows_delete_ticks_once_and_keeps_its_row_lit() {
+    let (mut app, dialog) = shown_to_a_fast_hand(with_details(deletable(2)), on_row_style(), 1.);
+    crate::plugin::tests::watch_widgets(&mut app);
+    let row = drawn_row(&mut app, dialog, 1);
+    let button = delete_bounds(&mut app, 1);
+    let delete = delete_on_row(&mut app, 1);
+    let entered = |widget| {
+        vec![WidgetMoved {
+            widget,
+            kind: MenuMove::Hover,
+        }]
+    };
+
+    move_to(&mut app, vec2(button.min.x - 40., button.center().y));
+    assert_eq!(moves(&mut app), [MenuMove::Hover]);
+    assert_eq!(crate::plugin::tests::widget_moves(&mut app), entered(row));
+    for nudge in [0., 2., 4.] {
+        move_to(&mut app, button.center() + vec2(nudge, 0.));
+        let first = nudge == 0.;
+        let tick = if first { vec![MenuMove::Hover] } else { vec![] };
+        assert_eq!(moves(&mut app), tick, "{nudge}");
+        let cue = if first { entered(delete) } else { vec![] };
+        assert_eq!(crate::plugin::tests::widget_moves(&mut app), cue, "{nudge}");
+        assert_eq!(cursor(&app, dialog), 1);
+    }
+}
+
+#[test]
+fn a_double_click_on_a_rows_delete_answers_nothing_where_yes_comes() {
+    for scale in [1., 1.25] {
+        let mut content = deletable(1);
+        // The question's one line makes the panel shrink by three, and its answers
+        // come in under the list: yes stands where the row's Delete was.
+        content.hint = "1\n2\n3\n4".into();
+        let style = DialogStyle {
+            answers: AnswerOrder::NoFirst,
+            hint_under_title: true,
+            buttons: Node {
+                justify_content: JustifyContent::FlexEnd,
+                ..default()
+            },
+            ..on_row_style()
+        };
+        let (mut app, dialog) = shown_to_a_fast_hand(content, style, scale);
+        let button = delete_bounds(&mut app, 0);
+        let at = click_where_yes_will_stand(&mut app, KeyCode::Delete, button);
+        assert_eq!(asking(&app, dialog), Some((0, Asked::Delete)));
+        press_and_release(&mut app, at);
+        assert_eq!(asking(&app, dialog), Some((0, Asked::Delete)), "{scale}");
+        assert!(chosen(&app).is_empty(), "{scale}");
+
+        wait_out_a_double_click(&mut app);
+        press_and_release(&mut app, at);
+        assert_eq!(chosen(&app), [answered(Asked::Delete, true)]);
+    }
+}
+
+/// Where every text of the dialog stands, in the order of its entities.
+fn text_places(app: &mut App) -> Vec<Rect> {
+    let world = app.world_mut();
+    let mut texts: Vec<Entity> = world
+        .query_filtered::<Entity, With<Text>>()
+        .iter(world)
+        .collect();
+    texts.sort_unstable();
+    texts.into_iter().map(|text| bounds(app, text)).collect()
+}
+
+#[test]
+fn no_text_moves_when_the_light_moves() {
+    for scale in [1., 1.25] {
+        let (mut app, dialog) = shown(with_details(deletable(3)), on_row_style(), scale);
+        let before = text_places(&mut app);
+        for row in [1, 2] {
+            let detail = row_bounds(&mut app, dialog, row);
+            move_to(&mut app, vec2(detail.min.x + 5., detail.center().y));
+            settle(&mut app);
+            assert_eq!(cursor(&app, dialog), row);
+            assert_eq!(text_places(&mut app), before, "row {row} lit at {scale}");
+        }
+    }
+}
+
+/// The detail's text in row `row`, and the node it is cut off in.
+fn detail_of(app: &mut App, dialog: Entity, row: usize) -> (Entity, Entity) {
+    let row = drawn_row(app, dialog, row);
+    let parts = app
+        .world()
+        .get::<Children>(row)
+        .expect("a name and a detail");
+    let room = parts[1];
+    let texts = app.world().get::<Children>(room).expect("the detail");
+    (texts[0], room)
+}
+
+#[test]
+fn the_longest_detail_never_touches_the_button() {
+    let long = "Month 12, day 30, Dusk, the earlier rules, 59 minutes ago, ".repeat(3);
+    for linebreak in [LineBreak::NoWrap, LineBreak::WordOrCharacter] {
+        for scale in [1., 1.25] {
+            let mut content = with_details(deletable(2));
+            content.rows[0].detail.clone_from(&long);
+            let mut style = DialogStyle {
+                detail_linebreak: linebreak,
+                ..on_row_style()
+            };
+            style.panel.width = px(560);
+            let (mut app, dialog) = shown(content, style, scale);
+            let row = row_bounds(&mut app, dialog, 0);
+            let button = delete_bounds(&mut app, 0);
+            assert!(
+                row.contains(button.min) && row.contains(button.max),
+                "{button:?} in {row:?}"
+            );
+            let (text, room) = detail_of(&mut app, dialog, 0);
+            let room = bounds(&app, room);
+            let gap = button.min.x - room.max.x;
+            assert!(
+                gap >= ROW_GAP * scale - 1.,
+                "{linebreak:?} at {scale}: {gap}"
+            );
+            let words = bounds(&app, text);
+            let clip = app.world().get::<CalculatedClip>(text);
+            match linebreak {
+                LineBreak::NoWrap => {
+                    assert!(words.max.x > button.min.x, "the detail is long");
+                    let middle = words.center().y;
+                    let clip = clip.expect("the detail is cut off");
+                    assert!(clip.contains_point(vec2(room.max.x - 1., middle)));
+                    assert!(!clip.contains_point(vec2(room.max.x + 1., middle)));
+                    let line = 38. * scale;
+                    assert!((row.height() - line).abs() <= 1., "{row:?} is one line");
+                }
+                _ => {
+                    assert!(words.max.x <= room.max.x + 1., "{words:?} in {room:?}");
+                    assert!(row.height() > 38. * scale + 1., "{row:?} wraps");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rows_delete_is_reached_in_a_scrolled_list() {
+    let style = DialogStyle {
+        delete_place: DeletePlace::OnLitRow,
+        ..scrolling_style()
+    };
+    let (mut app, dialog) = shown_to_a_fast_hand(deletable(10), style, 1.);
+    for _ in 0..7 {
+        tap(&mut app, KeyCode::ArrowDown);
+    }
+    assert_lit_whole(&mut app, dialog, 7);
+    let offset = scroll_y(&mut app);
+    let button = delete_bounds(&mut app, 7);
+    let view = bounds_of::<DialogViewport>(&mut app);
+    assert!(view.contains(button.min) && view.contains(button.max));
+    press_and_release(&mut app, button.center());
+    assert_eq!(asking(&app, dialog), Some((7, Asked::Delete)));
+    assert_eq!(scroll_y(&mut app), offset);
+}
+
+#[test]
+fn in_a_row_of_buttons_each_has_its_delete_at_its_right_end() {
+    let content = Dialog {
+        direction: DialogDirection::Row,
+        ..deletable(2)
+    };
+    let style = DialogStyle {
+        delete_place: DeletePlace::OnLitRow,
+        ..default()
+    };
+    let (mut app, dialog) = shown_to_a_fast_hand(content, style, 1.);
+    let [first, second] = [0, 1].map(|row| row_bounds(&mut app, dialog, row));
+    assert!(first.max.x <= second.min.x, "side by side");
+    let button = delete_bounds(&mut app, 1);
+    assert!(second.contains(button.min) && second.contains(button.max));
+    // Straight onto the button of a row that is not lit: the move lights the row,
+    // and the click a frame later finds its button.
+    press_and_release(&mut app, button.center());
+    assert_eq!(asking(&app, dialog), Some((1, Asked::Delete)));
 }

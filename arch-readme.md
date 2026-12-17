@@ -306,7 +306,7 @@ faster per query, and the two can differ in the last bit on the same function
 |---|---|
 | Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); optional `PauseMenuPlugin` alongside it; `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogBack`, `DialogDelete`, `DialogViewport`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle` (with `DeletePlace`), `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogBack`, `DialogDelete`, `DialogViewport`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `PauseMenuAction`, `MenuMoved`, `WidgetMoved` |
@@ -574,7 +574,26 @@ faster per query, and the two can differ in the last bit on the same function
   `Back`. The pointer: moving over a row lights it, a primary click picks it and
   the answer and delete buttons answer and ask. With a word in
   `DialogStyle::back_button` a button stands left of Delete, also when nothing can
-  be deleted, and a click on it says `Back` as Escape does. A double click acts
+  be deleted, and a click on it says `Back` as Escape does. **Delete on the lit
+  row.** The stock Delete stands below the list (`DialogStyle::delete_place`,
+  `DeletePlace::BelowRows`), and a mouse on its way there crosses the rows in
+  between and lights them, so it often deletes the wrong row: a long list wants
+  `DeletePlace::OnLitRow`. Then every row with a `delete` question, a disabled one
+  too, has a small Delete with the dialog's `delete_button` word at its right end,
+  seen only while its row is lit and no question is asked; its room is kept while
+  it is hidden, so no text moves with the light. Moving onto it keeps its row lit,
+  and a click on it asks that row's question (`DialogInput::DeleteRow`) and picks
+  nothing. It has the buttons' look, hover, press and cues, in `row_button` (8 by
+  2 px padding, a 1 px border, centred in the row's height) with its word in
+  `row_button_size` (14 px): 23 px high at UI scale 1, so it fits the stock
+  32 px row and a 38 px one with a focus ring around the row. The row's
+  `column_gap` parts it from the text. The detail stands in a node that gives way
+  to it and cuts off a detail that does not fit; `detail_linebreak` (`NoWrap` by
+  default) lets a detail wrap instead, and a `name` node with `flex_shrink: 0.0`
+  keeps the names lined up. No Delete stands below the list then, and with no
+  `back_button` the row of buttons below is drawn only while a question is asked.
+  In a dialog of direction `Row` each entry carries its button after its words.
+  `DialogDelete::row` tells the buttons apart (`None`: below the list). A double click acts
   once: when its first half changed what stands under the pointer (a question's
   answers, a dialog that opened over this one), the second half does nothing, and
   neither does a third click. That holds for clicks at most picking's
@@ -616,13 +635,14 @@ faster per query, and the two can differ in the last bit on the same function
   question's while asking; under the title if `hint_under_title`, else under the
   list; none when empty), the list (`list`, running the way `direction` says) of
   one `DialogRowNode` per row (`row`, `row_border`, `row_background`; the name in
-  `row_text`, with `name` the name in that node and the detail after it, not
-  wrapped; `dim` for a disabled row), and the buttons (`buttons`, `button`,
+  `row_text`, with `name` the name in that node and the detail after it, wrapped
+  as `detail_linebreak` says; `dim` for a disabled row; with `OnLitRow` the
+  row's `DialogDelete`), and the buttons (`buttons`, `button`,
   `button_border`, `button_background`, `button_text`): the question's two
   `DialogAnswer`s while one is asked, else a `DialogBack` with the style's
-  `back_button` word, and a `DialogDelete` with the dialog's `delete_button` word
-  while a row has a `delete` question; no button row for a dialog with none of
-  them. `heading_font` sets the title and `button_font` sets the answers, Back and
+  `back_button` word, and with `BelowRows` a `DialogDelete` with the dialog's
+  `delete_button` word while a row has a `delete` question; no button row for a
+  dialog with none of them. `heading_font` sets the title and `button_font` sets the answers, Back and
   Delete. Both fall back to `font`. `name` defaults to `None`, so
   only the row name shows. When a row shows detail, `mono_font` sets its ASCII
   digits and falls back to `font`. The labels let the pointer through. The tree

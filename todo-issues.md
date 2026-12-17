@@ -303,3 +303,17 @@ independence of the two plugins.
 - **Found:** 2026-12-17, the review of `task/gt-dialog-double-click` (finding 4) and its repair (`:715`, `:717`, `pause.rs`).
 - **Suggested fix:** let Roadside's click helper first move `Time<Real>` on by a second without a frame, as
   `wait_out_a_double_click` does here. Leave the golden fixture alone.
+
+## gt_settings: the stock Delete below a dialog's list deletes the wrong row for a mouse
+
+- **What:** a dialog's Delete stands below the list by default (`DeletePlace::BelowRows`) and acts on the lit row.
+  Moving the pointer over a row lights it, so a mouse on its way from the chosen row down to Delete crosses the rows
+  below and lights the last one crossed, or an empty one: Delete then deletes another row or seems dead.
+- **Shows:** a save window with several saves; pick one with the mouse, move down to Delete and click. The keys work.
+- **Where:** `crates/gt_settings/src/plugin/dialog.rs` (`hover_row`) and `dialog/draw.rs` (`spawn_buttons`).
+- **Found:** 2026-12-17, task `gt-dialog-row-delete`, which added `DeletePlace::OnLitRow`: a Delete on each row,
+  seen on the lit one.
+- **Suggested fix:** games with long lists (Aetherfall's and Roadside's save windows) set
+  `DialogStyle::delete_place = DeletePlace::OnLitRow`. Whether the stock place should change for every game, or
+  `BelowRows` should stop following the pointer once a row was clicked, is the owner's call: the default stays as it
+  was, so no game changes without its own walk.

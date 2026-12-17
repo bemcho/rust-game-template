@@ -145,8 +145,10 @@ pub enum DialogInput {
     Click(usize),
     /// An answer button was clicked: yes or no.
     Answer(bool),
-    /// The delete button was clicked.
+    /// The delete button below the rows was clicked: it deletes the lit row.
     Delete,
+    /// The delete button on a row was clicked: it lights that row and deletes it.
+    DeleteRow(usize),
 }
 
 impl DialogInput {
@@ -247,6 +249,12 @@ impl DialogState {
             DialogInput::Click(row) => {
                 self.lit = row.min(rows.len().saturating_sub(1));
                 return self.pick(rows);
+            }
+            DialogInput::DeleteRow(row) => {
+                if row < rows.len() {
+                    self.lit = row;
+                    self.ask_delete(rows);
+                }
             }
             // A column has no sides; Tab and the answer buttons are not a list's.
             DialogInput::Key(
@@ -512,6 +520,28 @@ mod tests {
             key(&mut state, &rows, opener);
             assert!(!state.yes_lit());
         }
+    }
+
+    #[test]
+    fn a_rows_delete_button_asks_for_its_row_whatever_is_lit() {
+        let mut rows = vec![asking("a"), plain("b"), asking("damaged")];
+        rows[2].enabled = false;
+        for (row, asked) in [
+            (0, Some((0, Asked::Delete))),
+            (1, None),
+            (2, Some((2, Asked::Delete))),
+            (3, None),
+        ] {
+            let mut state = DialogState::at(1);
+            let chosen = feed(&mut state, &rows, Column, DialogInput::DeleteRow(row));
+            assert_eq!((chosen, state.asking()), (None, asked), "row {row}");
+        }
+
+        let mut state = DialogState::default();
+        key(&mut state, &rows, MenuKey::Confirm);
+        let waiting = state;
+        feed(&mut state, &rows, Column, DialogInput::DeleteRow(2));
+        assert_eq!(state, waiting, "a question holds its row");
     }
 
     #[test]
