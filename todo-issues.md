@@ -249,3 +249,16 @@ independence of the two plugins.
 - **Where:** `crates/gt_collision/src/plugin.rs` (`separate_units`, `CollisionStats`).
 - **Found:** 2026-12-17, the review of `bdefd3f`. Already present at `ad66bbb`.
 - **Suggested fix:** say so in the field docs, or count both cases.
+
+## gt_settings: the cursor stops on a disabled dialog row and no row is lit
+
+- **What:** `DialogCursor` steps onto a row with `enabled: false` like onto any other. The drawing gives a disabled row no
+  highlight, so a keyboard player sees no lit row until the next key. Confirm on it does nothing.
+- **Shows:** Aetherfall, Pause moved off Escape to P, the Home news panel open (Settings is disabled then): P, Down. Frame
+  `pause-down` of the queued walk 7199be9a72e542c6b82e326482634e5c.
+- **Where:** `crates/gt_settings/src/dialog.rs` (`DialogCursor::input`, `go`, `step`); the highlight is in
+  `crates/gt_settings/src/plugin/dialog/draw.rs`.
+- **Found:** 2026-12-17, hand playtest of Aetherfall B017.
+- **Suggested fix:** let `go` step to the next enabled row, and stay where it is when there is none. `fit` should then also leave
+  a row that was disabled under the cursor. Or light a disabled row with an outline only. Check the dialogs whose disabled rows
+  carry a detail text the player has to reach to read.
