@@ -588,7 +588,10 @@ faster per query, and the two can differ in the last bit on the same function
   `row_button_size` (14 px): 23 px high at UI scale 1, so it fits the stock
   32 px row and a 38 px one with a focus ring around the row. The row's
   `column_gap` parts it from the text. The detail stands in a node that gives way
-  to it and cuts off a detail that does not fit; `detail_linebreak` (`NoWrap` by
+  to it and cuts off a detail wider than the room the row has left, in a flat row
+  and in one lifted by a `selection` or a moving `motion` alike (the lifted face
+  of a row with a Delete may shrink below its words); a panel without a set width
+  first widens for the detail, as far as its bounds allow. `detail_linebreak` (`NoWrap` by
   default) lets a detail wrap instead, and a `name` node with `flex_shrink: 0.0`
   keeps the names lined up. No Delete stands below the list then, and with no
   `back_button` the row of buttons below is drawn only while a question is asked.

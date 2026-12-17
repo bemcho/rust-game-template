@@ -197,6 +197,9 @@ fn spawn_rows(
             let mut hit = list.spawn(marker);
             if separates_surfaces(style) {
                 lift_content(&mut hit, style.row.clone(), chrome, |face| {
+                    if row_delete_word(dialog, content, style).is_some() {
+                        let_face_shrink(face);
+                    }
                     spawn_row_content(face, root, row, dialog, style)
                 });
             } else {
@@ -205,6 +208,17 @@ fn spawn_rows(
             }
         }
     });
+}
+
+/// Lets a lifted row's face be narrower than its words, as a flat row is: the
+/// face is a flex item whose automatic minimum would hold a whole detail that
+/// does not wrap, and push the row's Delete out of the row.
+fn let_face_shrink(face: &mut ChildSpawnerCommands) {
+    let id = face.target_entity();
+    face.commands_mut()
+        .entity(id)
+        .entry::<Node>()
+        .and_modify(|mut node| node.min_width = px(0));
 }
 
 /// The widget that a text takes its color from. A row's Delete stands inside the

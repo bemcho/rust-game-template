@@ -515,7 +515,7 @@ impl DialogInputs {
 
 enum QueuedInput {
     Menu(DialogInput, Option<Entity>),
-    HoverDelete(Entity),
+    HoverDelete(Entity, DialogDelete),
     HoverBack(Entity),
 }
 
@@ -570,9 +570,10 @@ fn hover_delete(
     if let Ok(button) = buttons.get(event.entity)
         && widgets.entered(&event, &mut hover)
     {
-        inputs
-            .0
-            .push((button.dialog, QueuedInput::HoverDelete(event.entity)));
+        inputs.0.push((
+            button.dialog,
+            QueuedInput::HoverDelete(event.entity, *button),
+        ));
     }
 }
 
@@ -805,10 +806,10 @@ fn run_dialogs(
         let widget_active = (drawn || pause) && settings_open.is_none();
         let (input, entry) = match input {
             QueuedInput::Menu(input, entry) => (input, entry),
-            QueuedInput::HoverDelete(widget) => {
+            QueuedInput::HoverDelete(widget, button) => {
                 if widget_active
                     && cursor.asking().is_none()
-                    && (!style.paints_widgets() || cursor.0.can_delete(&content.rows))
+                    && (!style.paints_widgets() || button.can_ask(content, &cursor))
                 {
                     widgets.write(WidgetMoved {
                         widget,

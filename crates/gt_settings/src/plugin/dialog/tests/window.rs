@@ -7,9 +7,10 @@ use bevy::ui::CalculatedClip;
 use bevy::window::PrimaryWindow;
 
 use super::*;
+use crate::plugin::raised::LiftVisual;
 use crate::plugin::raised::tests::raised_fixture;
 use crate::plugin::screen::tests::{
-    bounds, mouse, move_to, pointer_app_with, press_and_release, tap, trackpad,
+    bounds, click_here, mouse, move_to, pointer_app_with, press_and_release, tap, trackpad,
 };
 use crate::plugin::tests::key;
 
@@ -658,11 +659,6 @@ fn delete_bounds(app: &mut App, row: usize) -> Rect {
     bounds(app, button)
 }
 
-fn click_here(app: &mut App) {
-    mouse(app, MouseButton::Left, ButtonState::Pressed);
-    mouse(app, MouseButton::Left, ButtonState::Released);
-}
-
 /// The pointer goes in a straight line and in small steps, as a hand moves it.
 fn glide(app: &mut App, from: Vec2, to: Vec2) {
     const STEPS: u8 = 30;
@@ -877,59 +873,87 @@ fn no_text_moves_when_the_light_moves() {
     }
 }
 
+/// The node that holds a drawn row's parts: its lifted face, or the row itself.
+fn parts_holder(app: &App, row: Entity) -> Entity {
+    let children = app.world().get::<Children>(row);
+    let children = children.map_or_else(Vec::new, |children| children.to_vec());
+    children
+        .into_iter()
+        .find(|&child| app.world().get::<LiftVisual>(child).is_some())
+        .unwrap_or(row)
+}
+
 /// The detail's text in row `row`, and the node it is cut off in.
 fn detail_of(app: &mut App, dialog: Entity, row: usize) -> (Entity, Entity) {
     let row = drawn_row(app, dialog, row);
+    let holder = parts_holder(app, row);
     let parts = app
         .world()
-        .get::<Children>(row)
+        .get::<Children>(holder)
         .expect("a name and a detail");
     let room = parts[1];
     let texts = app.world().get::<Children>(room).expect("the detail");
     (texts[0], room)
 }
 
+/// [`on_row_style`] with a selection, which lifts each row's face off its hit node.
+fn lifted_on_row_style() -> DialogStyle {
+    DialogStyle {
+        selection: Some(crate::SelectionLook {
+            raised: raised_fixture(8.),
+            background: Color::srgb(0.7, 0.9, 0.9),
+            text: Color::BLACK,
+        }),
+        ..on_row_style()
+    }
+}
+
 #[test]
 fn the_longest_detail_never_touches_the_button() {
     let long = "Month 12, day 30, Dusk, the earlier rules, 59 minutes ago, ".repeat(3);
-    for linebreak in [LineBreak::NoWrap, LineBreak::WordOrCharacter] {
-        for scale in [1., 1.25] {
-            let mut content = with_details(deletable(2));
-            content.rows[0].detail.clone_from(&long);
-            let mut style = DialogStyle {
-                detail_linebreak: linebreak,
-                ..on_row_style()
-            };
-            style.panel.width = px(560);
-            let (mut app, dialog) = shown(content, style, scale);
-            let row = row_bounds(&mut app, dialog, 0);
-            let button = delete_bounds(&mut app, 0);
-            assert!(
-                row.contains(button.min) && row.contains(button.max),
-                "{button:?} in {row:?}"
-            );
-            let (text, room) = detail_of(&mut app, dialog, 0);
-            let room = bounds(&app, room);
-            let gap = button.min.x - room.max.x;
-            assert!(
-                gap >= ROW_GAP * scale - 1.,
-                "{linebreak:?} at {scale}: {gap}"
-            );
-            let words = bounds(&app, text);
-            let clip = app.world().get::<CalculatedClip>(text);
-            match linebreak {
-                LineBreak::NoWrap => {
-                    assert!(words.max.x > button.min.x, "the detail is long");
-                    let middle = words.center().y;
-                    let clip = clip.expect("the detail is cut off");
-                    assert!(clip.contains_point(vec2(room.max.x - 1., middle)));
-                    assert!(!clip.contains_point(vec2(room.max.x + 1., middle)));
-                    let line = 38. * scale;
-                    assert!((row.height() - line).abs() <= 1., "{row:?} is one line");
-                }
-                _ => {
-                    assert!(words.max.x <= room.max.x + 1., "{words:?} in {room:?}");
-                    assert!(row.height() > 38. * scale + 1., "{row:?} wraps");
+    let trees = [("flat", on_row_style()), ("lifted", lifted_on_row_style())];
+    for (tree, row_style) in trees {
+        for linebreak in [LineBreak::NoWrap, LineBreak::WordOrCharacter] {
+            for scale in [1., 1.25] {
+                let mut content = with_details(deletable(2));
+                content.rows[0].detail.clone_from(&long);
+                let mut style = DialogStyle {
+                    detail_linebreak: linebreak,
+                    ..row_style.clone()
+                };
+                style.panel.width = px(560);
+                let (mut app, dialog) = shown(content, style, scale);
+                let row = row_bounds(&mut app, dialog, 0);
+                let button = delete_bounds(&mut app, 0);
+                assert!(
+                    row.contains(button.min) && row.contains(button.max),
+                    "{tree}: {button:?} in {row:?}"
+                );
+                let (text, room) = detail_of(&mut app, dialog, 0);
+                let room = bounds(&app, room);
+                let gap = button.min.x - room.max.x;
+                assert!(
+                    gap >= ROW_GAP * scale - 1.,
+                    "{tree} {linebreak:?} at {scale}: {gap}"
+                );
+                let words = bounds(&app, text);
+                let clip = app.world().get::<CalculatedClip>(text);
+                match linebreak {
+                    LineBreak::NoWrap => {
+                        assert!(words.max.x > button.min.x, "{tree}: the detail is long");
+                        let middle = words.center().y;
+                        let Some(clip) = clip else {
+                            panic!("{tree}: the detail is not cut off")
+                        };
+                        assert!(clip.contains_point(vec2(room.max.x - 1., middle)));
+                        assert!(!clip.contains_point(vec2(room.max.x + 1., middle)));
+                        let line = 38. * scale;
+                        assert!((row.height() - line).abs() <= 1., "{row:?} is one line");
+                    }
+                    _ => {
+                        assert!(words.max.x <= room.max.x + 1., "{words:?} in {room:?}");
+                        assert!(row.height() > 38. * scale + 1., "{row:?} wraps");
+                    }
                 }
             }
         }

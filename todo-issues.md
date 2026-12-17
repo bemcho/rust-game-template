@@ -298,3 +298,17 @@ independence of the two plugins.
   `DialogStyle::delete_place = DeletePlace::OnLitRow`. Whether the stock place should change for every game, or
   `BelowRows` should stop following the pointer once a row was clicked, is the owner's call: the default stays as it
   was, so no game changes without its own walk.
+
+## gt_settings: a click that opens a question and a key in the same frame answer it in that frame
+
+- **What:** `run_dialogs` runs a frame's queued inputs in order, the pointer's first, then the keys'. A click that opens a
+  question (a row's Delete, the stock Delete, a row with `confirm`) and Enter or Space in the same frame answer that
+  question in the same frame. With `AnswerOrder::YesFirst` the answer is yes, so a delete happens without the player
+  having seen the question.
+- **Shows:** by reading the code; both inputs are deliberate, so it needs a click and a key press within one frame
+  (about 16 ms). No test covers it.
+- **Where:** `crates/gt_settings/src/plugin/dialog.rs` (`run_dialogs`, the loop over `DialogInputs`).
+- **Found:** 2026-12-18, the review of `task/gt-dialog-row-delete` at `2b0bc0e6` (finding 3). Older than that branch.
+- **Suggested fix:** if a question must see at most one input per frame, end a dialog's batch once one of its inputs
+  opens a question: drop the dialog's remaining inputs of that frame (`DialogInputs::discard`), so the answer waits for
+  the next frame.

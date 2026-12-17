@@ -3489,6 +3489,11 @@ pub(super) mod tests {
 
     pub(in crate::plugin) fn press_and_release(app: &mut App, position: Vec2) {
         move_to(app, position);
+        click_here(app);
+    }
+
+    /// A left click where the pointer is.
+    pub(in crate::plugin) fn click_here(app: &mut App) {
         mouse(app, MouseButton::Left, ButtonState::Pressed);
         mouse(app, MouseButton::Left, ButtonState::Released);
     }
