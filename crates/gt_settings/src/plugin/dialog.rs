@@ -699,7 +699,9 @@ type DialogInputNode = Or<(
 )>;
 
 /// Judges every primary press on an input of a dialog, before anything else can
-/// turn it away, and makes a button that takes it look held.
+/// turn it away, and makes a button that takes it look held. The press stops at
+/// the first input it reaches, the one the player pressed: a row's Delete stands
+/// inside its row, and a second verdict there would replace the button's.
 fn note_press(
     mut press: On<PointerPress>,
     inputs: Query<(), DialogInputNode>,
@@ -712,6 +714,7 @@ fn note_press(
     if press.button != PointerButton::Primary || !inputs.contains(press.entity) {
         return;
     }
+    press.propagate(false);
     let refused = clicks.judge(&press);
     if refused || settings.is_some() {
         return;
@@ -743,7 +746,6 @@ fn note_press(
                 .map(|(entity, _, _, style)| (entity, style.z)),
         ) == Some(owner)
     {
-        press.propagate(false);
         commands
             .entity(press.entity)
             .insert((Pressed, HeldBy(press.pointer.id)));

@@ -819,6 +819,38 @@ fn a_double_click_on_a_rows_delete_answers_nothing_where_yes_comes() {
     }
 }
 
+/// The press bubbles from a row's Delete to its row, and only the Delete judges it.
+#[test]
+fn a_double_click_asks_nothing_of_a_rows_delete_that_came_under_it() {
+    let content = with_details(deletable(2));
+    // The first click acts on a button of a window that then closes, and one like
+    // it opens in its place: the Delete of its lit row stands under the pointer.
+    let (mut app, closing) = shown_to_a_fast_hand(content.clone(), on_row_style(), 1.);
+    let at = delete_bounds(&mut app, 0).center();
+    press_and_release(&mut app, at);
+    assert_eq!(asking(&app, closing), Some((0, Asked::Delete)));
+    app.world_mut().entity_mut(closing).despawn();
+    let window = app.world_mut().spawn((content, on_row_style())).id();
+    settle(&mut app);
+    let button = delete_bounds(&mut app, 0);
+    assert!(button.contains(at), "{at} on {button:?}");
+
+    press_and_release(&mut app, at);
+    assert!(
+        asking(&app, window).is_none(),
+        "meant for the window that closed"
+    );
+    assert!(chosen(&app).is_empty());
+
+    press_and_release(&mut app, vec2(button.min.x - 40., at.y));
+    assert_eq!(chosen(&app), [DialogChoice::Row(0)]);
+    assert_eq!(asking(&app, window), None);
+
+    wait_out_a_double_click(&mut app);
+    press_and_release(&mut app, at);
+    assert_eq!(asking(&app, window), Some((0, Asked::Delete)));
+}
+
 /// Where every text of the dialog stands, in the order of its entities.
 fn text_places(app: &mut App) -> Vec<Rect> {
     let world = app.world_mut();

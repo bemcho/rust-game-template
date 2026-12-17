@@ -600,7 +600,9 @@ faster per query, and the two can differ in the last bit on the same function
   `PickingSettings::multi_click_interval` and 10 logical pixels apart, from the
   release of one to the press of the next: the press decides, however long it is held
   and wherever it is let go. A `PointerClick` that code triggers without a
-  `PointerPress` always acts. Keys, clicks
+  `PointerPress` always acts. A primary press is judged on the row or button it
+  lands on and goes no further: one on a row's Delete never reaches the row, nor
+  an observer of presses above it. Keys, clicks
   elsewhere and fast clicks on a row that still stands act at once; a row that was
   drawn again, as after a change of the `Dialog`, counts as a new one. Two
   neighbouring rows can be nearer than those 10 pixels (the stock gap is 4): of quick
