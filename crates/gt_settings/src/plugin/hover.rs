@@ -1,5 +1,5 @@
 //! Hovering over the clickable nodes that have no cursor of their own: the
-//! settings screen's tabs and arrows, a dialog's delete button, a game's own
+//! settings screen's tabs and arrows, a dialog's back and delete buttons, a game's own
 //! buttons. A node that wears [`Hoverable`] is lit by the game's painter while
 //! the pointer is over it ([`HoverItem`]), and says [`MenuMove::Hover`] once
 //! when the pointer *moves* onto it.
@@ -11,7 +11,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
 
-use super::dialog::DialogDelete;
+use super::dialog::{DialogBack, DialogDelete};
 use super::screen::Target;
 use super::{MenuMoved, WidgetMoved};
 use crate::dialog::MenuMove;
@@ -182,18 +182,27 @@ fn track_hover(
     });
 }
 
+/// A hoverable, and whether it is a button of the settings screen or of a dialog.
+type HoveredButton = (
+    &'static Hoverable,
+    Has<Target>,
+    Has<DialogBack>,
+    Has<DialogDelete>,
+);
+
 /// On moving, not on entering, as a dialog's rows do: a node drawn under a
 /// resting pointer must not tick. Once per item: the pointer going on over the
 /// same one says nothing.
 fn tick_hover(
     event: On<PointerMove>,
-    hoverables: Query<(&Hoverable, Has<Target>, Has<DialogDelete>)>,
+    hoverables: Query<HoveredButton>,
     widgets: WidgetHover,
     mut item: ResMut<HoverItem>,
     mut moves: MessageWriter<MenuMoved>,
     mut widget_moves: MessageWriter<WidgetMoved>,
 ) {
-    let Ok((&hovered, settings_button, delete_button)) = hoverables.get(event.entity) else {
+    let Ok((&hovered, settings_button, back_button, delete_button)) = hoverables.get(event.entity)
+    else {
         return;
     };
     if !hovered.live {
@@ -207,7 +216,8 @@ fn tick_hover(
     }
     // The Settings and dialog observers queue their widget entries with the
     // other inputs so the menu can check eligibility in Update.
-    if !settings_button && !delete_button && widgets.entered(&event, &mut item) {
+    let queued = settings_button || back_button || delete_button;
+    if !queued && widgets.entered(&event, &mut item) {
         widget_moves.write(WidgetMoved {
             widget: event.entity,
             kind: MenuMove::Hover,

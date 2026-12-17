@@ -306,12 +306,12 @@ faster per query, and the two can differ in the last bit on the same function
 |---|---|
 | Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); optional `PauseMenuPlugin` alongside it; `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogDelete`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle`, `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogBack`, `DialogDelete`, `DialogViewport`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `PauseMenuAction`, `MenuMoved`, `WidgetMoved` |
 | Controls and Game layout | Lists scroll with the wheel and follow keyboard selection. The tab bar, Apply/Back and the note stay fixed. Short lists keep their natural height. Set `ScreenStyle::whole_rows` to snap scrolling to rows. |
-| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
+| Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`with_answers`, `input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `AnswerOrder`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
 
@@ -477,7 +477,7 @@ faster per query, and the two can differ in the last bit on the same function
   your own. `Step` is a key lighting another row (a dialog's other answer too),
   `Hover` the pointer moving onto another row or answer of a dialog or row of
   the settings screen, or onto a tab, a value's arrow, a Reset, a dialog's
-  delete button or any game node that wears `Hoverable` (see below), `Tab` the
+  back or delete button or any game node that wears `Hoverable` (see below), `Tab` the
   settings screen showing another tab, `Confirm` Enter or a click that picked a row,
   answered yes or asked a question, `Back` Escape or a no. It is written by the
   screen's rows and tabs (keys and clicks; a changed value of the selected row
@@ -501,7 +501,7 @@ faster per query, and the two can differ in the last bit on the same function
   (`PointerMove`, not `PointerOver`: a menu drawn again under a resting pointer
   must not take the light from the keys), so one item per list stays lit. The
   items with no cursor (the screen's tabs, arrows and Resets, a dialog's
-  delete button, and a game's own: add `Hoverable { owner, slot, live }` to the
+  back and delete buttons, and a game's own: add `Hoverable { owner, slot, live }` to the
   node; `owner` is the menu, `slot` which item, stable across redraws) are lit
   while `HoverItem::is_over(item)` says so: it is read each frame from picking's
   `HoverMap` (the topmost node only, so a layer above hides what is under it),
@@ -567,10 +567,14 @@ faster per query, and the two can differ in the last bit on the same function
   your own markers go on the same entity. A row with `confirm`
   asks its `Question` before it is picked, one with `delete` on Delete; while a
   question is asked the list holds still and Left and Right choose the answer.
+  The left answer is lit first: yes by default, so a second Enter says yes, or no
+  with `DialogStyle::answers` set to `AnswerOrder::NoFirst`.
   The keys are `menu_keys`: Up and Down step round a column, Left and Right (and
   Up and Down) go along a row of buttons and never wrap, Enter picks, Escape says
   `Back`. The pointer: moving over a row lights it, a primary click picks it and
-  the answer and delete buttons answer and ask. **Only the dialog with the
+  the answer and delete buttons answer and ask. With a word in
+  `DialogStyle::back_button` a button stands left of Delete, also when nothing can
+  be deleted, and a click on it says `Back` as Escape does. **Only the dialog with the
   highest `DialogStyle::z` takes input.** The crate reads the keys and clears
   none; **gate `DialogSystems::Keys`** with a condition taken before `Update`
   (`configure_sets(Update, DialogSystems::Keys.run_if(gt_hud::keys_on_world()))`),
@@ -604,22 +608,36 @@ faster per query, and the two can differ in the last bit on the same function
   `row_text`, with `name` the name in that node and the detail after it, not
   wrapped; `dim` for a disabled row), and the buttons (`buttons`, `button`,
   `button_border`, `button_background`, `button_text`): the question's two
-  `DialogAnswer`s while one is asked, else a `DialogDelete` with the dialog's
-  `delete_button` word while a row has a `delete` question; no button row for a
-  dialog with neither. `heading_font` sets the title and `button_font` sets the
-  answers and Delete. Both fall back to `font`. `name` defaults to `None`, so
+  `DialogAnswer`s while one is asked, else a `DialogBack` with the style's
+  `back_button` word, and a `DialogDelete` with the dialog's `delete_button` word
+  while a row has a `delete` question; no button row for a dialog with none of
+  them. `heading_font` sets the title and `button_font` sets the answers, Back and
+  Delete. Both fall back to `font`. `name` defaults to `None`, so
   only the row name shows. When a row shows detail, `mono_font` sets its ASCII
   digits and falls back to `font`. The labels let the pointer through. The tree
   is rebuilt when the `Dialog`, the question asked or a layout-affecting style
   field changes. Material swaps repaint the live nodes and restore caller
   chrome as overrides are removed. Use `button_raised` for idle buttons,
-  `button_lit` for lit ones and `button_pressed` for held answers or Delete.
+  `button_lit` for lit ones and `button_pressed` for held answers, Back or Delete.
   While a question is open only the focused answer gets the outline.
   The lit row and buttons use `lit_background`. If set, `lit_text` colors lit
   enabled rows and lit buttons, including the row detail.
   While `SettingsOpen` exists the panel is `Hidden` (in `PostUpdate`, so in the
   frame the screen opens and also for a dialog built under it) and the backdrop
   stays. The markers are for your trace and tests.
+  **A list longer than its window.** With a node in `DialogStyle::viewport` (`None`
+  by default) the list of a `Column` dialog scrolls in that node by whole rows, on
+  the code and the sizing rules of the settings screen's `whole_rows`; title, hint
+  and buttons stay. Give the node a height, or bound the panel. It takes the place
+  of the list's `margin`; room for a focus outline is the list's `padding`. The lit
+  row is brought into view after a key or a click, when the `Dialog`, the question
+  or the viewport's size changes, also if the player had scrolled away from it, and
+  never by hovering. As in Settings, Bevy shows the new offset at the next layout.
+  The scrolling node wears `DialogViewport { dialog }`: for a "more below" sign of
+  your own, read its `ComputedNode` after `UiSystems::Layout`. Rows lie below while
+  `content_size().y - size().y - scroll_position.y` is more than one physical pixel
+  (Bevy floors the position). The node is a new entity after each rebuild, so put
+  the sign back on `Added<DialogViewport>`, outside the node, or it scrolls along.
 - **The crate owns every sound's volume**: `BaseVolume` x master x the sound's
   `VolumeChannel` replaces `PlaybackSettings::volume` and `GlobalVolume`. Fade
   by writing `BaseVolume`, not the sink.
