@@ -458,31 +458,85 @@ fn no_further_click_of_a_burst_answers_the_question_that_the_first_one_asked() {
     }
 }
 
-/// A click on the question's yes at `at`, let go now and pressed `held` ago, and a
-/// frame. Made by hand: picking takes the duration from the real clock, which
-/// [`wait`] does not move.
-fn let_go_of_yes(app: &mut App, at: Vec2, held: Duration) {
-    let mut click = click_event(answer_node(app, true), PointerButton::Primary);
+/// A place on the question's yes that is too far from `at` to count as the same.
+fn elsewhere_on_yes(app: &mut App, at: Vec2) -> Vec2 {
+    let yes = answer_bounds(app, true);
+    let to_the_right = at.x < yes.center().x;
+    let x = if to_the_right {
+        yes.max.x - 2.
+    } else {
+        yes.min.x + 2.
+    };
+    let place = vec2(x, at.y);
+    assert!(place.distance(at) > 10., "{at} and {place} on {yes:?}");
+    place
+}
+
+/// A press at `from`, let go at `to` after more than `held`.
+fn press_and_slip(app: &mut App, from: Vec2, held: Duration, to: Vec2) {
+    move_to(app, from);
+    mouse(app, MouseButton::Left, ButtonState::Pressed);
+    wait(app, held);
+    move_to(app, to);
+    mouse(app, MouseButton::Left, ButtonState::Released);
+}
+
+const LONGER_THAN_A_DOUBLE_CLICK: Duration = Duration::from_millis(600);
+
+#[test]
+fn a_second_press_in_time_answers_nothing_however_it_is_let_go() {
+    for (held, slips) in [
+        (LONGER_THAN_A_DOUBLE_CLICK, false),
+        (Duration::ZERO, true),
+        (LONGER_THAN_A_DOUBLE_CLICK, true),
+    ] {
+        let (mut app, dialog, at) = asked_by_a_click(Asked::Delete, 1.);
+        let slipped = elsewhere_on_yes(&mut app, at);
+        let to = if slips { slipped } else { at };
+        press_and_slip(&mut app, at, held, to);
+        assert_eq!(asking(&app, dialog), Some((0, Asked::Delete)), "{held:?}");
+        // The burst goes on from where the button was let go.
+        press_and_release(&mut app, to);
+        assert_eq!(asking(&app, dialog), Some((0, Asked::Delete)), "{held:?}");
+        assert!(chosen(&app).is_empty(), "{held:?}, {slips}");
+
+        wait_out_a_double_click(&mut app);
+        press_and_release(&mut app, to);
+        assert_eq!(chosen(&app), [answered(Asked::Delete, true)]);
+    }
+}
+
+#[test]
+fn a_press_after_the_time_answers_also_when_it_is_held_and_slips() {
+    let (mut app, _, at) = asked_by_a_click(Asked::Delete, 1.);
+    let slipped = elsewhere_on_yes(&mut app, at);
+    wait_out_a_double_click(&mut app);
+    press_and_slip(&mut app, at, LONGER_THAN_A_DOUBLE_CLICK, slipped);
+    assert_eq!(chosen(&app), [answered(Asked::Delete, true)]);
+}
+
+#[test]
+fn a_refused_press_that_slips_off_the_button_refuses_no_later_click() {
+    let (mut app, _, at) = asked_by_a_click(Asked::Delete, 1.);
+    let beside = Vec2::ONE;
+    press_and_slip(&mut app, at, Duration::ZERO, beside);
+    wait_out_a_double_click(&mut app);
+    press_and_slip(&mut app, beside, Duration::ZERO, at);
+    assert!(chosen(&app).is_empty(), "pressed beside the button");
+    press_and_release(&mut app, at);
+    assert_eq!(chosen(&app), [answered(Asked::Delete, true)]);
+}
+
+/// By hand, as picking sends no click without a press.
+#[test]
+fn a_refused_press_refuses_no_click_of_another_pointer() {
+    let (mut app, _, at) = asked_by_a_click(Asked::Delete, 1.);
+    mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+    let mut click = click_event(answer_node(&mut app, true), PointerButton::Primary);
+    click.pointer.id = PointerId::Touch(1);
     click.pointer.position = at;
-    click.duration = held;
     app.world_mut().trigger(click);
     app.update();
-}
-
-#[test]
-fn a_second_press_in_time_answers_nothing_however_late_it_is_let_go() {
-    let (mut app, dialog, at) = asked_by_a_click(Asked::Delete, 1.);
-    wait(&mut app, Duration::from_millis(600));
-    let_go_of_yes(&mut app, at, Duration::from_millis(400));
-    assert_eq!(asking(&app, dialog), Some((0, Asked::Delete)));
-    assert!(chosen(&app).is_empty());
-}
-
-#[test]
-fn a_press_after_the_time_answers_also_when_it_is_held() {
-    let (mut app, _, at) = asked_by_a_click(Asked::Delete, 1.);
-    wait(&mut app, Duration::from_millis(1000));
-    let_go_of_yes(&mut app, at, Duration::from_millis(400));
     assert_eq!(chosen(&app), [answered(Asked::Delete, true)]);
 }
 

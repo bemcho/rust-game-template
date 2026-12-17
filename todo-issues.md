@@ -285,25 +285,6 @@ independence of the two plugins.
 - **Found:** 2026-12-17, the review of Aetherfall's `task/save-games` (finding 4).
 - **Suggested fix:** let `reveal_lit_rows` leave a viewport without a size alone, so that its offset survives the question.
 
-## Roadside: tests that click twice at one place will fail with the next gt_settings
-
-- **What:** for whoever moves Roadside's `gt_settings` to a version with `dialog/clicks.rs`. A dialog now drops a click
-  within 500 ms and 10 px of the last one when it lands on another node. Roadside's test helper
-  (`src/ui/pointer_test.rs`, `click`) clicks always at (0, 0), and its tests let little or no time pass in between.
-- **Shows:** by reading Roadside at `690fc5f`; its pinned `rev` (`3e3948d8`) is older, so nothing fails now. These clicks
-  would be dropped:
-  - `src/ui/menu_trace.rs:713`, `delete_question`: Row 0 right after Delete. This is a golden trace. The same holds for
-    No (`:715`) and Yes (`:717`), a few frames later.
-  - `src/ui/saves.rs:1205`, `only_the_primary_button_picks_a_row_or_a_button`: the empty slot after Delete (`:1199`).
-  - `src/ui/saves.rs:1165`, `a_save_goes_back_to_where_f5_was_pressed`: the second save after the first (`:1157`), if the
-    test runs in under 500 ms.
-  - `src/ui/pause.rs:492`, `clicks_pick_items_as_before`: Cancel after Quit (`:487`), and the clicks after it, under the
-    same condition.
-- **Where:** the rule is in `crates/gt_settings/src/plugin/dialog/clicks.rs`; the tests are in roadside-picnic-overwatch.
-- **Found:** 2026-12-17, the review of `task/gt-dialog-double-click` (finding 4) and its repair (`:715`, `:717`, `pause.rs`).
-- **Suggested fix:** let Roadside's click helper first move `Time<Real>` on by a second without a frame, as
-  `wait_out_a_double_click` does here. Leave the golden fixture alone.
-
 ## gt_settings: the stock Delete below a dialog's list deletes the wrong row for a mouse
 
 - **What:** a dialog's Delete stands below the list by default (`DeletePlace::BelowRows`) and acts on the lit row.
