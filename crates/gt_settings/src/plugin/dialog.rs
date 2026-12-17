@@ -24,7 +24,8 @@ use super::raised::HeldBy;
 use super::screen::stop_pointer_events;
 use super::{HoverItem, MenuMoved, SettingsOpen, WidgetMoved, WidgetSystems};
 use crate::dialog::{
-    AnswerOrder, DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuMove,
+    AnswerOrder, DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState, MenuKey,
+    MenuMove,
 };
 use crate::{Raised, SelectionLook};
 
@@ -74,9 +75,11 @@ impl Plugin for DialogPlugin {
             .add_observer(hover_row)
             .add_observer(hover_answer)
             .add_observer(hover_delete)
+            .add_observer(hover_back)
             .add_observer(click_row)
             .add_observer(click_answer)
             .add_observer(click_delete)
+            .add_observer(click_back)
             .add_observer(note_press);
     }
 }
@@ -177,7 +180,7 @@ pub struct DialogStyle {
     pub font: Option<Handle<Font>>,
     /// The title font. Falls back to the body font when absent.
     pub heading_font: Option<Handle<Font>>,
-    /// The answer and delete button font. Falls back to the body font when absent.
+    /// The answer, back and delete button font. Falls back to the body font when absent.
     pub button_font: Option<Handle<Font>>,
     /// The font for ASCII digits in row details. Falls back to the body font when absent.
     pub mono_font: Option<Handle<Font>>,
@@ -202,16 +205,19 @@ pub struct DialogStyle {
     pub name: Option<Node>,
     /// Which answer of a question stands left and is lit first.
     pub answers: AnswerOrder,
+    /// The word of a button that goes back, as Escape does. It stands left of
+    /// Delete while no question is asked. `None`: no such button.
+    pub back_button: Option<String>,
     /// The row of buttons under the list.
     pub buttons: Node,
-    /// Layout of the answers and Delete. Their idle material is `button_raised`.
+    /// Layout of the answers, Back and Delete. Their idle material is `button_raised`.
     pub button: Node,
     pub button_border: Color,
     pub button_background: Color,
     pub button_text: TextLook,
     pub button_raised: Raised,
     pub button_lit: Raised,
-    /// Held material for either answer and Delete. Empty keeps the unpressed look.
+    /// Held material for either answer, Back and Delete. Empty keeps the unpressed look.
     pub button_pressed: Raised,
     /// Persistent material and ink for enabled selected rows and selected
     /// answers. Takes precedence over lit and pressed materials on those controls.
@@ -330,6 +336,7 @@ impl Default for DialogStyle {
             dim,
             name: None,
             answers: AnswerOrder::default(),
+            back_button: None,
             buttons: Node {
                 justify_content: JustifyContent::Center,
                 column_gap: px(12),
@@ -386,6 +393,12 @@ pub struct DialogAnswer {
     pub yes: bool,
 }
 
+/// The button that goes back.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogBack {
+    pub dialog: Entity,
+}
+
 /// The button that deletes the lit row.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DialogDelete {
@@ -406,6 +419,7 @@ impl DialogInputs {
 enum QueuedInput {
     Menu(DialogInput, Option<Entity>),
     HoverDelete(Entity),
+    HoverBack(Entity),
 }
 
 /// The dialog that has the input: the highest `z`.
@@ -465,6 +479,22 @@ fn hover_delete(
     }
 }
 
+fn hover_back(
+    event: On<PointerMove>,
+    buttons: Query<&DialogBack>,
+    mut inputs: ResMut<DialogInputs>,
+    widgets: WidgetHover,
+    mut hover: ResMut<HoverItem>,
+) {
+    if let Ok(button) = buttons.get(event.entity)
+        && widgets.entered(&event, &mut hover)
+    {
+        inputs
+            .0
+            .push((button.dialog, QueuedInput::HoverBack(event.entity)));
+    }
+}
+
 /// A primary click on a row. It bubbles up from the row and stops there, as the
 /// settings screen's clicks do.
 fn click_row(
@@ -517,8 +547,27 @@ fn click_delete(
     }
 }
 
+/// Back is Escape for the pointer.
+fn click_back(
+    mut click: On<PointerClick>,
+    buttons: Query<&DialogBack>,
+    mut inputs: ResMut<DialogInputs>,
+) {
+    let Ok(button) = buttons.get(click.entity) else {
+        return;
+    };
+    click.propagate(false);
+    if click.button == PointerButton::Primary {
+        let escape = DialogInput::Key(MenuKey::Back);
+        inputs
+            .0
+            .push((button.dialog, QueuedInput::Menu(escape, None)));
+    }
+}
+
 type PressTargets = (
     Option<&'static DialogAnswer>,
+    Option<&'static DialogBack>,
     Option<&'static DialogDelete>,
     Option<&'static CursorHover>,
     Option<&'static super::Hoverable>,
@@ -534,11 +583,12 @@ fn note_press(
     if press.button != PointerButton::Primary || settings.is_some() {
         return;
     }
-    let Ok((answer, delete, cursor_hover, hoverable)) = buttons.get(press.entity) else {
+    let Ok((answer, back, delete, cursor_hover, hoverable)) = buttons.get(press.entity) else {
         return;
     };
     let Some(owner) = answer
         .map(|a| a.dialog)
+        .or_else(|| back.map(|b| b.dialog))
         .or_else(|| delete.map(|d| d.dialog))
     else {
         return;
@@ -623,6 +673,15 @@ fn run_dialogs(
                     && cursor.asking().is_none()
                     && (!style.paints_widgets() || cursor.0.can_delete(&content.rows))
                 {
+                    widgets.write(WidgetMoved {
+                        widget,
+                        kind: MenuMove::Hover,
+                    });
+                }
+                continue;
+            }
+            QueuedInput::HoverBack(widget) => {
+                if widget_active && cursor.asking().is_none() {
                     widgets.write(WidgetMoved {
                         widget,
                         kind: MenuMove::Hover,
@@ -1298,6 +1357,101 @@ pub(super) mod tests {
         hover(&mut app, delete);
         app.update();
         assert_eq!(moves(&mut app), [MenuMove::Hover]);
+    }
+
+    fn drawn_back(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<DialogBack>>()
+            .single(world)
+            .expect("the back button")
+    }
+
+    fn back_style(z: i32) -> DialogStyle {
+        DialogStyle {
+            z,
+            back_button: Some("Back".into()),
+            ..default()
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_back_button_goes_back_as_escape_does() {
+        let mut app = dialog_app();
+        watch_widgets(&mut app);
+        let content = Dialog {
+            rows: rows(2),
+            ..default()
+        };
+        let dialog = app.world_mut().spawn((content, back_style(20))).id();
+        app.update();
+        let back = drawn_back(&mut app);
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            click_with(&mut app, back, button);
+        }
+        app.update();
+        assert!(chosen(&app).is_empty(), "only the primary button clicks");
+
+        let heard = |app: &mut App| {
+            let chosen = std::mem::take(&mut app.world_mut().resource_mut::<Chosen>().0);
+            (chosen, moves(app), widget_moves(app))
+        };
+        tap(&mut app, KeyCode::Escape);
+        let escape = heard(&mut app);
+        click(&mut app, back);
+        app.update();
+        assert_eq!(heard(&mut app), escape);
+        let gone_back = WidgetMoved {
+            widget: dialog,
+            kind: MenuMove::Back,
+        };
+        let expected = (
+            vec![DialogChoice::Back],
+            vec![MenuMove::Back],
+            vec![gone_back],
+        );
+        assert_eq!(escape, expected);
+    }
+
+    #[test]
+    fn the_back_button_lights_and_ticks_once_under_the_pointer() {
+        let mut app = dialog_app();
+        watch_widgets(&mut app);
+        let style = back_style(20);
+        let content = Dialog {
+            rows: rows(2),
+            ..default()
+        };
+        app.world_mut().spawn((content, style.clone()));
+        app.update();
+        let back = drawn_back(&mut app);
+        let colour = |app: &App| app.world().get::<BackgroundColor>(back).unwrap().0;
+        assert_eq!(colour(&app), style.button_background);
+
+        hover(&mut app, back);
+        rest_on(&mut app, Some(back));
+        assert_eq!(colour(&app), style.lit_background);
+        let entry = WidgetMoved {
+            widget: back,
+            kind: MenuMove::Hover,
+        };
+        assert_eq!(moves(&mut app), [MenuMove::Hover]);
+        assert_eq!(widget_moves(&mut app), [entry]);
+        hover(&mut app, back);
+        app.update();
+        assert!(moves(&mut app).is_empty());
+        assert!(widget_moves(&mut app).is_empty());
+        rest_on(&mut app, None);
+        assert_eq!(colour(&app), style.button_background);
+
+        // Under a higher dialog it sends no widget cue and takes no click.
+        spawn_dialog(&mut app, 21, rows(1));
+        app.update();
+        hover(&mut app, back);
+        click(&mut app, back);
+        app.update();
+        assert!(widget_moves(&mut app).is_empty());
+        assert!(chosen(&app).is_empty());
     }
 
     /// The hover map says the pointer rests on `entity` (or on nothing).

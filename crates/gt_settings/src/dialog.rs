@@ -128,7 +128,7 @@ pub enum DialogChoice {
     Row(usize),
     /// A question was answered (a no too), and is closed.
     Answer { row: usize, asked: Asked, yes: bool },
-    /// Escape, with no question waiting.
+    /// Escape or the back button, with no question waiting.
     Back,
 }
 

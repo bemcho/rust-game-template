@@ -11,8 +11,8 @@ use super::super::raised::{
 };
 use super::top_dialog;
 use super::{
-    Dialog, DialogAnswer, DialogCursor, DialogDelete, DialogHint, DialogPanel, DialogRowNode,
-    DialogStyle, DialogTitle, TextLook,
+    Dialog, DialogAnswer, DialogBack, DialogCursor, DialogDelete, DialogHint, DialogPanel,
+    DialogRowNode, DialogStyle, DialogTitle, TextLook,
 };
 use crate::Raised;
 use crate::dialog::{Asked, DialogDirection, DialogRow, Question};
@@ -227,8 +227,12 @@ fn spawn_row_texts(line: &mut ChildSpawnerCommands, row: &DialogRow, style: &Dia
         });
 }
 
+/// Rows count their hover slots up from 3.
+const BACK_SLOT: u32 = u32::MAX;
+
 /// The buttons under the list: the question's two answers while one is asked,
-/// else the delete button while a row may be deleted.
+/// else the style's back button, and the delete button while a row may be
+/// deleted.
 fn spawn_buttons(
     panel: &mut ChildSpawnerCommands,
     root: Entity,
@@ -240,7 +244,7 @@ fn spawn_buttons(
         .rows
         .iter()
         .any(|row| row.confirm.is_some() || row.delete.is_some());
-    if dialog.delete_button.is_none() && !asks {
+    if dialog.delete_button.is_none() && style.back_button.is_none() && !asks {
         return;
     }
     panel.spawn(style.buttons.clone()).with_children(|buttons| {
@@ -255,7 +259,13 @@ fn spawn_buttons(
                 let item = CursorHover(Hoverable::new(root, slot));
                 spawn_button(buttons, (answer, item), word, style);
             }
-        } else if let Some(word) = &dialog.delete_button
+            return;
+        }
+        if let Some(word) = &style.back_button {
+            let back = (DialogBack { dialog: root }, Hoverable::new(root, BACK_SLOT));
+            spawn_button(buttons, back, word, style);
+        }
+        if let Some(word) = &dialog.delete_button
             && dialog.rows.iter().any(|row| row.delete.is_some())
         {
             // Hovering lights it: it has no cursor of its own, and the row it
@@ -315,6 +325,7 @@ pub(super) struct DialogWidget {
     entity: Entity,
     row: Option<&'static DialogRowNode>,
     answer: Option<&'static DialogAnswer>,
+    back: Option<&'static DialogBack>,
     delete: Option<&'static DialogDelete>,
     cursor_item: Option<&'static CursorHover>,
     item: Option<&'static Hoverable>,
@@ -328,6 +339,7 @@ impl DialogWidgetItem<'_, '_> {
         self.row
             .map(|row| row.dialog)
             .or_else(|| self.answer.map(|answer| answer.dialog))
+            .or_else(|| self.back.map(|back| back.dialog))
             .or_else(|| self.delete.map(|delete| delete.dialog))
     }
 
@@ -358,7 +370,7 @@ impl DialogWidgetItem<'_, '_> {
             let selected = answer.yes == cursor.yes_lit();
             (selected, live && selected)
         } else {
-            // Stock Delete retains its hover look even when input is blocked.
+            // Stock Back and Delete retain their hover look even when input is blocked.
             let over = item.is_some_and(|item| hover.is_over(item));
             (over && (!style.paints_widgets() || live), false)
         };
@@ -367,8 +379,7 @@ impl DialogWidgetItem<'_, '_> {
             lit,
             selected_look: lit
                 && style.selection.is_some()
-                && self.delete.is_none()
-                && self.row.is_none_or(|row| row_enabled(dialog, row)),
+                && (self.answer.is_some() || self.row.is_some_and(|row| row_enabled(dialog, row))),
             focused,
             hovered: live && item.is_some_and(|item| hover.is_over_widget(item)),
             pressed: live && self.pressed,
@@ -380,7 +391,12 @@ fn row_enabled(dialog: &Dialog, row: &DialogRowNode) -> bool {
     dialog.rows.get(row.row).is_some_and(|row| row.enabled)
 }
 
-type DialogWidgets = Or<(With<DialogRowNode>, With<DialogAnswer>, With<DialogDelete>)>;
+type DialogWidgets = Or<(
+    With<DialogRowNode>,
+    With<DialogAnswer>,
+    With<DialogBack>,
+    With<DialogDelete>,
+)>;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PaintedWidget {
@@ -407,6 +423,7 @@ pub(super) struct WidgetLooks<'w, 's> {
 type WidgetChanges = Or<(
     Added<DialogRowNode>,
     Added<DialogAnswer>,
+    Added<DialogBack>,
     Added<DialogDelete>,
     Changed<Pressed>,
     Changed<InteractionDisabled>,
@@ -1994,6 +2011,68 @@ mod tests {
         assert_eq!(answers(&mut app), [(true, plain), (false, lit)]);
     }
 
+    fn button_words(app: &mut App) -> Vec<String> {
+        let panel = panel(app);
+        let buttons = *children(app, panel).last().expect("the buttons");
+        labels(app, buttons)
+    }
+
+    #[test]
+    fn the_back_button_stands_left_of_delete_or_alone_and_not_beside_a_question() {
+        let mut app = dialog_app();
+        let style = DialogStyle {
+            back_button: Some("back".into()),
+            ..list_style()
+        };
+        let dialog = spawn_with(&mut app, list_dialog(asking_rows()), style);
+        assert_eq!(button_words(&mut app), ["back", "delete"]);
+        tap(&mut app, KeyCode::Delete);
+        assert_eq!(button_words(&mut app), ["yes", "no"]);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(button_words(&mut app), ["back", "delete"]);
+
+        let mut content = app.world_mut().get_mut::<Dialog>(dialog).unwrap();
+        content.rows = rows(2);
+        app.update();
+        assert_eq!(button_words(&mut app), ["back"], "nothing to delete");
+        let mut content = app.world_mut().get_mut::<Dialog>(dialog).unwrap();
+        content.rows.clear();
+        content.delete_button = None;
+        app.update();
+        assert_eq!(button_words(&mut app), ["back"], "an empty list");
+    }
+
+    #[test]
+    fn the_back_button_wears_the_buttons_materials_and_never_the_selection() {
+        let mut app = dialog_app();
+        let style = DialogStyle {
+            back_button: Some("back".into()),
+            button_raised: raised_fixture(6.),
+            button_lit: lit_fixture(),
+            button_pressed: raised_fixture(3.),
+            selection: Some(crate::SelectionLook {
+                raised: raised_fixture(8.),
+                background: Color::srgb(0.7, 0.9, 0.9),
+                text: Color::BLACK,
+            }),
+            ..default()
+        };
+        // The lit row cannot be deleted: that stops Delete, not Back.
+        spawn_with(&mut app, list_dialog(rows(2)), style.clone());
+        let back = all::<DialogBack>(&mut app)[0];
+        let face = lift_face(&app, back);
+        assert_eq!(raised_of(&app, face), look_of(&style.button_raised));
+        super::super::tests::rest_on(&mut app, Some(back));
+        assert_eq!(raised_of(&app, face), look_of(&style.button_lit));
+        press(&mut app, back, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(back).is_some());
+        assert_eq!(raised_of(&app, face), look_of(&style.button_pressed));
+        release(&mut app, back);
+        assert!(app.world().get::<Pressed>(back).is_none());
+        super::super::tests::rest_on(&mut app, None);
+        assert_eq!(raised_of(&app, face), look_of(&style.button_raised));
+    }
+
     #[test]
     fn with_no_first_no_is_drawn_left_and_lit() {
         let mut app = dialog_app();
@@ -2004,9 +2083,7 @@ mod tests {
         let (lit, plain) = (style.lit_background, style.button_background);
         spawn_with(&mut app, list_dialog(asking_rows()), style);
         tap(&mut app, KeyCode::Delete);
-        let panel = panel(&mut app);
-        let buttons = *children(&app, panel).last().expect("the buttons");
-        assert_eq!(labels(&app, buttons), ["no", "yes"]);
+        assert_eq!(button_words(&mut app), ["no", "yes"]);
         let looks = |app: &mut App| {
             [false, true].map(|yes| {
                 let button = answer(app, yes);

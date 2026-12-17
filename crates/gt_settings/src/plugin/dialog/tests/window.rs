@@ -62,3 +62,26 @@ fn the_answers_stand_in_the_styles_order_and_a_click_gives_the_one_it_is_on() {
         }
     }
 }
+
+fn button_bounds<Marker: Component>(app: &mut App) -> Rect {
+    let world = app.world_mut();
+    let button = world
+        .query_filtered::<Entity, With<Marker>>()
+        .single(world)
+        .expect("one such button");
+    bounds(app, button)
+}
+
+#[test]
+fn a_click_on_the_back_button_left_of_delete_goes_back() {
+    let style = DialogStyle {
+        back_button: Some("Back".into()),
+        ..default()
+    };
+    let (mut app, _) = shown(deletable(2), style, 1.);
+    let back = button_bounds::<DialogBack>(&mut app);
+    let delete = button_bounds::<DialogDelete>(&mut app);
+    assert!(back.max.x <= delete.min.x, "{back:?}, {delete:?}");
+    press_and_release(&mut app, back.center());
+    assert_eq!(chosen(&app), [DialogChoice::Back]);
+}

@@ -31,9 +31,9 @@ pub use plugin::{
 };
 #[cfg(feature = "screen")]
 pub use plugin::{
-    Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogDefaults, DialogDelete, DialogHint,
-    DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle, GameRows,
-    HoverItem, HoverPlugin, HoverSystems, Hoverable, Motion, PauseAction, PauseMenu,
+    Dialog, DialogAnswer, DialogBack, DialogChosen, DialogCursor, DialogDefaults, DialogDelete,
+    DialogHint, DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle,
+    GameRows, HoverItem, HoverPlugin, HoverSystems, Hoverable, Motion, PauseAction, PauseMenu,
     PauseMenuAction, PauseMenuPlugin, PausePage, PauseStyles, PauseSystems, PauseTexts, Raised,
     ScreenStyle, ScreenTexts, SelectionLook, TextLook,
 };
