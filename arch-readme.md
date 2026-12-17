@@ -579,7 +579,9 @@ faster per query, and the two can differ in the last bit on the same function
   answers, a dialog that opened over this one), the second half does nothing, and
   neither does a third click. That holds for clicks at most picking's
   `PickingSettings::multi_click_interval` and 10 logical pixels apart, from the
-  release of one to the press of the next, however long that is held. Keys, clicks
+  release of one to the press of the next: the press decides, however long it is held
+  and wherever it is let go. A `PointerClick` that code triggers without a
+  `PointerPress` always acts. Keys, clicks
   elsewhere and fast clicks on a row that still stands act at once; a row that was
   drawn again, as after a change of the `Dialog`, counts as a new one. Two
   neighbouring rows can be nearer than those 10 pixels (the stock gap is 4): of quick

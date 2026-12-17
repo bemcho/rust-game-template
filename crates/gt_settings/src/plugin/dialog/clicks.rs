@@ -3,11 +3,12 @@
 //! something the player never saw: an answer, or a window that opened over the
 //! dialog.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
 use bevy::picking::PickingSettings;
-use bevy::picking::events::Pointer;
+use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
 
 use super::{DialogInputs, QueuedInput};
@@ -28,23 +29,45 @@ pub(super) struct LastClick(Option<QueuedClick>);
 
 struct QueuedClick {
     node: Entity,
+    /// Where and when it was released, or the last further click of the same burst,
+    /// which was dropped.
     position: Vec2,
-    /// When it was released, or the last further click of the same burst, which was dropped.
     at: Duration,
 }
+
+/// The node under each pointer's last press on a dialog, if that press was meant
+/// for what stood there before. The click takes it, and the pointer's next press on
+/// an input of a dialog replaces it.
+#[derive(Resource, Default)]
+pub(super) struct RefusedPresses(HashMap<PointerId, Entity>);
 
 /// Queues the clicks on dialogs, apart from those meant for what stood there before.
 #[derive(SystemParam)]
 pub(super) struct DialogClicks<'w> {
     inputs: ResMut<'w, DialogInputs>,
     last: ResMut<'w, LastClick>,
+    refused: ResMut<'w, RefusedPresses>,
     picking: Res<'w, PickingSettings>,
     /// Runs on while the game is paused, as it is under most dialogs.
     time: Res<'w, Time<Real>>,
 }
 
 impl DialogClicks<'_> {
-    /// Takes `click`, which goes no further, as `input` for `dialog`.
+    /// Decides whether the click that `press` begins is refused, and says so. The
+    /// player aims at the press: how long the button is held then, and where it is
+    /// let go, change nothing.
+    pub(super) fn judge(&mut self, press: &PointerPress) -> bool {
+        let refused = self.meant_for_an_earlier_node(press);
+        if refused {
+            self.refused.0.insert(press.pointer.id, press.entity);
+        } else {
+            self.refused.0.remove(&press.pointer.id);
+        }
+        refused
+    }
+
+    /// Takes `click`, which goes no further, as `input` for `dialog`, unless its press
+    /// was refused. One without a press acts: picking sends none, only code does.
     pub(super) fn queue(
         &mut self,
         click: &mut On<PointerClick>,
@@ -55,38 +78,34 @@ impl DialogClicks<'_> {
         if click.button != PointerButton::Primary {
             return;
         }
+        let position = click.pointer.position;
         let at = self.time.elapsed();
-        if self.meant_for_an_earlier_node(click.entity, &click.pointer, click.duration) {
+        if self.refused.0.remove(&click.pointer.id) == Some(click.entity) {
             // The third of a triple click is measured from this one.
             if let Some(last) = &mut self.last.0 {
+                last.position = position;
                 last.at = at;
             }
             return;
         }
         self.last.0 = Some(QueuedClick {
             node: click.entity,
-            position: click.pointer.position,
+            position,
             at,
         });
         self.inputs.0.push((dialog, QueuedInput::Menu(input, None)));
     }
 
-    /// Whether `node` has taken the place of the one that the first half of this
-    /// double click was made on. A node that still stands may be clicked as fast as
-    /// the player likes. The pointer's id does not count: a finger has a new one at
-    /// each touch. The press decides, `held` ago, so a button held down or a late
-    /// frame does not turn the second half into a click of its own.
-    pub(super) fn meant_for_an_earlier_node(
-        &self,
-        node: Entity,
-        pointer: &Pointer,
-        held: Duration,
-    ) -> bool {
-        let pressed_at = self.time.elapsed().saturating_sub(held);
+    /// Whether the pressed node has taken the place of the one that the first half of
+    /// this double click was made on. A node that still stands may be clicked as fast
+    /// as the player likes. The pointer's id does not count: a finger has a new one at
+    /// each touch. A press counts from the frame that reads it, so a late frame before
+    /// that can still make the second half a click of its own.
+    fn meant_for_an_earlier_node(&self, press: &PointerPress) -> bool {
         self.last.0.as_ref().is_some_and(|last| {
-            last.node != node
-                && last.position.distance(pointer.position) <= SAME_PLACE_PX
-                && pressed_at.saturating_sub(last.at) <= self.picking.multi_click_interval
+            last.node != press.entity
+                && last.position.distance(press.pointer.position) <= SAME_PLACE_PX
+                && self.time.elapsed().saturating_sub(last.at) <= self.picking.multi_click_interval
         })
     }
 }

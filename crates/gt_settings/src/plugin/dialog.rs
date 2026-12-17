@@ -6,7 +6,6 @@ mod clicks;
 mod draw;
 
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 
 use bevy::asset::StrongHandle;
 use bevy::camera::visibility::VisibilitySystems;
@@ -19,7 +18,7 @@ use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
 use bevy::ui::{InteractionDisabled, Pressed, UiGlobalTransform, UiSystems};
 
-use clicks::{DialogClicks, LastClick};
+use clicks::{DialogClicks, LastClick, RefusedPresses};
 use draw::{Drawn, draw_dialogs, hide_dialogs, paint_raised, sample_entrances};
 
 use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
@@ -49,6 +48,7 @@ impl Plugin for DialogPlugin {
             .init_resource::<super::ReduceMotion>()
             .init_resource::<DialogInputs>()
             .init_resource::<LastClick>()
+            .init_resource::<RefusedPresses>()
             .init_resource::<PickingSettings>()
             .configure_sets(
                 Update,
@@ -636,15 +636,29 @@ type PressTargets = (
     Option<&'static super::Hoverable>,
 );
 
+type DialogInputNode = Or<(
+    With<DialogRowNode>,
+    With<DialogAnswer>,
+    With<DialogBack>,
+    With<DialogDelete>,
+)>;
+
+/// Judges every primary press on an input of a dialog, before anything else can
+/// turn it away, and makes a button that takes it look held.
 fn note_press(
     mut press: On<PointerPress>,
+    inputs: Query<(), DialogInputNode>,
     buttons: Query<PressTargets, Without<InteractionDisabled>>,
     dialogs: Query<(Entity, &Dialog, &DialogCursor, &DialogStyle)>,
     settings: Option<Res<SettingsOpen>>,
-    clicks: DialogClicks,
+    mut clicks: DialogClicks,
     mut commands: Commands,
 ) {
-    if press.button != PointerButton::Primary || settings.is_some() {
+    if press.button != PointerButton::Primary || !inputs.contains(press.entity) {
+        return;
+    }
+    let refused = clicks.judge(&press);
+    if refused || settings.is_some() {
         return;
     }
     let Ok((answer, back, delete, cursor_hover, hoverable)) = buttons.get(press.entity) else {
@@ -668,7 +682,6 @@ fn note_press(
         || style.button_pressed != Raised::default())
         && can_delete
         && item.is_some_and(|item| item.live)
-        && !clicks.meant_for_an_earlier_node(press.entity, &press.pointer, Duration::ZERO)
         && top_dialog(
             dialogs
                 .iter()
@@ -846,6 +859,8 @@ fn open_dialogs(
 pub(super) mod tests {
     mod window;
 
+    use std::time::Duration;
+
     use bevy::camera::NormalizedRenderTarget;
     use bevy::picking::backend::HitData;
     use bevy::picking::events::Pointer;
@@ -998,9 +1013,8 @@ pub(super) mod tests {
         }
     }
 
-    /// A single click on `entity`; no frame runs.
+    /// A click on `entity` without a press, which always acts; no frame runs.
     fn click_with(app: &mut App, entity: Entity, button: PointerButton) {
-        wait_out_a_double_click(app);
         app.world_mut().trigger(click_event(entity, button));
     }
 
