@@ -262,3 +262,13 @@ independence of the two plugins.
 - **Suggested fix:** let `go` step to the next enabled row, and stay where it is when there is none. `fit` should then also leave
   a row that was disabled under the cursor. Or light a disabled row with an outline only. Check the dialogs whose disabled rows
   carry a detail text the player has to reach to read.
+
+## gt_settings: at UI scale 1.25 a key step can scroll a list one row too far
+
+- **What:** with 38 px rows and 12 px gaps, pixel rounding can make a row that just fits count as 1 px too tall, so the
+  list scrolls on to the next row. The lit row is still whole.
+- **Shows:** by reading the code. At UI scale 1.25, a key step onto the last row that fits.
+- **Where:** `crates/gt_settings/src/plugin/row_scroll.rs` (`RowScroll::offset`, the `visible` check, about line 67).
+  The settings screen and the dialogs both use it; Settings behaves like this already at `99b13586`.
+- **Found:** 2026-12-17, the review of `17810a1`.
+- **Suggested fix:** compare in physical pixels with 1 px of tolerance.
