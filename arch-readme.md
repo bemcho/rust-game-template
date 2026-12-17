@@ -591,7 +591,7 @@ faster per query, and the two can differ in the last bit on the same function
   to it and cuts off a detail wider than the room the row has left, in a flat row
   and in one lifted by a `selection` or a moving `motion` alike (the lifted face
   of a row with a Delete may shrink below its words); a panel without a set width
-  first widens for the detail, as far as its bounds allow. `detail_linebreak` (`NoWrap` by
+  first widens for the detail, as far as its `max_width` allows. `detail_linebreak` (`NoWrap` by
   default) lets a detail wrap instead, and a `name` node with `flex_shrink: 0.0`
   keeps the names lined up. No Delete stands below the list then, and with no
   `back_button` the row of buttons below is drawn only while a question is asked.

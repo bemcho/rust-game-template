@@ -923,6 +923,9 @@ fn the_longest_detail_never_touches_the_button() {
                 };
                 style.panel.width = px(560);
                 let (mut app, dialog) = shown(content, style, scale);
+                let drawn = drawn_row(&mut app, dialog, 0);
+                let lifted = parts_holder(&app, drawn) != drawn;
+                assert_eq!(lifted, tree == "lifted", "{tree}: the tree it claims");
                 let row = row_bounds(&mut app, dialog, 0);
                 let button = delete_bounds(&mut app, 0);
                 assert!(
