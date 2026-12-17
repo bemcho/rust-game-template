@@ -2,10 +2,12 @@
 
 use bevy::input::ButtonState;
 use bevy::time::TimeUpdateStrategy;
+use bevy::window::PrimaryWindow;
 
 use super::*;
+use crate::plugin::raised::tests::raised_fixture;
 use crate::plugin::screen::tests::{
-    bounds, move_to, pointer_app_with, press_and_release, tap, trackpad,
+    bounds, mouse, move_to, pointer_app_with, press_and_release, tap, trackpad,
 };
 use crate::plugin::tests::key;
 
@@ -34,13 +36,17 @@ fn deletable(count: usize) -> Dialog {
     }
 }
 
-fn answer_bounds(app: &mut App, yes: bool) -> Rect {
+fn answer_node(app: &mut App, yes: bool) -> Entity {
     let world = app.world_mut();
-    let answer = world
+    world
         .query::<(Entity, &DialogAnswer)>()
         .iter(world)
         .find_map(|(entity, answer)| (answer.yes == yes).then_some(entity))
-        .expect("an answer");
+        .expect("an answer")
+}
+
+fn answer_bounds(app: &mut App, yes: bool) -> Rect {
+    let answer = answer_node(app, yes);
     bounds(app, answer)
 }
 
@@ -361,4 +367,157 @@ fn a_panel_that_scales_up_as_it_opens_does_not_scroll_to_a_row_that_fits() {
         }
         assert_lit_whole(&mut app, dialog, 4);
     }
+}
+
+/// [`shown`], with a clock that moves by frames and [`wait`] alone, and collectors
+/// of the cues and of the clicks that reach the window.
+fn shown_to_a_fast_hand(dialog: Dialog, style: DialogStyle, scale: f32) -> (App, Entity) {
+    let (mut app, dialog) = shown(dialog, style, scale);
+    let frame = Duration::from_millis(20);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(frame))
+        .init_resource::<Moves>()
+        .init_resource::<Heard>()
+        .add_systems(Update, collect_moves.after(DialogSystems::Input));
+    let window = the_one::<PrimaryWindow>(&mut app);
+    app.world_mut()
+        .entity_mut(window)
+        .observe(|_: On<PointerClick>, mut heard: ResMut<Heard>| heard.0 += 1);
+    (app, dialog)
+}
+
+fn asking(app: &App, dialog: Entity) -> Option<(usize, Asked)> {
+    let cursor = app.world().get::<DialogCursor>(dialog);
+    cursor.expect("a dialog").asking()
+}
+
+/// A dialog that one click made ask its question, and the place of that click: the
+/// question's yes stands there now.
+fn asked_by_a_click(asked: Asked, scale: f32) -> (App, Entity, Vec2) {
+    let mut content = deletable(1);
+    content.rows[0].confirm = Some(question());
+    if asked == Asked::Pick {
+        // The question's one line makes the panel shrink by five, which brings the
+        // answers up to where the row was.
+        content.hint = "1\n2\n3\n4\n5\n6".into();
+    }
+    let style = DialogStyle {
+        hint_under_title: true,
+        ..default()
+    };
+    let (mut app, dialog) = shown_to_a_fast_hand(content, style, scale);
+    let (opener, input) = match asked {
+        Asked::Pick => (KeyCode::Enter, row_bounds(&mut app, dialog, 0)),
+        Asked::Delete => (KeyCode::Delete, bounds_of::<DialogDelete>(&mut app)),
+    };
+    tap(&mut app, opener);
+    let shared = input.intersect(answer_bounds(&mut app, true));
+    assert!(shared.size().min_element() > 10., "{asked:?}: {shared:?}");
+    tap(&mut app, KeyCode::Escape);
+    app.world_mut().resource_mut::<Chosen>().0.clear();
+
+    let at = shared.center();
+    press_and_release(&mut app, at);
+    assert_eq!(asking(&app, dialog), Some((0, asked)));
+    assert!(answer_bounds(&mut app, true).contains(at));
+    moves(&mut app);
+    (app, dialog, at)
+}
+
+fn answered(asked: Asked, yes: bool) -> DialogChoice {
+    DialogChoice::Answer { row: 0, asked, yes }
+}
+
+#[test]
+fn no_further_click_of_a_burst_answers_the_question_that_the_first_one_asked() {
+    for scale in [1., 2.] {
+        for asked in [Asked::Delete, Asked::Pick] {
+            let (mut app, dialog, at) = asked_by_a_click(asked, scale);
+            // Each soon after the one before it, the later two long after the first.
+            for slip in [Vec2::ZERO, vec2(4., 4.), vec2(-4., 0.)] {
+                wait(&mut app, Duration::from_millis(400));
+                press_and_release(&mut app, at + slip);
+                assert_eq!(asking(&app, dialog), Some((0, asked)), "{slip}");
+                assert!(chosen(&app).is_empty(), "{slip}");
+                assert!(moves(&mut app).is_empty(), "a cue, {slip}");
+            }
+            assert_eq!(app.world().resource::<Heard>().0, 0, "behind the dialog");
+
+            wait_out_a_double_click(&mut app);
+            press_and_release(&mut app, at);
+            assert_eq!(chosen(&app), [answered(asked, true)]);
+        }
+    }
+}
+
+#[test]
+fn right_after_a_double_click_another_button_and_a_key_answer() {
+    for scale in [1., 2.] {
+        for asked in [Asked::Delete, Asked::Pick] {
+            let (mut app, _, at) = asked_by_a_click(asked, scale);
+            press_and_release(&mut app, at);
+            let no = answer_bounds(&mut app, false).center();
+            press_and_release(&mut app, no);
+            assert_eq!(chosen(&app), [answered(asked, false)]);
+
+            let (mut app, _, at) = asked_by_a_click(asked, scale);
+            press_and_release(&mut app, at);
+            tap(&mut app, KeyCode::Enter);
+            assert_eq!(chosen(&app), [answered(asked, true)]);
+        }
+    }
+}
+
+#[test]
+fn a_double_click_on_a_menu_picks_nothing_in_the_window_that_opens_over_it() {
+    for scale in [1., 2.] {
+        let style = DialogStyle::default();
+        let over = DialogStyle {
+            z: style.z + 1,
+            ..default()
+        };
+        let (mut app, menu) = shown_to_a_fast_hand(deletable(2), style, scale);
+        let at = row_bounds(&mut app, menu, 1).center();
+        press_and_release(&mut app, at);
+        assert_eq!(chosen(&app), [DialogChoice::Row(1)]);
+
+        let window = app.world_mut().spawn((deletable(2), over)).id();
+        settle(&mut app);
+        assert!(row_bounds(&mut app, window, 1).contains(at));
+        for _ in 0..2 {
+            press_and_release(&mut app, at);
+            assert_eq!(chosen(&app), [DialogChoice::Row(1)]);
+        }
+
+        wait_out_a_double_click(&mut app);
+        press_and_release(&mut app, at);
+        assert_eq!(chosen(&app), [DialogChoice::Row(1), DialogChoice::Row(1)]);
+    }
+}
+
+#[test]
+fn a_row_that_still_stands_is_picked_as_fast_as_it_is_clicked() {
+    let (mut app, dialog) = shown_to_a_fast_hand(deletable(2), DialogStyle::default(), 1.);
+    let at = row_bounds(&mut app, dialog, 1).center();
+    for clicks in 1..=3 {
+        press_and_release(&mut app, at);
+        assert_eq!(chosen(&app), vec![DialogChoice::Row(1); clicks]);
+    }
+}
+
+#[test]
+fn an_answer_does_not_look_held_under_a_press_that_will_not_give_it() {
+    let (mut app, dialog, _) = asked_by_a_click(Asked::Delete, 1.);
+    let mut style = app.world_mut().get_mut::<DialogStyle>(dialog).unwrap();
+    style.button_pressed = raised_fixture(3.);
+    app.update();
+    let yes = answer_node(&mut app, true);
+    let press_looks_held = |app: &mut App| {
+        mouse(app, MouseButton::Left, ButtonState::Pressed);
+        let held = app.world().get::<Pressed>(yes).is_some();
+        mouse(app, MouseButton::Left, ButtonState::Released);
+        held
+    };
+    assert!(!press_looks_held(&mut app));
+    wait_out_a_double_click(&mut app);
+    assert!(press_looks_held(&mut app));
 }

@@ -2,6 +2,7 @@
 //! They read the menu keys and the pointer and say what was chosen; the game
 //! acts on it.
 
+mod clicks;
 mod draw;
 
 use std::sync::{Arc, LazyLock};
@@ -12,10 +13,12 @@ use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::schedule::common_conditions::any_with_component;
 use bevy::ecs::world::DeferredWorld;
 use bevy::input::mouse::MouseScrollPixelsPerLine;
+use bevy::picking::PickingSettings;
 use bevy::prelude::*;
 use bevy::text::{FontSize, TextLayout};
 use bevy::ui::{InteractionDisabled, Pressed, UiGlobalTransform, UiSystems};
 
+use clicks::{DialogClicks, LastClick};
 use draw::{Drawn, draw_dialogs, hide_dialogs, paint_raised, sample_entrances};
 
 use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
@@ -44,6 +47,8 @@ impl Plugin for DialogPlugin {
             .init_resource::<DialogDefaults>()
             .init_resource::<super::ReduceMotion>()
             .init_resource::<DialogInputs>()
+            .init_resource::<LastClick>()
+            .init_resource::<PickingSettings>()
             .configure_sets(
                 Update,
                 (
@@ -533,71 +538,37 @@ fn hover_back(
 
 /// A primary click on a row. It bubbles up from the row and stops there, as the
 /// settings screen's clicks do.
-fn click_row(
-    mut click: On<PointerClick>,
-    rows: Query<&DialogRowNode>,
-    mut inputs: ResMut<DialogInputs>,
-) {
-    let Ok(row) = rows.get(click.entity) else {
-        return;
-    };
-    click.propagate(false);
-    if click.button == PointerButton::Primary {
-        inputs.0.push((
-            row.dialog,
-            QueuedInput::Menu(DialogInput::Click(row.row), None),
-        ));
+fn click_row(mut click: On<PointerClick>, rows: Query<&DialogRowNode>, mut clicks: DialogClicks) {
+    if let Ok(row) = rows.get(click.entity) {
+        clicks.queue(&mut click, row.dialog, DialogInput::Click(row.row));
     }
 }
 
 fn click_answer(
     mut click: On<PointerClick>,
     answers: Query<&DialogAnswer>,
-    mut inputs: ResMut<DialogInputs>,
+    mut clicks: DialogClicks,
 ) {
-    let Ok(answer) = answers.get(click.entity) else {
-        return;
-    };
-    click.propagate(false);
-    if click.button == PointerButton::Primary {
-        inputs.0.push((
-            answer.dialog,
-            QueuedInput::Menu(DialogInput::Answer(answer.yes), None),
-        ));
+    if let Ok(answer) = answers.get(click.entity) {
+        clicks.queue(&mut click, answer.dialog, DialogInput::Answer(answer.yes));
     }
 }
 
 fn click_delete(
     mut click: On<PointerClick>,
     buttons: Query<&DialogDelete>,
-    mut inputs: ResMut<DialogInputs>,
+    mut clicks: DialogClicks,
 ) {
-    let Ok(button) = buttons.get(click.entity) else {
-        return;
-    };
-    click.propagate(false);
-    if click.button == PointerButton::Primary {
-        inputs
-            .0
-            .push((button.dialog, QueuedInput::Menu(DialogInput::Delete, None)));
+    if let Ok(button) = buttons.get(click.entity) {
+        clicks.queue(&mut click, button.dialog, DialogInput::Delete);
     }
 }
 
 /// Back is Escape for the pointer.
-fn click_back(
-    mut click: On<PointerClick>,
-    buttons: Query<&DialogBack>,
-    mut inputs: ResMut<DialogInputs>,
-) {
-    let Ok(button) = buttons.get(click.entity) else {
-        return;
-    };
-    click.propagate(false);
-    if click.button == PointerButton::Primary {
+fn click_back(mut click: On<PointerClick>, buttons: Query<&DialogBack>, mut clicks: DialogClicks) {
+    if let Ok(button) = buttons.get(click.entity) {
         let escape = DialogInput::Key(MenuKey::Back);
-        inputs
-            .0
-            .push((button.dialog, QueuedInput::Menu(escape, None)));
+        clicks.queue(&mut click, button.dialog, escape);
     }
 }
 
@@ -669,6 +640,7 @@ fn note_press(
     buttons: Query<PressTargets, Without<InteractionDisabled>>,
     dialogs: Query<(Entity, &Dialog, &DialogCursor, &DialogStyle)>,
     settings: Option<Res<SettingsOpen>>,
+    clicks: DialogClicks,
     mut commands: Commands,
 ) {
     if press.button != PointerButton::Primary || settings.is_some() {
@@ -695,6 +667,7 @@ fn note_press(
         || style.button_pressed != Raised::default())
         && can_delete
         && item.is_some_and(|item| item.live)
+        && !clicks.meant_for_an_earlier_node(press.entity, &press.pointer)
         && top_dialog(
             dialogs
                 .iter()
@@ -1002,8 +975,21 @@ pub(super) mod tests {
         HitData::new(Entity::PLACEHOLDER, 0.0, None, None)
     }
 
-    /// A click on `entity`, as picking reports it; no frame runs.
+    /// Moves the clock on; no frame runs.
+    pub(super) fn wait(app: &mut App, time: Duration) {
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(time);
+    }
+
+    /// Waits until the next click is no half of a double click.
+    pub(in crate::plugin) fn wait_out_a_double_click(app: &mut App) {
+        wait(app, 2 * PickingSettings::default().multi_click_interval);
+    }
+
+    /// A single click on `entity`, as picking reports it; no frame runs.
     fn click_with(app: &mut App, entity: Entity, button: PointerButton) {
+        wait_out_a_double_click(app);
         app.world_mut().trigger(PointerClick {
             entity,
             pointer: pointer(),

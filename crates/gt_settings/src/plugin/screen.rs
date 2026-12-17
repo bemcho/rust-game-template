@@ -3475,7 +3475,7 @@ pub(super) mod tests {
     }
 
     /// A mouse button going down or up for a frame, as winit reports it.
-    fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
+    pub(in crate::plugin) fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
         let input = MouseButtonInput {
             button,
             state,

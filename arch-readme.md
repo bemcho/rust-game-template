@@ -574,9 +574,15 @@ faster per query, and the two can differ in the last bit on the same function
   `Back`. The pointer: moving over a row lights it, a primary click picks it and
   the answer and delete buttons answer and ask. With a word in
   `DialogStyle::back_button` a button stands left of Delete, also when nothing can
-  be deleted, and a click on it says `Back` as Escape does. **Only the dialog with the
-  highest `DialogStyle::z` takes input.** The crate reads the keys and clears
-  none; **gate `DialogSystems::Keys`** with a condition taken before `Update`
+  be deleted, and a click on it says `Back` as Escape does. A double click acts
+  once: when its first half changed what stands under the pointer (a question's
+  answers, a dialog that opened over this one), the second half does nothing, and
+  neither does a third click. That holds for clicks at most picking's
+  `PickingSettings::multi_click_interval` and 10 logical pixels apart. Keys, clicks
+  elsewhere and fast clicks on a row that still stands act at once; a row that was
+  drawn again, as after a change of the `Dialog`, counts as a new one. **Only the
+  dialog with the highest `DialogStyle::z` takes input.** The crate reads the keys
+  and clears none; **gate `DialogSystems::Keys`** with a condition taken before `Update`
   (`configure_sets(Update, DialogSystems::Keys.run_if(gt_hud::keys_on_world()))`),
   never with `SettingsOpen`, so the Escape that closes the settings screen does
   not reach the dialog under it. What was chosen comes as `DialogChosen { dialog,

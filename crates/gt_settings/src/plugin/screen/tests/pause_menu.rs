@@ -75,6 +75,7 @@ fn cues(app: &mut App) -> Vec<MenuMove> {
 }
 
 fn click_pause(app: &mut App, menu: Entity, row: usize) {
+    crate::plugin::dialog::tests::wait_out_a_double_click(app);
     let world = app.world_mut();
     let entity = world
         .query::<(Entity, &DialogRowNode)>()
