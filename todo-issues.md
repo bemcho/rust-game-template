@@ -272,3 +272,15 @@ independence of the two plugins.
   The settings screen and the dialogs both use it; Settings behaves like this already at `99b13586`.
 - **Found:** 2026-12-17, the review of `17810a1`.
 - **Suggested fix:** compare in physical pixels with 1 px of tolerance.
+
+## gt_settings: a cancelled question shows the top of a scrolled list for one frame
+
+- **What:** when a question closes, the list is drawn again and shows its top for one frame. The next frame jumps to the lit
+  row.
+- **Shows:** by reading the code: the Load window of Aetherfall's saves at 720x400, a row from the fourth on lit, Delete, then
+  Cancel. Aetherfall gives the viewport `Display::None` while the question is asked. A list that stays drawn keeps its place
+  (`a_question_opens_and_closes_over_a_list_that_stays_where_it_was`).
+- **Where:** `crates/gt_settings/src/plugin/dialog.rs` (`reveal_lit_rows`): a hidden viewport has no size, so the offset
+  becomes 0, and `draw_dialogs` (`dialog/draw.rs`) copies that to the new list. The right offset comes after its first layout.
+- **Found:** 2026-12-17, the review of Aetherfall's `task/save-games` (finding 4).
+- **Suggested fix:** let `reveal_lit_rows` leave a viewport without a size alone, so that its offset survives the question.
