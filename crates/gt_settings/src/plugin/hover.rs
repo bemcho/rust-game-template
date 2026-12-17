@@ -182,12 +182,20 @@ fn track_hover(
     });
 }
 
+/// A hoverable, and whether it is a button of the settings screen or of a dialog.
+type HoveredButton = (
+    &'static Hoverable,
+    Has<Target>,
+    Has<DialogBack>,
+    Has<DialogDelete>,
+);
+
 /// On moving, not on entering, as a dialog's rows do: a node drawn under a
 /// resting pointer must not tick. Once per item: the pointer going on over the
 /// same one says nothing.
 fn tick_hover(
     event: On<PointerMove>,
-    hoverables: Query<(&Hoverable, Has<Target>, Has<DialogBack>, Has<DialogDelete>)>,
+    hoverables: Query<HoveredButton>,
     widgets: WidgetHover,
     mut item: ResMut<HoverItem>,
     mut moves: MessageWriter<MenuMoved>,

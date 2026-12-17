@@ -207,7 +207,9 @@ pub struct DialogStyle {
     /// [`DialogViewport`] wears, needs a height or a panel that bounds it, and
     /// takes the place of the list's `margin`. Give the list, not this node, a
     /// `padding` as room for a focus outline, and size both and the rows so that
-    /// whole rows fit. `None`: every row shows.
+    /// whole rows fit. The list follows inputs, redraws and size changes: a
+    /// [`DialogCursor`] that a game inserts on an open dialog without changing
+    /// the [`Dialog`] is not scrolled into view. `None`: every row shows.
     pub viewport: Option<Node>,
     pub row: Node,
     pub row_border: Color,
