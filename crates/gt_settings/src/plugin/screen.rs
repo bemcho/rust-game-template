@@ -166,6 +166,9 @@ pub struct ScreenStyle {
     pub panel_width: f32,
     /// Between rows, in logical pixels.
     pub row_gap: f32,
+    /// Snap Controls and Game to row tops or the list end. Off by default.
+    /// Size the viewport and column padding to fit whole rows at the bottom too.
+    pub whole_rows: bool,
     pub panel: Color,
     pub panel_border: Color,
     /// In logical pixels.
@@ -222,6 +225,7 @@ impl Default for ScreenStyle {
             font_size: 20.0,
             panel_width: 560.0,
             row_gap: 6.0,
+            whole_rows: false,
             panel: Color::srgba(0.08, 0.08, 0.1, 0.99),
             panel_border: Color::NONE,
             panel_border_width: 0.0,
@@ -345,8 +349,12 @@ struct Screen<A: Send + Sync + 'static> {
     drawn_style: ScreenStyle,
     /// The active tab's scrolling viewport, whose offset survives redraws.
     viewport: Option<(Tab, Entity)>,
-    /// A keyboard input (not mouse hover or wheel) wants its row in view.
+    /// Navigation, activation or capture completion wants its row in view.
     reveal_selected: bool,
+    /// Unsnapped logical pixels, retained across redraws of the same list.
+    wheel_y: f32,
+    wheel_moved: bool,
+    visible_selection: Option<usize>,
     /// Skip the opening press for direct requests. Pause already consumed it last frame.
     just_opened: bool,
     /// False while a layer over the screen holds the input focus.
@@ -542,6 +550,9 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         drawn_style: (*style).clone(),
         viewport: None,
         reveal_selected: false,
+        wheel_y: 0.0,
+        wheel_moved: false,
+        visible_selection: None,
         // Pause chose Settings last update. This update's keys already
         // belong to Settings, before any later pointer movement.
         just_opened: !from_pause,
@@ -1066,7 +1077,7 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
             spawn_tabs(body, &menu.tabs(), tab, &style, hover, scrollable);
             let selected = menu.selected();
             if scrollable {
-                let list = spawn_scrollable_rows(body, rows, selected, &style, hover, offset);
+                let list = spawn_scrollable_rows::<A>(body, rows, selected, &style, hover, offset);
                 viewport = Some((tab, list));
             } else {
                 for (index, row) in rows.into_iter().enumerate() {
@@ -1074,8 +1085,8 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
                 }
             }
         });
-    screen.reveal_selected |=
-        viewport.is_some() && (previous_viewport.is_none() || clearance_changed);
+    screen.reveal_selected |= viewport.is_some()
+        && (previous_viewport.is_none() || (clearance_changed && !style.whole_rows));
     screen.viewport = viewport;
     screen.drawn_rows = Some(drawn);
 }
@@ -1667,7 +1678,7 @@ fn spawn_tabs(
 /// List rows scroll at their natural height. Apply and Back stay outside
 /// the viewport. The same row gap inside and between these columns
 /// preserves the short-list layout.
-fn spawn_scrollable_rows(
+fn spawn_scrollable_rows<A: Send + Sync + 'static>(
     body: &mut ChildSpawnerCommands,
     rows: Vec<Row>,
     selected: usize,
@@ -1693,7 +1704,7 @@ fn spawn_scrollable_rows(
     let mut rows = rows.into_iter().enumerate();
     let viewport = body
         .spawn((viewport, offset, Pickable::default()))
-        .observe(scroll_rows)
+        .observe(scroll_rows::<A>)
         .with_children(|viewport| {
             viewport.spawn(column.clone()).with_children(|list| {
                 for (index, row) in rows.by_ref().take(list_len) {
@@ -1712,8 +1723,9 @@ fn spawn_scrollable_rows(
 
 /// Wheel and trackpad events bubble from the row under the pointer to the
 /// viewport, not from the tabs or footer. Bevy lays out the scroll in pixels.
-fn scroll_rows(
+fn scroll_rows<A: Send + Sync + 'static>(
     mut event: On<PointerScroll>,
+    mut screen: ResMut<Screen<A>>,
     mut viewports: Query<(&ComputedNode, &mut ScrollPosition)>,
     conversion: Res<MouseScrollPixelsPerLine>,
 ) {
@@ -1722,7 +1734,13 @@ fn scroll_rows(
     };
     event.propagate(false);
     let limit = scroll_limit(node);
-    scroll.y = (scroll.y.clamp(0.0, limit) - event.to_pixels(&conversion).y).clamp(0.0, limit);
+    let delta = event.to_pixels(&conversion).y;
+    if screen.drawn_style.whole_rows {
+        screen.wheel_y = (screen.wheel_y - delta).clamp(0.0, limit);
+        screen.wheel_moved = true;
+    } else {
+        scroll.y = (scroll.y.clamp(0.0, limit) - delta).clamp(0.0, limit);
+    }
 }
 
 fn scroll_limit(node: &ComputedNode) -> f32 {
@@ -1765,44 +1783,44 @@ fn val_px(value: Val) -> f32 {
 
 /// After layout the new selected row has its real height and position, even
 /// with a custom font or a note that has changed the available viewport.
-/// Adjust only after an input that selects by key (or clicks a row), so a
-/// wheel turn can browse freely without snapping back to the selected row.
 /// Bevy applies this offset at the next layout.
 fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
     screen: Option<ResMut<Screen<A>>>,
-    mut viewports: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition)>,
-    rows: Query<(Entity, &Target, &ComputedNode, &UiGlobalTransform)>,
-    parents: Query<&ChildOf>,
+    mut viewports: Query<(
+        &ComputedNode,
+        &UiGlobalTransform,
+        &Children,
+        &mut ScrollPosition,
+    )>,
+    children: Query<&Children>,
+    layout: Query<(&ComputedNode, &UiGlobalTransform)>,
 ) {
     let Some(mut screen) = screen else {
         return;
     };
-    let reveal = std::mem::take(&mut screen.reveal_selected);
     let Some((_, viewport)) = screen.viewport else {
+        screen.reveal_selected = false;
         return;
     };
-    let Ok((node, transform, mut scroll)) = viewports.get_mut(viewport) else {
+    let Ok((node, transform, column, mut scroll)) = viewports.get_mut(viewport) else {
         return;
     };
     // A resize can shrink the scroll range; do not leave a stale offset.
     let limit = scroll_limit(node);
     let clamped = scroll.y.clamp(0.0, limit);
-    if scroll.y != clamped {
-        scroll.y = clamped;
-    }
-    if !reveal {
+    let column = column[0];
+    let Ok(rows) = children.get(column) else {
         return;
-    }
-    for (entity, target, row, row_transform) in &rows {
-        if *target != Target::Row(screen.menu.selected()) {
-            continue;
-        }
-        if !parents
-            .iter_ancestors::<ChildOf>(entity)
-            .any(|entity| entity == viewport)
-        {
+    };
+    let offset = if screen.drawn_style.whole_rows {
+        let Ok(column) = layout.get(column) else {
             return;
-        }
+        };
+        whole_row_offset(&mut screen, node, column, rows, &layout, scroll.y)
+    } else if screen.reveal_selected
+        && let Some(&entity) = rows.get(screen.menu.selected())
+        && let Ok((row, row_transform)) = layout.get(entity)
+    {
         let view_top = transform.translation.y - node.size().y / 2.0;
         let view_bottom = transform.translation.y + node.size().y / 2.0;
         let clearance = scroll_clearance(&screen.drawn_style) / node.inverse_scale_factor;
@@ -1815,13 +1833,63 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
         } else {
             (row_bottom - view_bottom).max(0.0)
         };
-        let offset =
-            ((node.scroll_position.y + delta) * node.inverse_scale_factor).clamp(0.0, limit);
-        if scroll.y != offset {
-            scroll.y = offset;
-        }
-        return;
+        ((node.scroll_position.y + delta) * node.inverse_scale_factor).clamp(0.0, limit)
+    } else {
+        clamped
+    };
+    if !screen.drawn_style.whole_rows {
+        screen.wheel_y = offset;
+        screen.visible_selection = None;
     }
+    screen.reveal_selected = false;
+    screen.wheel_moved = false;
+    if scroll.y != offset {
+        scroll.y = offset;
+    }
+}
+
+fn whole_row_offset<A: Copy + Eq + Send + Sync + 'static>(
+    screen: &mut Screen<A>,
+    view: &ComputedNode,
+    (node, transform): (&ComputedNode, &UiGlobalTransform),
+    rows: &[Entity],
+    layout: &Query<(&ComputedNode, &UiGlobalTransform)>,
+    shown: f32,
+) -> f32 {
+    let limit = scroll_limit(view);
+    let padding = node.padding();
+    let origin = transform.translation.y - node.size().y / 2.0 + padding.min_inset.y;
+    let scale = view.inverse_scale_factor;
+    let height = (view.size().y - padding.min_inset.y - padding.max_inset.y) * scale;
+    // The column includes headers, so its child indices match the menu exactly.
+    let bounds = |&entity: &Entity| {
+        let (row, transform) = layout.get(entity).ok()?;
+        let top = transform.translation.y - row.size().y / 2.0 - origin;
+        Some((top * scale, (top + row.size().y) * scale))
+    };
+    let selected = screen.menu.selected();
+    let selection = rows.get(selected).and_then(bounds);
+    let wheeling = screen.wheel_moved && !screen.reveal_selected;
+    let follow = selection.is_some()
+        && (screen.reveal_selected || (!wheeling && screen.visible_selection == Some(selected)));
+    screen.wheel_y = screen.wheel_y.clamp(0.0, limit);
+    let wanted = if wheeling { screen.wheel_y } else { shown };
+    let visible = |y: f32| selection.is_some_and(|(top, bottom)| y <= top && bottom <= y + height);
+    let offset = rows
+        .iter()
+        .filter_map(bounds)
+        .map(|(top, _)| top)
+        .take_while(|&top| top < limit)
+        .chain([limit])
+        .filter(|&y| !follow || visible(y))
+        .min_by(|a, b| (a - wanted).abs().total_cmp(&(b - wanted).abs()))
+        .unwrap_or_else(|| selection.map_or(limit, |(top, _)| top.min(limit)));
+    screen.visible_selection = visible(offset).then_some(selected);
+    // Keep sub-row travel across idle frames, but resume from a navigation or layout correction.
+    if screen.reveal_selected || (!wheeling && offset != shown) {
+        screen.wheel_y = offset;
+    }
+    offset
 }
 
 /// A row: its label, and on the right a value between arrows, or a binding
@@ -3577,6 +3645,250 @@ mod tests {
     fn scroll_y(app: &mut App) -> f32 {
         let viewport = list_viewport(app);
         app.world().get::<ScrollPosition>(viewport).unwrap().y
+    }
+
+    // The game fits five rows (four with a message) and leaves room for the ring.
+    fn fit_rows(
+        screen: Option<Res<Screen<usize>>>,
+        children: Query<&Children>,
+        mut nodes: Query<&mut Node>,
+    ) {
+        let Some(screen) = screen else { return };
+        let Some((tab, viewport)) = screen.viewport else {
+            return;
+        };
+        let message = matches!(&screen.drawn_note, Some(Note::Plain(text)) if !text.is_empty());
+        let mut view = nodes.get_mut(viewport).unwrap();
+        view.height = px(if message { 204 } else { 252 });
+        view.flex_shrink = 0.0;
+        let column = children.get(viewport).unwrap()[0];
+        nodes.get_mut(column).unwrap().padding = UiRect::vertical(px(8));
+        for (i, &row) in children.get(column).unwrap().into_iter().enumerate() {
+            let mut node = nodes.get_mut(row).unwrap();
+            node.height = px(match (tab, i) {
+                (Tab::Controls, 0) => 32,
+                (Tab::Controls, 10) => 44,
+                _ => 36,
+            });
+            node.flex_shrink = 0.0;
+        }
+    }
+
+    fn whole_rows_app(scratch: &Scratch, scale: f32) -> App {
+        let mut raised = raised_fixture(8.);
+        raised.shadows[0].blur_radius = px(22);
+        let style = ScreenStyle {
+            whole_rows: true,
+            row_gap: 12.,
+            focus_outline: Some(Outline::new(px(2), px(3), Color::WHITE)),
+            selection: Some(SelectionLook {
+                raised,
+                background: Color::WHITE,
+                text: Color::BLACK,
+            }),
+            ..default()
+        };
+        let mut plugin = SettingsPlugin::new("test-game")
+            .file(scratch.file())
+            .screen(style);
+        let keys = [
+            KeyCode::KeyA,
+            KeyCode::KeyB,
+            KeyCode::KeyC,
+            KeyCode::KeyD,
+            KeyCode::KeyE,
+            KeyCode::KeyF,
+            KeyCode::KeyG,
+            KeyCode::KeyH,
+            KeyCode::KeyI,
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            plugin = plugin.action_in("Group", &format!("action.{i}"), i, Binding::Key(key));
+        }
+        let mut app = pointer_app_with(plugin, uvec2(2560, 1800));
+        app.insert_resource(UiScale(scale))
+            .add_systems(PostUpdate, fit_rows.before(UiSystems::Layout));
+        for i in 0..10 {
+            let mut row = game_row();
+            row.key = format!("mode.{i}");
+            app.world_mut()
+                .resource_mut::<GameRows>()
+                .register_game_row(row)
+                .unwrap();
+        }
+        open(&mut app);
+        let tab = centre(&mut app, Target::Tab(Tab::Controls));
+        press_and_release(&mut app, tab);
+        app.update();
+        app
+    }
+
+    fn assert_whole(app: &mut App, index: usize) {
+        assert_eq!(
+            app.world().resource::<Screen<usize>>().menu.selected(),
+            index
+        );
+        let viewport = list_viewport(app);
+        let view = bounds(app, viewport);
+        let row = button_bounds(app, Target::Row(index));
+        let padding = 8. * app.world().resource::<UiScale>().0;
+        assert!(
+            row.min.y >= view.min.y + padding && row.max.y <= view.max.y - padding,
+            "row {index} {row:?} outside {view:?} with padding {padding}"
+        );
+    }
+
+    #[test]
+    fn whole_rows_keys_move_once_and_reselecting_controls_reveals_the_first_binding() {
+        let scratch = Scratch::new("whole_rows_keys");
+        for scale in [1., 2.] {
+            let mut app = whole_rows_app(&scratch, scale);
+            for (key, index) in (2..=10)
+                .map(|i| (KeyCode::ArrowDown, i))
+                .chain((1..10).rev().map(|i| (KeyCode::ArrowUp, i)))
+            {
+                let before = scroll_y(&mut app);
+                tap(&mut app, key);
+                assert_whole(&mut app, index);
+                let after = scroll_y(&mut app);
+                assert!((after - before).abs() <= 48.);
+                assert!(after == 0. || (after - 44.) % 48. == 0.);
+                let viewport = list_viewport(&mut app);
+                let changed = |app: &mut App| {
+                    let world = app.world_mut();
+                    world
+                        .query::<Ref<ScrollPosition>>()
+                        .get(world, viewport)
+                        .unwrap()
+                        .last_changed()
+                };
+                let tick = changed(&mut app);
+                app.update();
+                app.update();
+                assert_eq!(changed(&mut app), tick);
+                assert_whole(&mut app, index);
+            }
+            for _ in 0..9 {
+                tap(&mut app, KeyCode::ArrowDown);
+            }
+            let tab = centre(&mut app, Target::Tab(Tab::Controls));
+            press_and_release(&mut app, tab);
+            tap(&mut app, KeyCode::Enter);
+            assert_whole(&mut app, 1);
+            assert!(app.world().resource::<Screen<usize>>().capture.is_some());
+        }
+    }
+
+    #[test]
+    fn whole_rows_click_and_hover_then_enter_keep_the_last_visible_binding() {
+        let scratch = Scratch::new("whole_rows_capture");
+        for scale in [1., 2.] {
+            let mut app = whole_rows_app(&scratch, scale);
+            let last = centre(&mut app, Target::Row(4));
+            press_and_release(&mut app, last);
+            app.update();
+            assert_whole(&mut app, 4);
+            assert_eq!(scroll_y(&mut app), 44.);
+            tap(&mut app, KeyCode::Escape);
+            tap(&mut app, KeyCode::ArrowUp);
+            let last = centre(&mut app, Target::Row(5));
+            move_to(&mut app, last);
+            assert_whole(&mut app, 5);
+            tap(&mut app, KeyCode::Enter);
+            assert_whole(&mut app, 5);
+            assert_eq!(scroll_y(&mut app), 92.);
+        }
+    }
+
+    fn trackpad(app: &mut App, y: f32) {
+        let window = primary_window(app);
+        send(
+            app,
+            WindowEvent::MouseWheel(MouseWheel {
+                unit: MouseScrollUnit::Pixel,
+                x: 0.,
+                y,
+                window,
+                phase: TouchPhase::Moved,
+            }),
+        );
+    }
+
+    #[test]
+    fn whole_rows_accumulate_and_reverse_at_both_ends_under_a_resting_pointer() {
+        let scratch = Scratch::new("whole_rows_trackpad");
+        for scale in [1., 2.] {
+            let mut app = whole_rows_app(&scratch, scale);
+            let at = centre(&mut app, Target::Row(2));
+            move_to(&mut app, at);
+            assert_whole(&mut app, 2);
+            for (direction, end) in [(1., 0.), (-1., 284.)] {
+                for delta in [-20., 20., -10.] {
+                    trackpad(&mut app, direction * delta);
+                }
+                assert_eq!(scroll_y(&mut app), end);
+                app.update();
+                trackpad(&mut app, direction * -16.);
+                assert_ne!(scroll_y(&mut app), end);
+                scroll(&mut app, -100.);
+                app.update();
+                assert_eq!(scroll_y(&mut app), 284.);
+                assert_eq!(app.world().resource::<Screen<usize>>().menu.selected(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn whole_rows_resize_during_capture_follows_only_a_visible_selection() {
+        let scratch = Scratch::new("whole_rows_resize");
+        for scale in [1., 2.] {
+            let mut app = whole_rows_app(&scratch, scale);
+            let message = |app: &mut App, text: &str| {
+                app.world_mut()
+                    .resource_mut::<ScreenStyle>()
+                    .texts
+                    .press_a_key = text.into();
+                app.update();
+                app.update();
+            };
+            message(&mut app, "");
+            let last = centre(&mut app, Target::Row(4));
+            press_and_release(&mut app, last);
+            assert_eq!(scroll_y(&mut app), 0.);
+            message(&mut app, "Press a key");
+            assert_whole(&mut app, 4);
+            assert_eq!(scroll_y(&mut app), 44.);
+            let viewport = list_viewport(&mut app);
+            let at = bounds(&app, viewport).center();
+            move_to(&mut app, at);
+            trackpad(&mut app, -192.);
+            app.update();
+            assert_eq!(scroll_y(&mut app), 236.);
+            for text in ["", "Waiting", ""] {
+                message(&mut app, text);
+                assert_eq!(scroll_y(&mut app), 236.);
+            }
+            tap(&mut app, KeyCode::Escape);
+            assert_whole(&mut app, 4);
+            tap(&mut app, KeyCode::Tab);
+            assert_whole(&mut app, 0);
+            assert_eq!(scroll_y(&mut app), 0.);
+            for _ in 0..5 {
+                tap(&mut app, KeyCode::ArrowDown);
+            }
+            assert_whole(&mut app, 5);
+            assert_eq!(scroll_y(&mut app), 48.);
+            for _ in 0..4 {
+                tap(&mut app, KeyCode::ArrowDown);
+            }
+            assert_whole(&mut app, 9);
+            app.world_mut().resource_mut::<ScreenStyle>().row_gap = 16.;
+            app.update();
+            app.update();
+            assert_whole(&mut app, 9);
+            // The new end is between row tops and is the smallest possible move.
+            assert_eq!(scroll_y(&mut app), 268.);
+        }
     }
 
     #[test]
