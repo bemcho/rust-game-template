@@ -353,6 +353,7 @@ struct Screen<A: Send + Sync + 'static> {
     reveal_selected: bool,
     /// Unsnapped logical pixels, retained across redraws of the same list.
     wheel_y: f32,
+    wheel_moved: bool,
     visible_selection: Option<usize>,
     /// Skip the opening press for direct requests. Pause already consumed it last frame.
     just_opened: bool,
@@ -550,6 +551,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         viewport: None,
         reveal_selected: false,
         wheel_y: 0.0,
+        wheel_moved: false,
         visible_selection: None,
         // Pause chose Settings last update. This update's keys already
         // belong to Settings, before any later pointer movement.
@@ -1739,6 +1741,7 @@ fn scroll_rows<A: Send + Sync + 'static>(
     let delta = event.to_pixels(&conversion).y;
     if screen.drawn_style.whole_rows {
         screen.wheel_y = (screen.wheel_y - delta).clamp(0.0, limit);
+        screen.wheel_moved |= delta != 0.0;
     } else {
         scroll.y = (scroll.y.clamp(0.0, limit) - delta).clamp(0.0, limit);
     }
@@ -1801,6 +1804,7 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
     };
     let Some((_, viewport)) = screen.viewport else {
         screen.reveal_selected = false;
+        screen.wheel_moved = false;
         return;
     };
     let Ok((node, transform, column, mut scroll)) = viewports.get_mut(viewport) else {
@@ -1843,6 +1847,7 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
         screen.visible_selection = None;
     }
     screen.reveal_selected = false;
+    screen.wheel_moved = false;
     if scroll.y != offset {
         scroll.y = offset;
     }
@@ -1887,7 +1892,7 @@ fn whole_row_offset<A: Copy + Eq + Send + Sync + 'static>(
     };
     // Compare both positions in the new layout so a shifted row is not a wheel step.
     let stop = nearest(wanted, false);
-    let moved = wanted != shown && stop != nearest(shown, false);
+    let moved = screen.wheel_moved && wanted != shown && stop != nearest(shown, false);
     let follow = screen.reveal_selected || (!moved && screen.visible_selection == Some(selected));
     let offset = if follow && selection.is_some() && !visible(stop) {
         nearest(wanted, true)
@@ -3902,6 +3907,40 @@ mod tests {
                 assert_eq!(scroll_y(&mut app), 284.);
                 assert_eq!(app.world().resource::<Screen<usize>>().menu.selected(), 2);
             }
+        }
+    }
+
+    #[test]
+    fn whole_rows_keep_the_last_row_visible_when_resizing_after_a_small_scroll() {
+        let scratch = Scratch::new("whole_rows_resize_after_scroll");
+        for scale in [1., 2.] {
+            let mut app = whole_rows_app(&scratch, scale);
+            let first = centre(&mut app, Target::Row(1));
+            move_to(&mut app, first);
+            for _ in 1..10 {
+                tap(&mut app, KeyCode::ArrowDown);
+            }
+            let viewport = list_viewport(&mut app);
+            app.world_mut()
+                .get_mut::<Node>(viewport)
+                .unwrap()
+                .min_height = px(268);
+            app.update();
+            app.update();
+            assert_whole(&mut app, 10);
+            assert_eq!(scroll_y(&mut app), 268.);
+            trackpad(&mut app, 15.);
+            assert_eq!(app.world().resource::<Screen<usize>>().wheel_y, 253.);
+            assert_eq!(scroll_y(&mut app), 268.);
+
+            app.world_mut()
+                .get_mut::<Node>(viewport)
+                .unwrap()
+                .min_height = px(264);
+            app.update();
+            app.update();
+            assert_eq!(scroll_y(&mut app), 272.);
+            assert_whole(&mut app, 10);
         }
     }
 
