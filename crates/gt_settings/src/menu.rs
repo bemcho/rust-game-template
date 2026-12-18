@@ -42,10 +42,11 @@ pub(crate) enum Tab {
     Graphics,
     Controls,
     Game,
+    Custom(usize),
 }
 
 impl Tab {
-    /// All tabs in display order.
+    /// Built-in tabs in display order, followed by custom tabs at runtime.
     pub(crate) const ALL: [Tab; 5] = [
         Tab::Display,
         Tab::Audio,
@@ -142,6 +143,7 @@ pub(crate) struct MenuChoices<'a> {
     pub presets: &'a [String],
     pub display: DisplayChoices,
     pub game_rows: &'a [GameRow],
+    pub game_tab_count: usize,
     pub reduce_motion_row: bool,
 }
 
@@ -234,6 +236,7 @@ pub(crate) struct Menu<A, K> {
     presets: Vec<String>,
     choices: DisplayChoices,
     game_rows: Vec<GameRow>,
+    game_tab_count: usize,
     reduce_motion_row: bool,
     key_text: fn(&K) -> String,
     texts: MenuTexts,
@@ -298,6 +301,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             presets: choices.presets.to_vec(),
             choices: choices.display,
             game_rows: choices.game_rows.to_vec(),
+            game_tab_count: choices.game_tab_count,
             reduce_motion_row: choices.reduce_motion_row,
             key_text,
             texts,
@@ -332,6 +336,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
                 Tab::Game => !self.game_rows.is_empty(),
                 _ => true,
             })
+            .chain((0..self.game_tab_count).map(Tab::Custom))
             .collect()
     }
 
@@ -444,6 +449,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             Tab::Graphics => vec![Item::Preset],
             Tab::Controls => self.control_items(),
             Tab::Game => (0..self.game_rows.len()).map(Item::GameChoice).collect(),
+            Tab::Custom(_) => Vec::new(),
         };
         if self.tab == Tab::Display && self.reduce_motion_row {
             items.push(Item::ReduceMotion);

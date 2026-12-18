@@ -7,6 +7,8 @@ mod audio;
 mod dialog;
 mod display;
 #[cfg(feature = "screen")]
+mod fields;
+#[cfg(feature = "screen")]
 mod hover;
 mod keys;
 mod menu_sound;
@@ -55,6 +57,11 @@ use display::{
 };
 pub use display::{
     KeepDisplay, PendingDisplay, RevertDisplay, SetDisplay, display_choices, startup_window,
+};
+#[cfg(feature = "screen")]
+pub use fields::{
+    ListRow, ListRowPressed, ListRowSpec, ListRowToggled, TextFieldSpec, TextFieldSubmitted,
+    clear_text_field, spawn_list_row, spawn_text_field, text_field_value,
 };
 #[cfg(feature = "screen")]
 pub use hover::{HoverItem, HoverPlugin, HoverSystems, Hoverable};
@@ -117,6 +124,55 @@ pub struct SetPreset(pub usize);
 pub struct SetGameValue {
     pub key: String,
     pub value: String,
+}
+
+/// A Settings tab whose contents the game supplies.
+#[cfg(feature = "screen")]
+pub struct GameTab {
+    /// Unique identifier copied to the corresponding [`GameTabArea`].
+    pub key: String,
+    /// Text on the tab button.
+    pub label: String,
+}
+
+/// Game-filled tabs in registration order, added by [`SettingsPlugin`].
+#[cfg(feature = "screen")]
+#[derive(Resource, Default)]
+pub struct GameTabs(Vec<GameTab>);
+
+#[cfg(feature = "screen")]
+impl GameTabs {
+    /// Append a tab after the built-in tabs the next time Settings opens.
+    ///
+    /// # Errors
+    /// Rejects duplicate or empty keys, keys containing whitespace, `=` or
+    /// `#`, and labels containing no visible text.
+    pub fn register_game_tab(&mut self, tab: GameTab) -> Result<(), String> {
+        let key = &tab.key;
+        if !is_file_key(key) {
+            return Err(format!(
+                "game tab key {key:?} must be nonempty and contain no `=`, `#` or whitespace"
+            ));
+        }
+        if self.0.iter().any(|known| known.key == *key) {
+            return Err(format!("game tab {key:?} is already registered"));
+        }
+        if tab.label.trim().is_empty() {
+            return Err(format!("game tab {key:?} needs a label"));
+        }
+        self.0.push(tab);
+        Ok(())
+    }
+}
+
+/// A column for game-owned children, created once per tab when Settings opens.
+/// Only the selected tab is visible. Children survive redraws and are removed
+/// with the screen. The game manages focus and input inside the column.
+#[cfg(feature = "screen")]
+#[derive(Component)]
+pub struct GameTabArea {
+    /// The registered [`GameTab::key`].
+    pub key: String,
 }
 
 /// The game's Settings rows, in registration order. Added by [`SettingsPlugin`].
@@ -792,8 +848,20 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             );
         #[cfg(feature = "screen")]
         {
-            app.init_resource::<GameRows>();
+            app.init_resource::<GameRows>().init_resource::<GameTabs>();
             if let Some(style) = &self.screen {
+                // Headless settings users can run without UI, picking or focus.
+                if app.is_plugin_added::<bevy::ui::UiPlugin>()
+                    && app.is_plugin_added::<bevy::picking::InteractionPlugin>()
+                    && !app.is_plugin_added::<bevy::ui_widgets::TextInputPlugin>()
+                {
+                    app.init_resource::<bevy::input_focus::InputFocus>()
+                        .add_plugins(bevy::ui_widgets::TextInputPlugin);
+                }
+                app.add_message::<TextFieldSubmitted>()
+                    .add_message::<ListRowToggled>()
+                    .add_message::<ListRowPressed>();
+                fields::add(app);
                 screen::add::<A>(app, style.clone(), self.reduce_motion_row);
             }
         }
