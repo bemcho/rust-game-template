@@ -51,9 +51,14 @@ The doc comments there are the reference; this is the map.
 | Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`), `PipelineBacklogPlugin` |
 | Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`, `log_noun_plural`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityStepped { from, to }`; the `GovernorSystems` set |
 | Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }`, `PipelineBacklog::pending()` |
+| Settings | `gt_gpu::recommended_wgpu_settings()` |
 | Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER`; `WarmUp`, `WarmUpRules` |
 | Flags | `--allow-slow-gpu`, `--target-fps N`, `--gpu-quality N` (pins the level) |
 
+- To reduce the risk of running out of graphics memory on 4 GB cards at the
+  cost of occasional slower loads, pass the returned `WgpuSettings` (32..128 MiB
+  device memory blocks, pipeline statistics off) to `RenderPlugin`, changing
+  individual fields as needed.
 - The check refuses a CPU renderer, or a non-discrete GPU while the machine has
   an NVIDIA device it is not using (read from sysfs, Linux only). Its refusal
   also goes to a desktop dialog: zenity, else kdialog, else `notify-send`.
