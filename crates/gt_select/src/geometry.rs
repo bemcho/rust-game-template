@@ -49,14 +49,15 @@ pub fn pick<K: Copy + Ord>(candidates: impl IntoIterator<Item = (K, f32)>) -> Op
 /// box `min..=max`: 0 when `origin` is inside or on the box.
 ///
 /// `None` when the ray misses the box, the box lies wholly behind `origin`, `direction` is
-/// zero, the box is inverted on some axis, or any input is not finite.
+/// zero, the box is inverted on some axis, any input is not finite, or the entry distance
+/// overflows `f32`: a returned distance is always finite.
 pub fn ray_enters_box(
     origin: [f32; 3],
     direction: [f32; 3],
     min: [f32; 3],
     max: [f32; 3],
 ) -> Option<f32> {
-    if !is_ray_and_box(origin, direction, min, max) {
+    if !is_valid_query(origin, direction, min, max) {
         return None;
     }
     let (mut enter, mut exit) = (0.0_f32, f32::INFINITY);
@@ -65,7 +66,8 @@ pub fn ray_enters_box(
         enter = enter.max(near);
         exit = exit.min(far);
     }
-    (enter <= exit).then_some(enter)
+    // A tiny direction component can overflow both distances to infinity on a miss.
+    (enter <= exit && enter.is_finite()).then_some(enter)
 }
 
 /// The key of the box the ray enters first, by [`ray_enters_box`]; equal distances go to the
@@ -80,7 +82,7 @@ pub fn first_hit<K: Copy + Ord>(
     }))
 }
 
-fn is_ray_and_box(origin: [f32; 3], direction: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
+fn is_valid_query(origin: [f32; 3], direction: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
     [origin, direction, min, max]
         .iter()
         .flatten()
@@ -285,14 +287,48 @@ mod select_geometry {
             ray_enters_box([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
             Some(0.0)
         );
+        // On the +x face, moving along it: x is fixed on the face plane.
+        assert_eq!(
+            ray_enters_box([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], UNIT_MIN, UNIT_MAX),
+            Some(0.0)
+        );
     }
 
     #[test]
     fn a_box_partly_behind_the_origin_is_entered_at_its_face_ahead() {
-        // The box spans x from -1 to 1; the origin at y = 3 sees it partly behind, partly ahead.
+        // The corner (10, 0, -10) is behind the origin: (-1, 0, -10) . (-1, 0, 5) = -49 < 0.
+        // x is inside its slab from 1 to 21, z from -2 to 2, so the ray enters at 1.
+        let (min, max) = ([-10.0, -1.0, -10.0], [10.0, 1.0, 10.0]);
         assert_eq!(
-            ray_enters_box([0.0, 3.0, 0.0], [0.0, -1.0, 0.0], UNIT_MIN, UNIT_MAX),
+            ray_enters_box([11.0, 0.0, 0.0], [-1.0, 0.0, 5.0], min, max),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn a_slanted_ray_misses_beside_a_corner_where_its_slab_spans_do_not_overlap() {
+        // Inside x from 2 to 4, inside y from -1 to 1: never inside both.
+        assert_eq!(
+            ray_enters_box([-3.0, 0.0, 0.0], [1.0, 1.0, 0.0], UNIT_MIN, UNIT_MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn a_slanted_ray_enters_where_the_later_slab_entry_is() {
+        // Inside x from 2 to 4, inside y from 0.5 to 2.5: the x entry at 2 is the later one.
+        assert_eq!(
+            ray_enters_box([-3.0, -1.5, 0.0], [1.0, 1.0, 0.0], UNIT_MIN, UNIT_MAX),
             Some(2.0)
+        );
+    }
+
+    #[test]
+    fn a_miss_whose_distances_overflow_to_infinity_stays_a_miss() {
+        // Both slabs' distances overflow f32 to (inf, inf), so enter <= exit holds on a miss.
+        assert_eq!(
+            ray_enters_box([-5.0, -5.0, 0.0], [1e-40, 1e-41, 0.0], UNIT_MIN, UNIT_MAX),
+            None
         );
     }
 
@@ -318,7 +354,8 @@ mod select_geometry {
 
     #[test]
     fn a_straight_down_ray_on_a_face_plane_beside_the_box_misses() {
-        // Bevy's slab test divides 0 by 0 on the north face plane and reports a hit here.
+        // Bevy's slab test multiplies by the direction's reciprocal: on the north face plane
+        // that is 0 x inf = NaN, which wins its min and reports a hit here.
         let (min, max) = ([0.0, 0.0, 0.0], [10.0, 8.0, 10.0]);
         assert_eq!(
             ray_enters_box([25.0, 50.0, 10.0], [0.0, -1.0, 0.0], min, max),
