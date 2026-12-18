@@ -7,6 +7,8 @@ mod audio;
 mod dialog;
 mod display;
 #[cfg(feature = "screen")]
+mod fields;
+#[cfg(feature = "screen")]
 mod hover;
 mod keys;
 mod menu_sound;
@@ -55,6 +57,11 @@ use display::{
 };
 pub use display::{
     KeepDisplay, PendingDisplay, RevertDisplay, SetDisplay, display_choices, startup_window,
+};
+#[cfg(feature = "screen")]
+pub use fields::{
+    ListRow, ListRowPressed, ListRowSpec, ListRowToggled, TextFieldSpec, TextFieldSubmitted,
+    clear_text_field, spawn_list_row, spawn_text_field, text_field_value,
 };
 #[cfg(feature = "screen")]
 pub use hover::{HoverItem, HoverPlugin, HoverSystems, Hoverable};
@@ -843,6 +850,18 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
         {
             app.init_resource::<GameRows>().init_resource::<GameTabs>();
             if let Some(style) = &self.screen {
+                // Headless settings users can run without UI, picking or focus.
+                if app.is_plugin_added::<bevy::ui::UiPlugin>()
+                    && app.is_plugin_added::<bevy::picking::InteractionPlugin>()
+                    && !app.is_plugin_added::<bevy::ui_widgets::TextInputPlugin>()
+                {
+                    app.init_resource::<bevy::input_focus::InputFocus>()
+                        .add_plugins(bevy::ui_widgets::TextInputPlugin);
+                }
+                app.add_message::<TextFieldSubmitted>()
+                    .add_message::<ListRowToggled>()
+                    .add_message::<ListRowPressed>();
+                fields::add(app);
                 screen::add::<A>(app, style.clone(), self.reduce_motion_row);
             }
         }

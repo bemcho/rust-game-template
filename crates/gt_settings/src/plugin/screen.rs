@@ -467,7 +467,9 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
         .add_observer(close_screen::<A>)
         .add_systems(
             PreUpdate,
-            hold_keys::<A>.before(InputFocusSystems::Dispatch),
+            hold_keys::<A>
+                .after(bevy::picking::PickingSystems::Hover)
+                .before(InputFocusSystems::Dispatch),
         )
         .add_systems(
             Update,
@@ -686,6 +688,8 @@ fn hold_keys<A: Send + Sync + 'static>(
     let (Some(mut screen), Some(mut focus)) = (screen, focus) else {
         return;
     };
+    // Snapshot before dispatch. TextInput clears focus on Escape, but that
+    // press still belongs to the field when run_screen reads the raw keys.
     let layer_over = focus.get().is_some_and(|holder| {
         holder != screen.root && entities.contains_spawned(holder) && !windows.contains(holder)
     });
@@ -1923,6 +1927,24 @@ fn reveal_selected<A: Copy + Eq + Send + Sync + 'static>(
     }
 }
 
+pub(super) fn row_layout(style: &ScreenStyle, button: bool) -> Node {
+    Node {
+        justify_content: if button {
+            JustifyContent::Center
+        } else {
+            JustifyContent::SpaceBetween
+        },
+        ..if button {
+            style.button_node.clone()
+        } else {
+            Node {
+                padding: style.row_padding,
+                ..default()
+            }
+        }
+    }
+}
+
 /// A row: its label, and on the right a value between arrows, or a binding
 /// with its Reset. Standalone buttons are centred; headers are labels alone.
 fn spawn_row(
@@ -1944,21 +1966,7 @@ fn spawn_row(
     }
     let button = matches!(row.kind, RowKind::Button | RowKind::PrimaryButton);
     let (color, band) = row_colors(row.kind == RowKind::PrimaryButton, selected, style);
-    let line = Node {
-        justify_content: if button {
-            JustifyContent::Center
-        } else {
-            JustifyContent::SpaceBetween
-        },
-        ..if button {
-            style.button_node.clone()
-        } else {
-            Node {
-                padding: style.row_padding,
-                ..default()
-            }
-        }
-    };
+    let line = row_layout(style, button);
     let right = Node {
         column_gap: px(style.font_size / 2.0),
         ..default()
@@ -2114,7 +2122,7 @@ fn spawn_click_target(
     }
 }
 
-fn label(
+pub(super) fn label(
     text: impl Into<String>,
     color: Color,
     style: &ScreenStyle,
@@ -2127,7 +2135,7 @@ fn label(
     )
 }
 
-fn text_font(style: &ScreenStyle, role_font: Option<&Handle<Font>>) -> TextFont {
+pub(super) fn text_font(style: &ScreenStyle, role_font: Option<&Handle<Font>>) -> TextFont {
     let mut font = TextFont::from_font_size(style.font_size);
     if let Some(handle) = role_font.or(style.font.as_ref()) {
         font = font.with_font(handle.clone());
@@ -3287,7 +3295,15 @@ pub(super) mod tests {
         assert_eq!(selected_tab(&app), Tab::Custom(1));
     }
 
-    fn open_news(scratch: &Scratch) -> (App, Entity) {
+    pub(in crate::plugin) fn menu_focus(app: &App) -> Focus {
+        app.world().resource::<Screen<TestAction>>().menu.focus()
+    }
+
+    pub(in crate::plugin) fn show_news(app: &mut App) {
+        pointer_click(app, Target::Tab(Tab::Custom(0)));
+    }
+
+    pub(in crate::plugin) fn open_news(scratch: &Scratch) -> (App, Entity) {
         let mut app = pointer_app(scratch);
         app.world_mut()
             .resource_mut::<GameTabs>()
@@ -3694,7 +3710,7 @@ pub(super) mod tests {
         app
     }
 
-    fn primary_window(app: &mut App) -> Entity {
+    pub(in crate::plugin) fn primary_window(app: &mut App) -> Entity {
         let world = app.world_mut();
         let mut windows = world.query_filtered::<Entity, With<PrimaryWindow>>();
         windows.single(world).expect("one window")
