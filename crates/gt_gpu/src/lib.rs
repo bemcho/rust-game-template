@@ -15,6 +15,6 @@ pub use check::{Adapter, CheckMessages, Kind, PciGpu, Verdict, machine_gpus, ver
 pub use governor::{DEFAULT_LADDER, DEFAULT_START, Governor, Rung, Step, frame_budget_ms};
 pub use plugin::{
     GovernorSystems, GpuCheckPlugin, GpuFrameTime, GpuGovernorPlugin, GpuQuality, PipelineBacklog,
-    PipelineBacklogPlugin, QualityCeiling, QualityStart, QualityStepped,
+    PipelineBacklogPlugin, QualityCeiling, QualityStart, QualityStepped, recommended_wgpu_settings,
 };
 pub use warm_up::{WarmUp, WarmUpRules};

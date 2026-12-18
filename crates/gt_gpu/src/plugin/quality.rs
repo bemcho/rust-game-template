@@ -69,10 +69,8 @@ pub struct QualityStepped {
 /// `RenderDiagnosticsPlugin` (added when missing); without timestamp queries
 /// the level stays where it started. Add it after `DefaultPlugins`.
 ///
-/// `RenderDiagnosticsPlugin` also counts every pass's shader invocations each
-/// frame where the GPU can, which the governor never reads. Turn that off in
-/// the `RenderPlugin`'s `WgpuSettings` unless the game reads them itself:
-/// `disabled_features: Some(WgpuFeatures::PIPELINE_STATISTICS_QUERY)`.
+/// Use [`crate::recommended_wgpu_settings`] in `RenderPlugin` to skip the
+/// shader invocation counts the governor never reads.
 #[derive(Clone, Debug)]
 pub struct GpuGovernorPlugin<S: States> {
     /// Cheapest first; at least one rung.
