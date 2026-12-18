@@ -133,8 +133,8 @@ def place_line(walks, line):
     (walk.checks if walk.call else walk.before).append(line)
 
 
-def run_shell(line, env):
-    return subprocess.run(["bash", "-c", line], env=env).returncode == 0
+def run_shell(line):
+    return subprocess.run(["bash", "-c", line]).returncode == 0
 
 
 class Game:
@@ -213,7 +213,7 @@ class Game:
             self.process.wait()
 
     def log_text(self):
-        return self.log.read_text(errors="replace")
+        return self.log.read_text(errors="replace") if self.log.exists() else ""
 
     def errors(self):
         lines = self.log_text().splitlines()
@@ -227,8 +227,9 @@ class Settings:
     time_scale: float
     game_args: list[str]
 
-    def shell_env(self):
-        return dict(os.environ, PWQ_TREE=str(self.tree), DF_FACTORY=str(self.factory))
+    def export(self):
+        """pwq.json's lines, the walker calls' `-c` included, expand these."""
+        os.environ.update(PWQ_TREE=str(self.tree), DF_FACTORY=str(self.factory))
 
 
 def play(call, out, settings):
@@ -257,15 +258,14 @@ def run_walk(walk, settings):
     started = time.monotonic()
     mode = "walk" if walk.call.scripted else "smoke"
     print(f"== walk-{walk.tag} ({mode})", flush=True)
-    env = settings.shell_env()
-    failures = [f"prepare: {line}" for line in walk.before if not run_shell(line, env)]
+    failures = [f"prepare: {line}" for line in walk.before if not run_shell(line)]
     out = settings.tree / "target/playtest" / f"walk-{walk.tag}"
     try:
         play(walk.call, out, settings)
     except WalkError as error:
         failures.append(str(error))
     if mode == "walk":
-        failures += [f"check: {line}" for line in walk.checks if not run_shell(line, env)]
+        failures += [f"check: {line}" for line in walk.checks if not run_shell(line)]
     return Outcome(walk.tag, mode, failures, time.monotonic() - started)
 
 
@@ -304,6 +304,7 @@ def main():
     if args.factory is None:
         sys.exit("walks.py: set DF_FACTORY or --factory to the Dark Factory checkout")
     settings = Settings(args.tree, args.factory.resolve(), args.time_scale, args.game_arg)
+    settings.export()
     verify = json.loads((args.tree / "pwq.json").read_text())["phases"]["verify"]["run"]
     try:
         walks = walks_of(verify)
