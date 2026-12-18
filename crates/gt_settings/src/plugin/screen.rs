@@ -3249,7 +3249,10 @@ pub(super) mod tests {
     #[test]
     fn game_tab_follows_game_in_registration_order() {
         let scratch = Scratch::new("game-tab-order");
-        let mut app = screen_without_bindings(&scratch);
+        let plugin = SettingsPlugin::<TestAction>::new("test-game")
+            .file(scratch.file())
+            .screen(ScreenStyle::default());
+        let mut app = pointer_app_with(plugin, uvec2(1280, 720));
         register_test_game_row(&mut app);
         for tab in [game_tab("news", "News"), game_tab("mods", "Mods")] {
             app.world_mut()
@@ -3262,9 +3265,10 @@ pub(super) mod tests {
             tab_labels(&app),
             ["Display", "Audio", "Graphics", "Game", "News", "Mods"]
         );
-        click(&mut app, Target::Tab(Tab::Game));
+        pointer_click(&mut app, Target::Tab(Tab::Game));
+        assert_eq!(selected_tab(&app), Tab::Game);
         for (index, key) in ["news", "mods"].into_iter().enumerate() {
-            click(&mut app, Target::Tab(Tab::Custom(index)));
+            pointer_click(&mut app, Target::Tab(Tab::Custom(index)));
             assert_eq!(selected_tab(&app), Tab::Custom(index));
             let world = app.world_mut();
             let visible: Vec<_> = world
@@ -3284,7 +3288,7 @@ pub(super) mod tests {
     }
 
     fn open_news(scratch: &Scratch) -> (App, Entity) {
-        let mut app = screen_app(scratch);
+        let mut app = pointer_app(scratch);
         app.world_mut()
             .resource_mut::<GameTabs>()
             .register_game_tab(game_tab("news", "News"))
@@ -3304,8 +3308,9 @@ pub(super) mod tests {
         let scratch = Scratch::new("game-tab-redraw");
         let (mut app, area) = open_news(&scratch);
         let child = app.world_mut().spawn((Node::default(), ChildOf(area))).id();
-        click(&mut app, Target::Tab(Tab::Custom(0)));
-        click(&mut app, Target::Tab(Tab::Audio));
+        pointer_click(&mut app, Target::Tab(Tab::Custom(0)));
+        assert_eq!(selected_tab(&app), Tab::Custom(0));
+        pointer_click(&mut app, Target::Tab(Tab::Audio));
         tap(&mut app, KeyCode::ArrowLeft);
         assert!(shows(&mut app, "95%"));
         assert_eq!(app.world().get::<ChildOf>(child).unwrap().parent(), area);
@@ -3319,12 +3324,13 @@ pub(super) mod tests {
             app.world().get::<Node>(area).unwrap().display,
             Display::None
         );
-        click(&mut app, Target::Tab(Tab::Custom(0)));
+        pointer_click(&mut app, Target::Tab(Tab::Custom(0)));
+        assert_eq!(selected_tab(&app), Tab::Custom(0));
         assert_eq!(
             app.world().get::<Node>(area).unwrap().display,
             Display::Flex
         );
-        click(&mut app, Target::Tab(Tab::Display));
+        pointer_click(&mut app, Target::Tab(Tab::Display));
         assert_eq!(
             app.world().get::<Node>(area).unwrap().display,
             Display::None
@@ -3335,10 +3341,47 @@ pub(super) mod tests {
     fn closing_settings_despawns_game_tab_area() {
         let scratch = Scratch::new("game-tab-close");
         let (mut app, _) = open_news(&scratch);
-        click(&mut app, Target::Tab(Tab::Custom(0)));
-        click(&mut app, Target::Row(1));
+        pointer_click(&mut app, Target::Tab(Tab::Custom(0)));
+        assert_eq!(selected_tab(&app), Tab::Custom(0));
+        pointer_click(&mut app, Target::Row(1));
         let world = app.world_mut();
         assert_eq!(world.query::<&GameTabArea>().iter(world).count(), 0);
+    }
+
+    #[test]
+    fn game_tab_child_receives_a_real_click() {
+        #[derive(Resource, Default)]
+        struct NewsClicks(usize);
+
+        let scratch = Scratch::new("game-tab-child-click");
+        let (mut app, area) = open_news(&scratch);
+        app.init_resource::<NewsClicks>();
+        let layout = Node {
+            width: px(160),
+            height: px(40),
+            ..default()
+        };
+        let child = app
+            .world_mut()
+            .spawn((layout, Pickable::default(), ChildOf(area)))
+            .with_child((Text::new("Read news"), Pickable::IGNORE))
+            .observe(|_: On<PointerClick>, mut clicks: ResMut<NewsClicks>| clicks.0 += 1)
+            .id();
+
+        pointer_click(&mut app, Target::Tab(Tab::Custom(0)));
+        let rect = bounds(&app, child);
+        let panel = bounds(&app, app.world().resource::<Screen<TestAction>>().panel);
+        assert!(panel.contains(rect.min) && panel.contains(rect.max));
+        for action in [Target::Row(0), Target::Row(1)] {
+            let button = button_bounds(&mut app, action);
+            assert!(
+                rect.intersect(button).is_empty(),
+                "{rect:?} overlaps {button:?}"
+            );
+        }
+
+        press_and_release(&mut app, rect.center());
+        assert_eq!(app.world().resource::<NewsClicks>().0, 1);
     }
 
     // Expected baseline PASS: the stock screen already hides Controls without bindings.
@@ -3704,6 +3747,11 @@ pub(super) mod tests {
                 phase: TouchPhase::Moved,
             }));
         app.update();
+    }
+
+    fn pointer_click(app: &mut App, target: Target) {
+        let position = centre(app, target);
+        press_and_release(app, position);
     }
 
     /// Where the button with this target is laid out.
