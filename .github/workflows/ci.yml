@@ -1,0 +1,83 @@
+# The public second check of every change: on a push to main, a push to an
+# agent's task branch (task/**, checked without a pull request) and a pull
+# request to main. The local queue (pwq.json) stays the real gate; these jobs
+# run its `gate` and `build` phases:
+#
+# - check: gate's fmt and the two clippy lines.
+# - test: gate's two test lines.
+# - build: the build phase, the same two commands (one per starter, so each
+#   binary has the Bevy features of its own starter alone, as in the queue).
+#
+# Playtests (the walks of pwq.json's `verify`) do not run here: they stay
+# local, through `pwq verify`. Before pushing main with a template change that
+# touches something a walk shows (rendering, input, UI, sound, the starters),
+# run the local verify and read its shots.
+#
+# Difference from the queue: debug info is off in dev and test builds (smaller
+# caches; backtraces lose line numbers).
+name: CI
+
+on:
+  push:
+    branches: [main, "task/**"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-name: check
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy, the workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy, gt_collision alone (without the gizmos feature the workspace turns on)
+        run: cargo clippy -p gt_collision --all-targets -- -D warnings
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-name: test
+          free-disk: "true"
+      - name: Test the workspace
+        run: cargo test --workspace
+      - name: Test gt_collision alone
+        run: cargo test -p gt_collision
+
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-name: build
+          free-disk: "true"
+      - name: Build dataviz (playtest profile)
+        run: cargo build --profile playtest -p dataviz
+      - name: Build rts (playtest profile)
+        run: cargo build --profile playtest -p rts

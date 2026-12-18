@@ -2702,6 +2702,17 @@ What this means:
 - The queue keeps one checkout per repository and its `target/` between jobs, so only a repository's first queue
   job is cold.
 
+## Continuous integration
+
+`rust-toolchain.toml` pins Rust 1.100.0, the toolchain the games pin (Aetherfall), so the queue, CI and a
+game build with one compiler and one set of clippy lints; move it with the games.
+
+`.github/workflows/ci.yml` runs on every push to `main`, every push to a `task/**` branch and every pull
+request to `main`: `check` (fmt and the two clippy lines of the gate), `test` (its two test lines) and `build`
+(the `build` phase). The local queue stays the real gate; CI is the public second check. Playtests do not run on
+GitHub: the walks stay local, through `pwq verify`. Before pushing `main` with a change that touches something a
+walk shows, run the local verify and read its shots.
+
 ## Consuming from another repo
 
 Depend on each crate you need through git, pinned to a commit on GitHub:
