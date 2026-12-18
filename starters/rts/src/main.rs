@@ -1,7 +1,6 @@
 use bevy::app::{TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy};
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use rts::{GAME_ID, RtsPlugin};
 
 /// Threads for the background work: the terrain's tiles now, path planning
@@ -23,14 +22,7 @@ fn main() {
         },
     };
     let render = RenderPlugin {
-        render_creation: WgpuSettings {
-            // The GPU governor reads only the passes' timestamps; without this
-            // `RenderDiagnosticsPlugin` would also count every pass's shader
-            // invocations, each frame, for nobody.
-            disabled_features: Some(WgpuFeatures::PIPELINE_STATISTICS_QUERY),
-            ..default()
-        }
-        .into(),
+        render_creation: gt_gpu::recommended_wgpu_settings().into(),
         ..default()
     };
     // Opens as the stored settings have it, so it does not change under the

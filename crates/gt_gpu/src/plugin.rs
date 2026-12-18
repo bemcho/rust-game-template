@@ -2,6 +2,7 @@ use std::path::Path;
 
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
+use bevy::render::settings::{MemoryHints, WgpuFeatures, WgpuSettings};
 use wgpu_types::DeviceType;
 
 use crate::args::has_flag;
@@ -18,6 +19,43 @@ pub use quality::{
 };
 
 const SYSFS_PCI: &str = "/sys/bus/pci/devices";
+
+/// Settings for `RenderPlugin` that favour reliable loading on 4 GB cards.
+///
+/// In wgpu 30, `wgpu-hal`'s `AllocationSizes::from_memory_hints` halves the
+/// device range for host (upload) blocks, then clamps both to 4..256 MiB.
+/// There is no separate host setting (wgpu issue 8625). Device blocks of
+/// 32..128 MiB therefore give host blocks of 16..64 MiB.
+///
+/// Roadside (RTX 2060, 2026-12-01) crawled at ~620 ms/frame with the GPU
+/// idle in 5 of 8 runs under `MemoryUsage` (device 8..64, host 4..32 MiB).
+/// Paced 8–12 MB uploads kept allocating and freeing host blocks. At 32..128
+/// MiB all 5 runs sustained normal speed for ~0.1 GB more. The default `Performance`
+/// (128..256 MiB) left ~1.2 GB of 6 GB reserved but unused. Dropping a model freed
+/// no VRAM while anything else shared its block.
+///
+/// Aetherfall (RTX 2060, 2026-12-18) sometimes loaded slowly when uploads
+/// landed in the 246 MiB host-visible device-local window (BAR). If a block
+/// won't fit, gpu-allocator retries without requiring device-local memory.
+/// It can still select the same memory type and fail again. To keep uploads
+/// out of the BAR, the minimum host block (half the requested device minimum,
+/// rounded up to a multiple of 4 MiB) must exceed 246 MiB. Both device
+/// endpoints then clamp to 256 MiB. On a 4 GB card a new block that large can fail
+/// where a smaller one fits. Bevy quits on out-of-memory errors, so the
+/// owner chose to accept occasional slow loads.
+///
+/// On supported GPUs, `RenderDiagnosticsPlugin` counts shader invocations
+/// for up to 128 passes per frame. The governor ignores these counts.
+/// Re-enable pipeline statistics only if the game reads them.
+pub fn recommended_wgpu_settings() -> WgpuSettings {
+    WgpuSettings {
+        memory_hints: MemoryHints::Manual {
+            suballocated_device_memory_block_size: (32 << 20)..(128 << 20),
+        },
+        disabled_features: Some(WgpuFeatures::PIPELINE_STATISTICS_QUERY),
+        ..default()
+    }
+}
 
 /// Logs the GPU wgpu chose and refuses to run on the wrong one (see
 /// [`verdict`]): the message goes to the log, stderr and, on Linux, a desktop
@@ -106,6 +144,25 @@ mod tests {
 
     use super::*;
     use crate::Kind;
+
+    #[test]
+    fn recommended_settings_limit_block_sizes_and_disable_pipeline_statistics() {
+        let settings = recommended_wgpu_settings();
+        let MemoryHints::Manual {
+            suballocated_device_memory_block_size,
+        } = settings.memory_hints
+        else {
+            panic!("expected manual memory hints");
+        };
+        assert_eq!(
+            suballocated_device_memory_block_size,
+            (32 << 20)..(128 << 20)
+        );
+        assert_eq!(
+            settings.disabled_features,
+            Some(WgpuFeatures::PIPELINE_STATISTICS_QUERY)
+        );
+    }
 
     fn info(device_type: DeviceType) -> RenderAdapterInfo {
         RenderAdapterInfo::new(AdapterInfo {

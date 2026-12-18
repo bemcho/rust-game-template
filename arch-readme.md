@@ -1307,7 +1307,7 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   gt_npc --release -- --ignored timing --nocapture` prints the index's rebuild
   and query timings.
 
-### `gt_hud`: the input stack and a notice line
+### `gt_hud`: input, notices, frame rate and floating panels
 
 | | |
 |---|---|
@@ -1315,6 +1315,7 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | Read | `WorldInput { pointer, keys }` |
 | Hooks | `pointer_on_world()`, `keys_on_world()`, `HudSystems::{Input, Notices}`, the `NoticeStyle` resource |
 | Components | `Notice { hold, fade }` (3 s and 0.5 s), `KeepClear`, `Floating` |
+| Opt-in | `FrameRatePlugin`, `FrameRateCorner`, `FrameRateReadout` |
 | Opt-in | `KeepClearPlugin { gap }` (8 logical px), `KeepClearSystems`, `clear_of`, `text_bounds` |
 | Flags | none |
 
@@ -1371,6 +1372,31 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   does nothing. `clear_of(panel, occupied, screen, gap)` and
   `text_bounds(node, at, layout, shadow)` are the pure parts, public for a game's
   own tests.
+
+#### Frame-rate readout
+
+Add `FrameRatePlugin` independently of `HudPlugin`. For example, with a
+`Handle<Font>` loaded by the game and a camera rendering UI,
+
+```rust
+use gt_hud::{FrameRateCorner, FrameRatePlugin};
+app.add_plugins(FrameRatePlugin {
+    corner: FrameRateCorner::TopRight, margin: 12.0, font,
+    font_size: 18.0, color: Color::WHITE, z: 20, ..default()
+});
+```
+
+The defaults are `TopRight` (also `TopLeft`, `BottomLeft`, `BottomRight`),
+8 logical px from both edges, Bevy's default font handle (supply a font if
+the game has no default font), 16 px, white, `z: 0` for `GlobalZIndex`,
+`visible: true` and `window: Duration::from_millis(500)`. The single line
+starts empty. Each window of nonzero `Time<Real>` deltas ends at the first
+frame reaching or passing its duration. The mean frame time and its
+reciprocal give `60 fps  16.7 ms`. A zero window updates every nonzero frame.
+
+Use `Query<&mut Visibility, With<gt_hud::FrameRateReadout>>` to switch between
+`Visibility::Hidden` and `Visibility::Inherited`. Sampling continues while
+hidden. The node ignores picking and carries `KeepClear` for `KeepClearPlugin`.
 
 ### `gt_sound`: one distance law and a voice budget
 

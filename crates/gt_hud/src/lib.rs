@@ -6,16 +6,18 @@
 //!
 //! The stack itself is Bevy's: UI picking and input focus.
 //!
-//! Also [`Notice`], a line of text that shows when written and fades away, and
+//! Also [`FrameRatePlugin`], an optional fps and frame time readout,
+//! [`Notice`], a line of text that shows when written and fades away, and
 //! [`KeepClearPlugin`], which keeps a [`Floating`] panel off the text nodes marked
 //! [`KeepClear`].
 
+mod frame_rate;
 mod notice;
 mod plugin;
 mod stack;
 
 pub use plugin::{
-    Floating, HudPlugin, HudSystems, KeepClear, KeepClearPlugin, KeepClearSystems, Notice,
-    NoticeMotion, NoticeStyle, NoticeSystems, WorldInput, clear_of, keys_on_world,
-    pointer_on_world, text_bounds,
+    Floating, FrameRateCorner, FrameRatePlugin, FrameRateReadout, HudPlugin, HudSystems, KeepClear,
+    KeepClearPlugin, KeepClearSystems, Notice, NoticeMotion, NoticeStyle, NoticeSystems,
+    WorldInput, clear_of, keys_on_world, pointer_on_world, text_bounds,
 };
