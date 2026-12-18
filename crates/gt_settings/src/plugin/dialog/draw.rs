@@ -11,8 +11,8 @@ use super::super::raised::{
 };
 use super::top_dialog;
 use super::{
-    Dialog, DialogAnswer, DialogBack, DialogCursor, DialogDelete, DialogHint, DialogPanel,
-    DialogRowNode, DialogStyle, DialogTitle, DialogViewport, RevealedAt, TextLook,
+    DeletePlace, Dialog, DialogAnswer, DialogBack, DialogCursor, DialogDelete, DialogHint,
+    DialogPanel, DialogRowNode, DialogStyle, DialogTitle, DialogViewport, RevealedAt, TextLook,
 };
 use crate::Raised;
 use crate::dialog::{Asked, DialogDirection, DialogRow, Question};
@@ -197,54 +197,118 @@ fn spawn_rows(
             let mut hit = list.spawn(marker);
             if separates_surfaces(style) {
                 lift_content(&mut hit, style.row.clone(), chrome, |face| {
-                    spawn_row_texts(face, content, style)
+                    if row_delete_word(dialog, content, style).is_some() {
+                        let_face_shrink(face);
+                    }
+                    spawn_row_content(face, root, row, dialog, style)
                 });
             } else {
                 hit.insert((style.row.clone(), chrome))
-                    .with_children(|line| spawn_row_texts(line, content, style));
+                    .with_children(|line| spawn_row_content(line, root, row, dialog, style));
             }
         }
     });
 }
 
-#[derive(Component)]
-struct DialogInk;
+/// Lets a lifted row's face be narrower than its words, as a flat row is: the
+/// face is a flex item whose automatic minimum would hold a whole detail that
+/// does not wrap, and push the row's Delete out of the row.
+fn let_face_shrink(face: &mut ChildSpawnerCommands) {
+    let id = face.target_entity();
+    face.commands_mut()
+        .entity(id)
+        .entry::<Node>()
+        .and_modify(|mut node| node.min_width = px(0));
+}
 
-/// A row's words: the name and, when the style lines names up, the detail.
-fn spawn_row_texts(line: &mut ChildSpawnerCommands, row: &DialogRow, style: &DialogStyle) {
+/// The widget that a text takes its color from. A row's Delete stands inside the
+/// row and keeps the buttons' color.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum DialogInk {
+    Row,
+    Button,
+}
+
+/// A row's words and, at its right end, its Delete if it has one.
+fn spawn_row_content(
+    line: &mut ChildSpawnerCommands,
+    root: Entity,
+    row: usize,
+    dialog: &Dialog,
+    style: &DialogStyle,
+) {
+    let content = &dialog.rows[row];
+    spawn_name(line, content, style);
+    let Some(word) = row_delete_word(dialog, content, style) else {
+        spawn_detail(line, content, style);
+        return;
+    };
+    if style.name.is_some() {
+        line.spawn((detail_room(), Pickable::IGNORE))
+            .with_children(|room| spawn_detail(room, content, style));
+    }
+    spawn_row_delete(line, DialogRowNode { dialog: root, row }, word, style);
+}
+
+/// The word of the Delete that stands on `row`, if one does.
+fn row_delete_word<'a>(
+    dialog: &'a Dialog,
+    row: &DialogRow,
+    style: &DialogStyle,
+) -> Option<&'a str> {
+    let has_button = style.delete_place == DeletePlace::OnLitRow && row.delete.is_some();
+    dialog.delete_button.as_deref().filter(|_| has_button)
+}
+
+/// Gives way to the Delete beside it and cuts off a detail that does not wrap.
+fn detail_room() -> Node {
+    Node {
+        min_width: px(0),
+        overflow: Overflow::clip_x(),
+        ..default()
+    }
+}
+
+fn row_look(row: &DialogRow, style: &DialogStyle) -> TextLook {
     let color = if row.enabled {
         style.row_text.color
     } else {
         style.dim
     };
-    let look = TextLook {
+    TextLook {
         color,
         ..style.row_text.clone()
-    };
-    let body = style.font.as_ref();
-    let Some(name) = &style.name else {
-        line.spawn((DialogInk, text(&row.name, &look, body), Pickable::IGNORE));
+    }
+}
+
+fn spawn_name(line: &mut ChildSpawnerCommands, row: &DialogRow, style: &DialogStyle) {
+    let look = row_look(row, style);
+    let label = text(&row.name, &look, style.font.as_ref());
+    let mut name = line.spawn((DialogInk::Row, label, Pickable::IGNORE));
+    if let Some(column) = &style.name {
+        name.insert(column.clone());
+    }
+}
+
+/// A row's detail, when the style lines the names up.
+fn spawn_detail(line: &mut ChildSpawnerCommands, row: &DialogRow, style: &DialogStyle) {
+    if style.name.is_none() {
         return;
-    };
-    line.spawn((
-        DialogInk,
-        text(&row.name, &look, body),
-        name.clone(),
-        Pickable::IGNORE,
-    ));
+    }
+    let body = style.font.as_ref();
     let detail = TextLook {
-        layout: TextLayout::no_wrap(),
-        ..look
+        layout: TextLayout::linebreak(style.detail_linebreak),
+        ..row_look(row, style)
     };
     let Some(mono) = style.mono_font.as_ref() else {
         line.spawn((
-            DialogInk,
+            DialogInk::Row,
             text(&row.detail, &detail, body),
             Pickable::IGNORE,
         ));
         return;
     };
-    line.spawn((DialogInk, text("", &detail, body), Pickable::IGNORE))
+    line.spawn((DialogInk::Row, text("", &detail, body), Pickable::IGNORE))
         .with_children(|spans| {
             let mut remaining = row.detail.as_str();
             // ASCII digits cannot occur inside a multibyte character.
@@ -261,22 +325,94 @@ fn spawn_row_texts(line: &mut ChildSpawnerCommands, row: &DialogRow, style: &Dia
                     body
                 };
                 spans.spawn((
-                    DialogInk,
+                    DialogInk::Row,
                     TextSpan::new(content),
                     text_font(&detail, font),
-                    TextColor(color),
+                    TextColor(detail.color),
                     Pickable::IGNORE,
                 ));
             }
         });
 }
 
-/// Rows count their hover slots up from 3.
+/// Rows count their hover slots up from 3, their Deletes down from Back's.
 const BACK_SLOT: u32 = u32::MAX;
+
+fn row_delete_item(row: DialogRowNode) -> Hoverable {
+    Hoverable::new(row.dialog, BACK_SLOT - 1 - row.row as u32)
+}
+
+/// The Delete on `row`, hidden or not by [`show_row_deletes`].
+fn spawn_row_delete(
+    line: &mut ChildSpawnerCommands,
+    row: DialogRowNode,
+    word: &str,
+    style: &DialogStyle,
+) {
+    let layout = Node {
+        margin: UiRect {
+            left: Val::Auto,
+            ..style.row_button.margin
+        },
+        flex_shrink: 0.0,
+        ..style.row_button.clone()
+    };
+    let look = TextLook {
+        size: style.row_button_size,
+        ..style.button_text.clone()
+    };
+    let delete = DialogDelete {
+        dialog: row.dialog,
+        row: Some(row.row),
+    };
+    spawn_button_in(
+        line,
+        (delete, row_delete_item(row)),
+        word,
+        style,
+        &layout,
+        &look,
+    );
+}
+
+/// Shows the Delete of the lit row alone, and none under a question. A hidden one
+/// keeps its room, and the pointer goes through it to the row.
+pub(super) fn show_row_deletes(
+    dialogs: Query<(&Dialog, &DialogCursor)>,
+    mut buttons: Query<(&DialogDelete, &mut Visibility)>,
+) {
+    for (button, mut visibility) in &mut buttons {
+        if button.row.is_none() {
+            continue;
+        }
+        let Ok((dialog, cursor)) = dialogs.get(button.dialog) else {
+            continue;
+        };
+        let wanted = if button.can_ask(dialog, cursor) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        visibility.set_if_neq(wanted);
+    }
+}
+
+/// Whether the row of buttons under the list is drawn. With Delete in it, it keeps
+/// its place also while it is empty.
+fn has_buttons(dialog: &Dialog, style: &DialogStyle, question: Option<&Question>) -> bool {
+    let asks = |row: &DialogRow| row.confirm.is_some() || row.delete.is_some();
+    style.back_button.is_some()
+        || match style.delete_place {
+            DeletePlace::BelowRows => {
+                dialog.delete_button.is_some() || dialog.rows.iter().any(asks)
+            }
+            DeletePlace::OnLitRow => question.is_some(),
+        }
+}
 
 /// The buttons under the list: the question's two answers while one is asked,
 /// else the style's back button, and the delete button while a row may be
-/// deleted.
+/// deleted and it does not stand on the rows.
 fn spawn_buttons(
     panel: &mut ChildSpawnerCommands,
     root: Entity,
@@ -284,11 +420,7 @@ fn spawn_buttons(
     style: &DialogStyle,
     question: Option<&Question>,
 ) {
-    let asks = dialog
-        .rows
-        .iter()
-        .any(|row| row.confirm.is_some() || row.delete.is_some());
-    if dialog.delete_button.is_none() && style.back_button.is_none() && !asks {
+    if !has_buttons(dialog, style, question) {
         return;
     }
     panel.spawn(style.buttons.clone()).with_children(|buttons| {
@@ -309,13 +441,17 @@ fn spawn_buttons(
             let back = (DialogBack { dialog: root }, Hoverable::new(root, BACK_SLOT));
             spawn_button(buttons, back, word, style);
         }
-        if let Some(word) = &dialog.delete_button
+        if style.delete_place == DeletePlace::BelowRows
+            && let Some(word) = &dialog.delete_button
             && dialog.rows.iter().any(|row| row.delete.is_some())
         {
             // Hovering lights it: it has no cursor of its own, and the row it
             // deletes stays lit.
-            let delete = (DialogDelete { dialog: root }, Hoverable::new(root, 0));
-            spawn_button(buttons, delete, word, style);
+            let delete = DialogDelete {
+                dialog: root,
+                row: None,
+            };
+            spawn_button(buttons, (delete, Hoverable::new(root, 0)), word, style);
         }
     });
 }
@@ -326,23 +462,38 @@ fn spawn_button(
     word: &str,
     style: &DialogStyle,
 ) {
+    spawn_button_in(
+        buttons,
+        marker,
+        word,
+        style,
+        &style.button,
+        &style.button_text,
+    );
+}
+
+/// A button in the style's material, in a `layout` and with a `look` of its own.
+fn spawn_button_in(
+    parent: &mut ChildSpawnerCommands,
+    marker: impl Bundle,
+    word: &str,
+    style: &DialogStyle,
+    layout: &Node,
+    look: &TextLook,
+) {
     let chrome = (
         BorderColor::all(style.button_border),
         BackgroundColor(style.button_background),
     );
     let font = style.button_font.as_ref().or(style.font.as_ref());
-    let label = (
-        DialogInk,
-        text(word, &style.button_text, font),
-        Pickable::IGNORE,
-    );
-    let mut hit = buttons.spawn(marker);
+    let label = (DialogInk::Button, text(word, look, font), Pickable::IGNORE);
+    let mut hit = parent.spawn(marker);
     if separates_surfaces(style) {
-        lift_content(&mut hit, style.button.clone(), chrome, |face| {
+        lift_content(&mut hit, layout.clone(), chrome, |face| {
             face.spawn(label);
         });
     } else {
-        hit.insert((style.button.clone(), chrome)).with_child(label);
+        hit.insert((layout.clone(), chrome)).with_child(label);
     }
 }
 
@@ -402,7 +553,9 @@ impl DialogWidgetItem<'_, '_> {
         let active = !coverage.settings_open && coverage.top == self.owner() && !self.disabled;
         let live = active
             && item.is_some_and(|item| item.live)
-            && (self.delete.is_none() || cursor.0.can_delete(&dialog.rows));
+            && self
+                .delete
+                .is_none_or(|delete| delete.can_ask(dialog, cursor));
         let (lit, focused) = if let Some(row) = self.row {
             let selected = row.row == cursor.lit();
             let focused = active
@@ -425,9 +578,18 @@ impl DialogWidgetItem<'_, '_> {
                 && style.selection.is_some()
                 && (self.answer.is_some() || self.row.is_some_and(|row| row_enabled(dialog, row))),
             focused,
-            hovered: live && item.is_some_and(|item| hover.is_over_widget(item)),
+            hovered: live && item.is_some_and(|item| self.is_under_pointer(item, hover)),
             pressed: live && self.pressed,
         }
+    }
+
+    /// A row also while the pointer is on its Delete. The button lifts with the row:
+    /// if the row sank then, the button would slip from under the pointer.
+    fn is_under_pointer(&self, item: Hoverable, hover: &HoverItem) -> bool {
+        hover.is_over_widget(item)
+            || self
+                .row
+                .is_some_and(|&row| hover.is_over_widget(row_delete_item(row)))
     }
 }
 
@@ -461,7 +623,7 @@ pub(super) struct WidgetLooks<'w, 's> {
     outlines: Query<'w, 's, (Option<&'static Outline>, Option<&'static OutlineBase>)>,
     transforms: Query<'w, 's, (&'static mut UiTransform, Option<&'static Tween>), With<LiftVisual>>,
     bands: Query<'w, 's, &'static mut BackgroundColor>,
-    inks: Query<'w, 's, &'static mut TextColor, With<DialogInk>>,
+    inks: Query<'w, 's, (&'static DialogInk, &'static mut TextColor)>,
 }
 
 type WidgetChanges = Or<(
@@ -597,10 +759,11 @@ impl WidgetLooks<'_, '_> {
         state: PaintedWidget,
         restore_ink: bool,
     ) {
-        let (background, ink) = if row.is_some() {
-            (style.row_background, style.row_text.color)
+        let (background, ink, widget) = if row.is_some() {
+            (style.row_background, style.row_text.color, DialogInk::Row)
         } else {
-            (style.button_background, style.button_text.color)
+            let color = style.button_text.color;
+            (style.button_background, color, DialogInk::Button)
         };
         let flat = state.lit && style.focus_outline.is_none();
         let selection = style.selection.as_ref().filter(|_| state.selected_look);
@@ -621,7 +784,8 @@ impl WidgetLooks<'_, '_> {
         if (lit_ink.is_some() || style.lit_text.is_some() || restore_ink)
             && row.is_none_or(|row| row_enabled(dialog, row))
         {
-            paint_text(face, lit_ink.unwrap_or(ink), &self.children, &mut self.inks);
+            let color = lit_ink.unwrap_or(ink);
+            paint_text(face, widget, color, &self.children, &mut self.inks);
         }
     }
 }
@@ -683,13 +847,16 @@ pub(super) fn sample_entrances(
 
 fn paint_text(
     root: Entity,
-    ink: Color,
+    widget: DialogInk,
+    color: Color,
     children: &Query<&Children>,
-    inks: &mut Query<&mut TextColor, With<DialogInk>>,
+    inks: &mut Query<(&DialogInk, &mut TextColor)>,
 ) {
     for entity in children.iter_descendants(root) {
-        if let Ok(mut color) = inks.get_mut(entity) {
-            color.set_if_neq(TextColor(ink));
+        if let Ok((ink, mut current)) = inks.get_mut(entity)
+            && *ink == widget
+        {
+            current.set_if_neq(TextColor(color));
         }
     }
 }
@@ -2165,6 +2332,147 @@ mod tests {
         assert!(app.world().get::<Pressed>(back).is_none());
         super::super::tests::rest_on(&mut app, None);
         assert_eq!(raised_of(&app, face), look_of(&style.button_raised));
+    }
+
+    fn on_row_style() -> DialogStyle {
+        DialogStyle {
+            delete_place: DeletePlace::OnLitRow,
+            ..list_style()
+        }
+    }
+
+    /// The rows whose Delete is shown.
+    fn rows_showing_delete(app: &mut App) -> Vec<Option<usize>> {
+        let world = app.world_mut();
+        let mut buttons = world.query::<(&DialogDelete, &Visibility)>();
+        buttons
+            .iter(world)
+            .filter(|(_, shown)| **shown != Visibility::Hidden)
+            .map(|(button, _)| button.row)
+            .collect()
+    }
+
+    #[test]
+    fn with_delete_on_the_rows_only_back_and_a_question_draw_buttons_below() {
+        let mut app = dialog_app();
+        let dialog = spawn_with(&mut app, list_dialog(asking_rows()), on_row_style());
+        assert_eq!(kinds(&mut app), ["title", "list", "hint"]);
+        tap(&mut app, KeyCode::Delete);
+        assert_eq!(button_words(&mut app), ["yes", "no"]);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(kinds(&mut app), ["title", "list", "hint"]);
+
+        app.world_mut().entity_mut(dialog).insert(DialogStyle {
+            back_button: Some("back".into()),
+            ..on_row_style()
+        });
+        app.update();
+        assert_eq!(button_words(&mut app), ["back"]);
+
+        // The other place, on the same dialog: one button below the rows.
+        app.world_mut().entity_mut(dialog).insert(list_style());
+        app.update();
+        assert_eq!(button_words(&mut app), ["delete"]);
+        assert_eq!(rows_showing_delete(&mut app), [None]);
+    }
+
+    #[test]
+    fn a_row_that_can_be_deleted_shows_its_delete_while_it_is_lit_and_nothing_is_asked() {
+        let mut app = dialog_app();
+        let mut content = list_dialog(rows(3));
+        for row in [0, 2] {
+            content.rows[row].delete = Some(question());
+        }
+        content.rows[2].enabled = false;
+        let dialog = spawn_with(&mut app, content, on_row_style());
+        assert_eq!(all::<DialogDelete>(&mut app).len(), 2, "row 1 has none");
+        assert_eq!(rows_showing_delete(&mut app), [Some(0)]);
+        tap(&mut app, KeyCode::ArrowDown);
+        assert!(rows_showing_delete(&mut app).is_empty());
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(rows_showing_delete(&mut app), [Some(2)]);
+
+        tap(&mut app, KeyCode::Delete);
+        let asking = app.world().get::<DialogCursor>(dialog).unwrap().asking();
+        assert_eq!(asking, Some((2, Asked::Delete)), "the Delete key asks too");
+        assert!(rows_showing_delete(&mut app).is_empty());
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(rows_showing_delete(&mut app), [Some(2)]);
+
+        let mut content = app.world_mut().get_mut::<Dialog>(dialog).unwrap();
+        content.delete_button = None;
+        app.update();
+        assert!(all::<DialogDelete>(&mut app).is_empty(), "no word for it");
+    }
+
+    #[test]
+    fn a_rows_delete_wears_the_buttons_look_inside_a_selected_row() {
+        let mut app = dialog_app();
+        let selection = crate::SelectionLook {
+            raised: raised_fixture(8.),
+            background: Color::srgb(0.7, 0.9, 0.9),
+            text: Color::BLACK,
+        };
+        let mut style = DialogStyle {
+            button_raised: raised_fixture(6.),
+            button_lit: lit_fixture(),
+            button_pressed: raised_fixture(3.),
+            selection: Some(selection.clone()),
+            ..on_row_style()
+        };
+        // A bevel is drawn only on a node with a border.
+        style.row.border = UiRect::all(px(1));
+        spawn_with(&mut app, list_dialog(asking_rows()), style.clone());
+        let row = rows_drawn(&mut app)[0];
+        let row_face = lift_face(&app, row);
+        let name = children(&app, row_face)[0];
+        let delete = all::<DialogDelete>(&mut app)[0];
+        let face = lift_face(&app, delete);
+        let word = children(&app, face)[0];
+        assert_eq!(words(&app, word), "delete");
+        let (font, ink) = text_look(&app, word);
+        assert_eq!(font.font_size, style.row_button_size);
+        assert_eq!(ink, style.button_text.color);
+        assert_eq!(text_look(&app, name).1, selection.text);
+        assert_eq!(raised_of(&app, row_face), look_of(&selection.raised));
+
+        assert_eq!(raised_of(&app, face), look_of(&style.button_raised));
+        super::super::tests::rest_on(&mut app, Some(delete));
+        assert_eq!(raised_of(&app, face), look_of(&style.button_lit));
+        press(&mut app, delete, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(delete).is_some());
+        assert_eq!(raised_of(&app, face), look_of(&style.button_pressed));
+
+        // The keys light another row: the button does not act any more.
+        tap(&mut app, KeyCode::ArrowDown);
+        assert!(app.world().get::<Pressed>(delete).is_none());
+        assert_eq!(text_look(&app, name).1, style.row_text.color);
+        assert_eq!(text_look(&app, word).1, style.button_text.color);
+        press(&mut app, delete, PointerButton::Primary);
+        assert!(app.world().get::<Pressed>(delete).is_none());
+    }
+
+    #[test]
+    fn a_row_stays_lifted_while_the_pointer_is_on_its_delete() {
+        let mut app = dialog_app();
+        let style = DialogStyle {
+            motion: crate::Motion {
+                quick: std::time::Duration::from_millis(120),
+                lift_px: 2.,
+                ..default()
+            },
+            ..on_row_style()
+        };
+        spawn_with(&mut app, list_dialog(asking_rows()), style);
+        let row = rows_drawn(&mut app)[0];
+        let face = lift_face(&app, row);
+        let delete = all::<DialogDelete>(&mut app)[0];
+        step(&mut app, 1);
+        for under_the_pointer in [row, delete] {
+            super::super::tests::rest_on(&mut app, Some(under_the_pointer));
+            step(&mut app, 5);
+            assert_eq!(transform(&app, face).translation.y, px(-2));
+        }
     }
 
     #[test]

@@ -272,3 +272,43 @@ independence of the two plugins.
   The settings screen and the dialogs both use it; Settings behaves like this already at `99b13586`.
 - **Found:** 2026-12-17, the review of `17810a1`.
 - **Suggested fix:** compare in physical pixels with 1 px of tolerance.
+
+## gt_settings: a cancelled question shows the top of a scrolled list for one frame
+
+- **What:** when a question closes, the list is drawn again and shows its top for one frame. The next frame jumps to the lit
+  row.
+- **Shows:** by reading the code: the Load window of Aetherfall's saves at 720x400, a row from the fourth on lit, Delete, then
+  Cancel. Aetherfall gives the viewport `Display::None` while the question is asked. A list that stays drawn keeps its place
+  (`a_question_opens_and_closes_over_a_list_that_stays_where_it_was`).
+- **Where:** `crates/gt_settings/src/plugin/dialog.rs` (`reveal_lit_rows`): a hidden viewport has no size, so the offset
+  becomes 0, and `draw_dialogs` (`dialog/draw.rs`) copies that to the new list. The right offset comes after its first layout.
+- **Found:** 2026-12-17, the review of Aetherfall's `task/save-games` (finding 4).
+- **Suggested fix:** let `reveal_lit_rows` leave a viewport without a size alone, so that its offset survives the question.
+
+## gt_settings: the stock Delete below a dialog's list deletes the wrong row for a mouse
+
+- **What:** a dialog's Delete stands below the list by default (`DeletePlace::BelowRows`) and acts on the lit row.
+  Moving the pointer over a row lights it, so a mouse on its way from the chosen row down to Delete crosses the rows
+  below and lights the last one crossed, or an empty one: Delete then deletes another row or seems dead.
+- **Shows:** a save window with several saves; pick one with the mouse, move down to Delete and click. The keys work.
+- **Where:** `crates/gt_settings/src/plugin/dialog.rs` (`hover_row`) and `dialog/draw.rs` (`spawn_buttons`).
+- **Found:** 2026-12-17, task `gt-dialog-row-delete`, which added `DeletePlace::OnLitRow`: a Delete on each row,
+  seen on the lit one.
+- **Suggested fix:** games with long lists (Aetherfall's and Roadside's save windows) set
+  `DialogStyle::delete_place = DeletePlace::OnLitRow`. Whether the stock place should change for every game, or
+  `BelowRows` should stop following the pointer once a row was clicked, is the owner's call: the default stays as it
+  was, so no game changes without its own walk.
+
+## gt_settings: a click that opens a question and a key in the same frame answer it in that frame
+
+- **What:** `run_dialogs` runs a frame's queued inputs in order, the pointer's first, then the keys'. A click that opens a
+  question (a row's Delete, the stock Delete, a row with `confirm`) and Enter or Space in the same frame answer that
+  question in the same frame. With `AnswerOrder::YesFirst` the answer is yes, so a delete happens without the player
+  having seen the question.
+- **Shows:** by reading the code; both inputs are deliberate, so it needs a click and a key press within one frame
+  (about 16 ms). No test covers it.
+- **Where:** `crates/gt_settings/src/plugin/dialog.rs` (`run_dialogs`, the loop over `DialogInputs`).
+- **Found:** 2026-12-18, the review of `task/gt-dialog-row-delete` at `2b0bc0e6` (finding 3). Older than that branch.
+- **Suggested fix:** if a question must see at most one input per frame, end a dialog's batch once one of its inputs
+  opens a question: drop the dialog's remaining inputs of that frame (`DialogInputs::discard`), so the answer waits for
+  the next frame.

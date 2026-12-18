@@ -45,9 +45,9 @@ pub use audio::{BaseVolume, ManualVolume, VolumeChannel};
 use audio::{apply_volumes, set_pending_volumes};
 #[cfg(feature = "screen")]
 pub use dialog::{
-    Dialog, DialogAnswer, DialogBack, DialogChosen, DialogCursor, DialogDefaults, DialogDelete,
-    DialogHint, DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems, DialogTitle,
-    DialogViewport, TextLook,
+    DeletePlace, Dialog, DialogAnswer, DialogBack, DialogChosen, DialogCursor, DialogDefaults,
+    DialogDelete, DialogHint, DialogPanel, DialogPlugin, DialogRowNode, DialogStyle, DialogSystems,
+    DialogTitle, DialogViewport, TextLook,
 };
 use display::{
     HeldSize, WindowOutdated, apply_held_size, apply_keep_display, apply_set_display,

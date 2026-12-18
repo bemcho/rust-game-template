@@ -2,6 +2,7 @@
 //! They read the menu keys and the pointer and say what was chosen; the game
 //! acts on it.
 
+mod clicks;
 mod draw;
 
 use std::sync::{Arc, LazyLock};
@@ -12,11 +13,13 @@ use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::schedule::common_conditions::any_with_component;
 use bevy::ecs::world::DeferredWorld;
 use bevy::input::mouse::MouseScrollPixelsPerLine;
+use bevy::picking::PickingSettings;
 use bevy::prelude::*;
-use bevy::text::{FontSize, TextLayout};
+use bevy::text::{FontSize, LineBreak, TextLayout};
 use bevy::ui::{InteractionDisabled, Pressed, UiGlobalTransform, UiSystems};
 
-use draw::{Drawn, draw_dialogs, hide_dialogs, paint_raised, sample_entrances};
+use clicks::{DialogClicks, LastClick, RefusedPresses};
+use draw::{Drawn, draw_dialogs, hide_dialogs, paint_raised, sample_entrances, show_row_deletes};
 
 use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
 use super::keys::menu_keys;
@@ -44,6 +47,9 @@ impl Plugin for DialogPlugin {
             .init_resource::<DialogDefaults>()
             .init_resource::<super::ReduceMotion>()
             .init_resource::<DialogInputs>()
+            .init_resource::<LastClick>()
+            .init_resource::<RefusedPresses>()
+            .init_resource::<PickingSettings>()
             .configure_sets(
                 Update,
                 (
@@ -63,7 +69,13 @@ impl Plugin for DialogPlugin {
                     run_dialogs
                         .in_set(DialogSystems::Input)
                         .in_set(WidgetSystems::Moved),
-                    (open_dialogs, draw_dialogs, paint_raised, sample_entrances)
+                    (
+                        open_dialogs,
+                        draw_dialogs,
+                        show_row_deletes,
+                        paint_raised,
+                        sample_entrances,
+                    )
                         .chain()
                         .in_set(DialogSystems::Draw),
                 ),
@@ -136,8 +148,9 @@ pub struct Dialog {
     pub hint: String,
     pub rows: Vec<DialogRow>,
     pub direction: DialogDirection,
-    /// The word of the button that deletes the lit row, drawn while a row may be
-    /// deleted. `None`: no button row of its own (the Delete key still asks).
+    /// The word of the button that deletes a row, drawn where
+    /// [`DialogStyle::delete_place`] says while a row may be deleted. `None`: no
+    /// such button (the Delete key still asks).
     pub delete_button: Option<String>,
 }
 
@@ -172,6 +185,19 @@ impl PartialEq for TextLook {
             && self.layout.justify == other.layout.justify
             && self.layout.linebreak == other.layout.linebreak
     }
+}
+
+/// Where the pointer finds Delete. The Delete key asks for the lit row either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeletePlace {
+    /// One button below the rows, for the lit row. A mouse on its way there
+    /// crosses the rows in between and lights them, so it suits a short list.
+    #[default]
+    BelowRows,
+    /// A small button at the right end of every row that can be deleted, also of
+    /// a disabled one, seen while its row is lit and no question is asked. Its
+    /// room is always kept, so no text moves with the light.
+    OnLitRow,
 }
 
 /// How a dialog looks. The defaults are neutral, as the settings screen's.
@@ -221,17 +247,29 @@ pub struct DialogStyle {
     pub row_text: TextLook,
     /// The text of a row that picks nothing.
     pub dim: Color,
-    /// `Some`: a row shows its name in this node (to line the names up), then
-    /// its detail, not wrapped. `None`: its name alone.
+    /// `Some`: a row shows its name in this node (to line the names up; with a
+    /// `flex_shrink` of 0 a long detail cannot narrow it), then its detail.
+    /// `None`: its name alone.
     pub name: Option<Node>,
+    /// How a detail wraps that is longer than its row has room for.
+    pub detail_linebreak: LineBreak,
     /// Which answer of a question stands left and is lit first.
     pub answers: AnswerOrder,
     /// The word of a button that goes back, as Escape does. It stands left of
     /// Delete while no question is asked. `None`: no such button.
     pub back_button: Option<String>,
+    /// Where the button for [`Dialog::delete_button`] stands.
+    pub delete_place: DeletePlace,
+    /// Layout of the Delete on a row ([`DeletePlace::OnLitRow`]). It keeps to the
+    /// row's right end and never shrinks; the row's `column_gap` parts it from the
+    /// text. The rest of its look is the other buttons'.
+    pub row_button: Node,
+    /// The size of its word, whose color and layout are `button_text`'s.
+    pub row_button_size: FontSize,
     /// The row of buttons under the list.
     pub buttons: Node,
-    /// Layout of the answers, Back and Delete. Their idle material is `button_raised`.
+    /// Layout of the answers, Back and the Delete below the rows. Their idle
+    /// material is `button_raised`.
     pub button: Node,
     pub button_border: Color,
     pub button_background: Color,
@@ -357,8 +395,17 @@ impl Default for DialogStyle {
             row_text: look(20.0, text),
             dim,
             name: None,
+            detail_linebreak: LineBreak::NoWrap,
             answers: AnswerOrder::default(),
             back_button: None,
+            delete_place: DeletePlace::default(),
+            row_button: Node {
+                align_self: AlignSelf::Center,
+                padding: UiRect::axes(px(8), px(2)),
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            row_button_size: FontSize::Px(14.0),
             buttons: Node {
                 justify_content: JustifyContent::Center,
                 column_gap: px(12),
@@ -435,10 +482,24 @@ pub struct DialogBack {
     pub dialog: Entity,
 }
 
-/// The button that deletes the lit row.
+/// A button that deletes a row.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DialogDelete {
     pub dialog: Entity,
+    /// The row it stands on and deletes. `None`: it stands below the rows and
+    /// deletes the lit one.
+    pub row: Option<usize>,
+}
+
+impl DialogDelete {
+    /// Whether a click on it would ask its question now.
+    fn can_ask(&self, dialog: &Dialog, cursor: &DialogCursor) -> bool {
+        cursor.0.can_delete(&dialog.rows) && self.row.is_none_or(|row| row == cursor.lit())
+    }
+
+    fn input(&self) -> DialogInput {
+        self.row.map_or(DialogInput::Delete, DialogInput::DeleteRow)
+    }
 }
 
 /// The inputs of the frame, for the dialogs they are for: the pointer's first
@@ -454,7 +515,7 @@ impl DialogInputs {
 
 enum QueuedInput {
     Menu(DialogInput, Option<Entity>),
-    HoverDelete(Entity),
+    HoverDelete(Entity, DialogDelete),
     HoverBack(Entity),
 }
 
@@ -509,9 +570,10 @@ fn hover_delete(
     if let Ok(button) = buttons.get(event.entity)
         && widgets.entered(&event, &mut hover)
     {
-        inputs
-            .0
-            .push((button.dialog, QueuedInput::HoverDelete(event.entity)));
+        inputs.0.push((
+            button.dialog,
+            QueuedInput::HoverDelete(event.entity, *button),
+        ));
     }
 }
 
@@ -533,71 +595,37 @@ fn hover_back(
 
 /// A primary click on a row. It bubbles up from the row and stops there, as the
 /// settings screen's clicks do.
-fn click_row(
-    mut click: On<PointerClick>,
-    rows: Query<&DialogRowNode>,
-    mut inputs: ResMut<DialogInputs>,
-) {
-    let Ok(row) = rows.get(click.entity) else {
-        return;
-    };
-    click.propagate(false);
-    if click.button == PointerButton::Primary {
-        inputs.0.push((
-            row.dialog,
-            QueuedInput::Menu(DialogInput::Click(row.row), None),
-        ));
+fn click_row(mut click: On<PointerClick>, rows: Query<&DialogRowNode>, mut clicks: DialogClicks) {
+    if let Ok(row) = rows.get(click.entity) {
+        clicks.queue(&mut click, row.dialog, DialogInput::Click(row.row));
     }
 }
 
 fn click_answer(
     mut click: On<PointerClick>,
     answers: Query<&DialogAnswer>,
-    mut inputs: ResMut<DialogInputs>,
+    mut clicks: DialogClicks,
 ) {
-    let Ok(answer) = answers.get(click.entity) else {
-        return;
-    };
-    click.propagate(false);
-    if click.button == PointerButton::Primary {
-        inputs.0.push((
-            answer.dialog,
-            QueuedInput::Menu(DialogInput::Answer(answer.yes), None),
-        ));
+    if let Ok(answer) = answers.get(click.entity) {
+        clicks.queue(&mut click, answer.dialog, DialogInput::Answer(answer.yes));
     }
 }
 
 fn click_delete(
     mut click: On<PointerClick>,
     buttons: Query<&DialogDelete>,
-    mut inputs: ResMut<DialogInputs>,
+    mut clicks: DialogClicks,
 ) {
-    let Ok(button) = buttons.get(click.entity) else {
-        return;
-    };
-    click.propagate(false);
-    if click.button == PointerButton::Primary {
-        inputs
-            .0
-            .push((button.dialog, QueuedInput::Menu(DialogInput::Delete, None)));
+    if let Ok(button) = buttons.get(click.entity) {
+        clicks.queue(&mut click, button.dialog, button.input());
     }
 }
 
 /// Back is Escape for the pointer.
-fn click_back(
-    mut click: On<PointerClick>,
-    buttons: Query<&DialogBack>,
-    mut inputs: ResMut<DialogInputs>,
-) {
-    let Ok(button) = buttons.get(click.entity) else {
-        return;
-    };
-    click.propagate(false);
-    if click.button == PointerButton::Primary {
+fn click_back(mut click: On<PointerClick>, buttons: Query<&DialogBack>, mut clicks: DialogClicks) {
+    if let Ok(button) = buttons.get(click.entity) {
         let escape = DialogInput::Key(MenuKey::Back);
-        inputs
-            .0
-            .push((button.dialog, QueuedInput::Menu(escape, None)));
+        clicks.queue(&mut click, button.dialog, escape);
     }
 }
 
@@ -664,14 +692,32 @@ type PressTargets = (
     Option<&'static super::Hoverable>,
 );
 
+type DialogInputNode = Or<(
+    With<DialogRowNode>,
+    With<DialogAnswer>,
+    With<DialogBack>,
+    With<DialogDelete>,
+)>;
+
+/// Judges every primary press on an input of a dialog, before anything else can
+/// turn it away, and makes a button that takes it look held. The press stops at
+/// the first input it reaches, the one the player pressed: a row's Delete stands
+/// inside its row, and a second verdict there would replace the button's.
 fn note_press(
     mut press: On<PointerPress>,
+    inputs: Query<(), DialogInputNode>,
     buttons: Query<PressTargets, Without<InteractionDisabled>>,
     dialogs: Query<(Entity, &Dialog, &DialogCursor, &DialogStyle)>,
     settings: Option<Res<SettingsOpen>>,
+    mut clicks: DialogClicks,
     mut commands: Commands,
 ) {
-    if press.button != PointerButton::Primary || settings.is_some() {
+    if press.button != PointerButton::Primary || !inputs.contains(press.entity) {
+        return;
+    }
+    press.propagate(false);
+    let refused = clicks.judge(&press);
+    if refused || settings.is_some() {
         return;
     }
     let Ok((answer, back, delete, cursor_hover, hoverable)) = buttons.get(press.entity) else {
@@ -690,10 +736,10 @@ fn note_press(
     let Ok((_, dialog, cursor, style)) = dialogs.get(owner) else {
         return;
     };
-    let can_delete = delete.is_none() || cursor.0.can_delete(&dialog.rows);
+    let acts = delete.is_none_or(|delete| delete.can_ask(dialog, cursor));
     if ((style.motion.moves_widgets() && style.motion.press_px != 0.0)
         || style.button_pressed != Raised::default())
-        && can_delete
+        && acts
         && item.is_some_and(|item| item.live)
         && top_dialog(
             dialogs
@@ -701,7 +747,6 @@ fn note_press(
                 .map(|(entity, _, _, style)| (entity, style.z)),
         ) == Some(owner)
     {
-        press.propagate(false);
         commands
             .entity(press.entity)
             .insert((Pressed, HeldBy(press.pointer.id)));
@@ -761,10 +806,10 @@ fn run_dialogs(
         let widget_active = (drawn || pause) && settings_open.is_none();
         let (input, entry) = match input {
             QueuedInput::Menu(input, entry) => (input, entry),
-            QueuedInput::HoverDelete(widget) => {
+            QueuedInput::HoverDelete(widget, button) => {
                 if widget_active
                     && cursor.asking().is_none()
-                    && (!style.paints_widgets() || cursor.0.can_delete(&content.rows))
+                    && (!style.paints_widgets() || button.can_ask(content, &cursor))
                 {
                     widgets.write(WidgetMoved {
                         widget,
@@ -1002,16 +1047,33 @@ pub(super) mod tests {
         HitData::new(Entity::PLACEHOLDER, 0.0, None, None)
     }
 
-    /// A click on `entity`, as picking reports it; no frame runs.
-    fn click_with(app: &mut App, entity: Entity, button: PointerButton) {
-        app.world_mut().trigger(PointerClick {
+    /// Moves the clock on; no frame runs.
+    pub(super) fn wait(app: &mut App, time: Duration) {
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(time);
+    }
+
+    /// Waits until the next click is no half of a double click.
+    pub(in crate::plugin) fn wait_out_a_double_click(app: &mut App) {
+        wait(app, 2 * PickingSettings::default().multi_click_interval);
+    }
+
+    /// A short click on `entity`, as picking reports it.
+    fn click_event(entity: Entity, button: PointerButton) -> PointerClick {
+        PointerClick {
             entity,
             pointer: pointer(),
             button,
             hit: hit(),
             duration: Duration::ZERO,
             count: 1,
-        });
+        }
+    }
+
+    /// A click on `entity` without a press, which always acts; no frame runs.
+    fn click_with(app: &mut App, entity: Entity, button: PointerButton) {
+        app.world_mut().trigger(click_event(entity, button));
     }
 
     pub(in crate::plugin) fn click(app: &mut App, entity: Entity) {
@@ -1106,7 +1168,10 @@ pub(super) mod tests {
         asks[0].delete = Some(question());
         let dialog = spawn_dialog(&mut app, 20, asks);
         let row = row_node(&mut app, dialog, 1);
-        let delete = app.world_mut().spawn(DialogDelete { dialog }).id();
+        let delete = app
+            .world_mut()
+            .spawn(DialogDelete { dialog, row: None })
+            .id();
         let yes = app
             .world_mut()
             .spawn(DialogAnswer { dialog, yes: true })
