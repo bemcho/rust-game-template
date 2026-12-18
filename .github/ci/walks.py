@@ -218,15 +218,11 @@ class Game:
 
     def press(self, key):
         # As the walker's `center-id:` and `key:K:0.2`: focus the game's window
-        # (there is no window manager to do it), then hold the key 0.2 s.
-        press = ["xdotool", "search", "--sync", "--onlyvisible", "--name", ".", "windowfocus", "--sync", "%1",
-                 "keydown", key, "sleep", "0.2", "keyup", key]
-        try:
-            pressed = subprocess.run(press, timeout=XDOTOOL_TIMEOUT_S).returncode == 0
-        except subprocess.TimeoutExpired:
-            pressed = False
-        if not pressed:
-            raise WalkError(f"xdotool could not focus the game's window and press {key}")
+        # (there is no window manager to do it), then hold the key 0.2 s
+        # through XTEST. A key sent to a window instead (xdotool's window
+        # stack) can name a window the server refuses.
+        xdotool("windowfocus", "--sync", window_under_pointer())
+        xdotool("keydown", key, "sleep", "0.2", "keyup", key)
 
     def wait_for_exit(self, key):
         try:
@@ -247,6 +243,22 @@ class Game:
     def errors(self):
         lines = self.log_text().splitlines()
         return [line for line in lines if " ERROR" in line or "panicked" in line][:5]
+
+
+def xdotool(*args):
+    try:
+        done = subprocess.run(["xdotool", *args], capture_output=True, text=True, timeout=XDOTOOL_TIMEOUT_S)
+    except subprocess.TimeoutExpired as late:
+        raise WalkError(f"xdotool {' '.join(args)} took over {XDOTOOL_TIMEOUT_S} s") from late
+    if done.returncode != 0:
+        raise WalkError(f"xdotool {' '.join(args)} failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+def window_under_pointer():
+    xdotool("mousemove", "640", "360")
+    location = dict(line.split("=", 1) for line in xdotool("getmouselocation", "--shell").split())
+    return location["WINDOW"]
 
 
 def grab(png):
