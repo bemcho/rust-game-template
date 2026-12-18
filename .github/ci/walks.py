@@ -40,6 +40,7 @@ QUIT_SHORTCUT = re.compile(r"Agent playtest quit shortcut: (\S+)")
 READY_TIMEOUT_S = 300
 QUIT_TIMEOUT_S = 60
 XDOTOOL_TIMEOUT_S = 15
+FIRST_FRAME_TIMEOUT_S = 30
 POLL_S = 0.2
 
 
@@ -184,11 +185,28 @@ class Game:
         if status is not None:
             raise WalkError(f"the game exited ({status}) {when}")
 
+    def wait_for_first_frame(self):
+        """As walk.sh: the ready line can come before a frame reaches the window."""
+        probe = self.out / ".first-frame.png"
+        deadline = time.monotonic() + FIRST_FRAME_TIMEOUT_S
+        while not self.shows_a_frame(probe):
+            self.raise_if_exited("before its first frame")
+            if time.monotonic() > deadline:
+                raise WalkError(f"no nonblack frame within {FIRST_FRAME_TIMEOUT_S} s of the ready line")
+            time.sleep(POLL_S)
+        probe.unlink()
+
+    def shows_a_frame(self, probe):
+        grab(probe)
+        measured = subprocess.run(["identify", "-format", "%[fx:maxima]", str(probe)],
+                                  capture_output=True, text=True)
+        if measured.returncode != 0:
+            raise WalkError(f"identify could not read {probe.name}: {measured.stderr.strip()}")
+        return float(measured.stdout) > 0
+
     def capture(self, name):
         self.raise_if_exited(f"before shot {name}")
-        shot = self.out / f"{self.call.tag}-{name}.png"
-        if subprocess.run(["import", "-window", "root", str(shot)]).returncode != 0:
-            raise WalkError(f"capture of shot {name} failed")
+        grab(self.out / f"{self.call.tag}-{name}.png")
 
     def quit(self):
         found = QUIT_SHORTCUT.search(self.log_text())
@@ -231,6 +249,11 @@ class Game:
         return [line for line in lines if " ERROR" in line or "panicked" in line][:5]
 
 
+def grab(png):
+    if subprocess.run(["import", "-window", "root", str(png)]).returncode != 0:
+        raise WalkError(f"capture of {png.name} failed")
+
+
 @dataclass
 class Settings:
     tree: Path
@@ -248,6 +271,7 @@ def play(call, out, settings, steps):
     try:
         game.start()
         game.wait_until_ready()
+        game.wait_for_first_frame()
         run_steps(game, steps)
         game.quit()
     finally:
