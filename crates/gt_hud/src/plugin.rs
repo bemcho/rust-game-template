@@ -1,6 +1,7 @@
 //! The Bevy side: `WorldInput`, filled in `PreUpdate` from picking and input
 //! focus, the notices, and the keep-clear panel.
 
+mod frame_rate;
 mod keep_clear;
 mod notice;
 
@@ -16,6 +17,7 @@ use bevy::window::PrimaryWindow;
 
 use crate::stack::pointer_is_worlds;
 
+pub use frame_rate::{FrameRateCorner, FrameRatePlugin, FrameRateReadout};
 pub use keep_clear::{
     Floating, KeepClear, KeepClearPlugin, KeepClearSystems, clear_of, text_bounds,
 };
