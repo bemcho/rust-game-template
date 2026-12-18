@@ -1312,6 +1312,35 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
   gt_npc --release -- --ignored timing --nocapture` prints the index's rebuild
   and query timings.
 
+### `gt_select`: click and box selection, and the first box along a ray
+
+| | |
+|---|---|
+| Screen (no plugin) | `pick`, `hits_outline`, `in_box`, `is_drag`, `DRAG_PIXELS` (4 logical px) |
+| World (no plugin) | `ray_enters_box`, `first_hit` |
+| Bevy adapter | `plugin::hit_mesh_outline` (feature `bevy`, on by default) |
+| Plugin | none |
+| Flags | none |
+
+- **Ranking.** `pick` takes `(key, rank)` pairs and returns the key of the
+  smallest finite rank of 0 or more; equal ranks go to the smaller key, so the
+  answer does not depend on the order of the candidates.
+- **On screen.** `is_drag` says whether a press moved more than `DRAG_PIXELS`
+  on either axis; `in_box` tests a point against the inclusive rectangle of a
+  drag, whichever way it went; `hits_outline` tests a cursor against the convex
+  hull of projected vertices, with an allowance in logical pixels.
+  `hit_mesh_outline` projects a mesh through a camera and calls it; a vertex
+  that does not project rejects the whole outline.
+- **In the world.** `ray_enters_box` is the distance along a ray (in units of
+  the direction's length) at which it enters a box, 0 from inside or on it, and
+  `None` for a miss, a box wholly behind, a zero direction, an inverted box or a
+  non-finite value. A direction component of exactly 0 is parallel to its slab,
+  so a ray starting on a face plane gets no false hit (Bevy's
+  `RayCast3d::aabb_intersection_at` reports one there). `first_hit` returns the
+  key of the box a ray enters first, through `pick`.
+- **What the game supplies:** the cursor in logical pixels, the camera ray, the
+  boxes and their keys (an `Entity` is a fine key), and what a hit selects.
+
 ### `gt_hud`: input, notices, frame rate and floating panels
 
 | | |

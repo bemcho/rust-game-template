@@ -45,6 +45,65 @@ pub fn pick<K: Copy + Ord>(candidates: impl IntoIterator<Item = (K, f32)>) -> Op
         .map(|(key, _)| key)
 }
 
+/// Distance along the ray, in units of `direction`'s length, at which it first enters the
+/// box `min..=max`: 0 when `origin` is inside or on the box.
+///
+/// `None` when the ray misses the box, the box lies wholly behind `origin`, `direction` is
+/// zero, the box is inverted on some axis, any input is not finite, or the entry distance
+/// overflows `f32`: a returned distance is always finite.
+pub fn ray_enters_box(
+    origin: [f32; 3],
+    direction: [f32; 3],
+    min: [f32; 3],
+    max: [f32; 3],
+) -> Option<f32> {
+    if !is_valid_query(origin, direction, min, max) {
+        return None;
+    }
+    let (mut enter, mut exit) = (0.0_f32, f32::INFINITY);
+    for axis in 0..3 {
+        let (near, far) = slab_span(origin[axis], direction[axis], min[axis], max[axis])?;
+        enter = enter.max(near);
+        exit = exit.min(far);
+    }
+    // A tiny direction component can overflow both distances to infinity on a miss.
+    (enter <= exit && enter.is_finite()).then_some(enter)
+}
+
+/// The key of the box the ray enters first, by [`ray_enters_box`]; equal distances go to the
+/// smaller key, as in [`pick`]. `None` when the ray enters no box.
+pub fn first_hit<K: Copy + Ord>(
+    origin: [f32; 3],
+    direction: [f32; 3],
+    boxes: impl IntoIterator<Item = (K, [f32; 3], [f32; 3])>,
+) -> Option<K> {
+    pick(boxes.into_iter().filter_map(|(key, min, max)| {
+        ray_enters_box(origin, direction, min, max).map(|distance| (key, distance))
+    }))
+}
+
+fn is_valid_query(origin: [f32; 3], direction: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
+    [origin, direction, min, max]
+        .iter()
+        .flatten()
+        .all(|value| value.is_finite())
+        && direction.iter().any(|&component| component != 0.0)
+        && (0..3).all(|axis| min[axis] <= max[axis])
+}
+
+/// The span of ray distances inside one axis's slab. A ray parallel to the slab is inside it
+/// everywhere or nowhere; dividing by its zero component instead would give NaN on a face.
+fn slab_span(origin: f32, direction: f32, min: f32, max: f32) -> Option<(f32, f32)> {
+    if direction == 0.0 {
+        return (min..=max)
+            .contains(&origin)
+            .then_some((f32::NEG_INFINITY, f32::INFINITY));
+    }
+    let to_min = (min - origin) / direction;
+    let to_max = (max - origin) / direction;
+    Some((to_min.min(to_max), to_min.max(to_max)))
+}
+
 fn convex_hull(vertices: &[[f32; 2]]) -> Vec<[f32; 2]> {
     // Normalize signed zeros so total_cmp keeps equal vertices adjacent for deduplication.
     let mut points: Vec<_> = vertices.iter().map(|&[x, y]| [x + 0.0, y + 0.0]).collect();
@@ -197,5 +256,169 @@ mod select_geometry {
             ],
             10.0
         ));
+    }
+
+    const UNIT_MIN: [f32; 3] = [-1.0, -1.0, -1.0];
+    const UNIT_MAX: [f32; 3] = [1.0, 1.0, 1.0];
+
+    #[test]
+    fn a_ray_enters_a_box_ahead_at_its_near_face_and_misses_one_beside_it() {
+        assert_eq!(
+            ray_enters_box([-5.0, 0.0, 0.0], [1.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            Some(4.0)
+        );
+        assert_eq!(
+            ray_enters_box([-5.0, 0.0, 0.0], [2.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            Some(2.0)
+        );
+        assert_eq!(
+            ray_enters_box([-5.0, 3.0, 0.0], [1.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn a_box_around_or_touching_the_origin_is_entered_at_zero() {
+        assert_eq!(
+            ray_enters_box([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            Some(0.0)
+        );
+        assert_eq!(
+            ray_enters_box([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            Some(0.0)
+        );
+        // On the +x face, moving along it: x is fixed on the face plane.
+        assert_eq!(
+            ray_enters_box([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], UNIT_MIN, UNIT_MAX),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn a_box_partly_behind_the_origin_is_entered_at_its_face_ahead() {
+        // The corner (10, 0, -10) is behind the origin: (-1, 0, -10) . (-1, 0, 5) = -49 < 0.
+        // x is inside its slab from 1 to 21, z from -2 to 2, so the ray enters at 1.
+        let (min, max) = ([-10.0, -1.0, -10.0], [10.0, 1.0, 10.0]);
+        assert_eq!(
+            ray_enters_box([11.0, 0.0, 0.0], [-1.0, 0.0, 5.0], min, max),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn a_slanted_ray_misses_beside_a_corner_where_its_slab_spans_do_not_overlap() {
+        // Inside x from 2 to 4, inside y from -1 to 1: never inside both.
+        assert_eq!(
+            ray_enters_box([-3.0, 0.0, 0.0], [1.0, 1.0, 0.0], UNIT_MIN, UNIT_MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn a_slanted_ray_enters_where_the_later_slab_entry_is() {
+        // Inside x from 2 to 4, inside y from 0.5 to 2.5: the x entry at 2 is the later one.
+        assert_eq!(
+            ray_enters_box([-3.0, -1.5, 0.0], [1.0, 1.0, 0.0], UNIT_MIN, UNIT_MAX),
+            Some(2.0)
+        );
+    }
+
+    #[test]
+    fn a_miss_whose_distances_overflow_to_infinity_stays_a_miss() {
+        // Both slabs' distances overflow f32 to (inf, inf), so enter <= exit holds on a miss.
+        assert_eq!(
+            ray_enters_box([-5.0, -5.0, 0.0], [1e-40, 1e-41, 0.0], UNIT_MIN, UNIT_MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn a_box_wholly_behind_the_origin_is_missed() {
+        assert_eq!(
+            ray_enters_box([5.0, 0.0, 0.0], [1.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn a_ray_parallel_to_a_face_hits_inside_its_slab_and_misses_outside() {
+        assert_eq!(
+            ray_enters_box([-5.0, 0.5, 0.5], [1.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            Some(4.0)
+        );
+        assert_eq!(
+            ray_enters_box([-5.0, 1.5, 0.5], [1.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn a_straight_down_ray_on_a_face_plane_beside_the_box_misses() {
+        // Bevy's slab test multiplies by the direction's reciprocal: on the north face plane
+        // that is 0 x inf = NaN, which wins its min and reports a hit here.
+        let (min, max) = ([0.0, 0.0, 0.0], [10.0, 8.0, 10.0]);
+        assert_eq!(
+            ray_enters_box([25.0, 50.0, 10.0], [0.0, -1.0, 0.0], min, max),
+            None
+        );
+    }
+
+    #[test]
+    fn a_straight_down_ray_on_a_face_plane_inside_the_other_slab_hits_the_roof() {
+        let (min, max) = ([0.0, 0.0, 0.0], [10.0, 8.0, 10.0]);
+        assert_eq!(
+            ray_enters_box([5.0, 50.0, 10.0], [0.0, -1.0, 0.0], min, max),
+            Some(42.0)
+        );
+    }
+
+    #[test]
+    fn no_ray_or_no_box_enters_nothing() {
+        let inside = [0.0, 0.0, 0.0];
+        assert_eq!(
+            ray_enters_box(inside, [0.0, -0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            None
+        );
+        assert_eq!(
+            ray_enters_box([f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            None
+        );
+        assert_eq!(
+            ray_enters_box(inside, [f32::INFINITY, 0.0, 0.0], UNIT_MIN, UNIT_MAX),
+            None
+        );
+        assert_eq!(
+            ray_enters_box(inside, [1.0, 0.0, 0.0], [f32::NEG_INFINITY; 3], UNIT_MAX),
+            None
+        );
+        assert_eq!(
+            ray_enters_box(inside, [1.0, 0.0, 0.0], UNIT_MAX, UNIT_MIN),
+            None
+        );
+    }
+
+    #[test]
+    fn first_hit_is_the_nearer_box_whatever_the_order() {
+        let near = ('n', [2.0, -1.0, -1.0], [3.0, 1.0, 1.0]);
+        let far = ('f', [6.0, -1.0, -1.0], [7.0, 1.0, 1.0]);
+        let beside = ('b', [0.0, 5.0, -1.0], [1.0, 6.0, 1.0]);
+        let ray = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert_eq!(first_hit(ray.0, ray.1, [far, beside, near]), Some('n'));
+        assert_eq!(first_hit(ray.0, ray.1, [near, far]), Some('n'));
+        assert_eq!(first_hit(ray.0, ray.1, [beside]), None);
+    }
+
+    #[test]
+    fn first_hit_breaks_a_tie_by_the_smaller_key() {
+        let (min, max) = ([2.0, -1.0, -1.0], [3.0, 1.0, 1.0]);
+        let ray = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert_eq!(
+            first_hit(ray.0, ray.1, [(9, min, max), (4, min, max)]),
+            Some(4)
+        );
+        assert_eq!(
+            first_hit(ray.0, ray.1, [(4, min, max), (9, min, max)]),
+            Some(4)
+        );
     }
 }
