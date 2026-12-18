@@ -3295,6 +3295,10 @@ pub(super) mod tests {
         assert_eq!(selected_tab(&app), Tab::Custom(1));
     }
 
+    pub(in crate::plugin) fn panel_bounds(app: &App) -> Rect {
+        bounds(app, app.world().resource::<Screen<TestAction>>().panel)
+    }
+
     pub(in crate::plugin) fn menu_focus(app: &App) -> Focus {
         app.world().resource::<Screen<TestAction>>().menu.focus()
     }
@@ -3304,7 +3308,11 @@ pub(super) mod tests {
     }
 
     pub(in crate::plugin) fn open_news(scratch: &Scratch) -> (App, Entity) {
-        let mut app = pointer_app(scratch);
+        styled_news(scratch, &ScreenStyle::default())
+    }
+
+    pub(in crate::plugin) fn styled_news(scratch: &Scratch, style: &ScreenStyle) -> (App, Entity) {
+        let mut app = styled_pointer_app(scratch, style);
         app.world_mut()
             .resource_mut::<GameTabs>()
             .register_game_tab(game_tab("news", "News"))
@@ -6097,7 +6105,7 @@ pub(super) mod tests {
         focus.set(entity, FocusCause::Navigated);
     }
 
-    fn root(app: &mut App) -> Entity {
+    pub(in crate::plugin) fn root(app: &mut App) -> Entity {
         let world = app.world_mut();
         let mut roots = world.query_filtered::<Entity, With<SettingsScreen>>();
         roots.single(world).expect("one screen")

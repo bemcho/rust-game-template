@@ -1,21 +1,24 @@
 //! Settings controls for game-owned tab content.
-use bevy::input_focus::{InputFocus, tab_navigation::TabIndex};
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input_focus::{FocusedInput, InputFocus, tab_navigation::TabIndex};
 use bevy::prelude::*;
-use bevy::text::{EditableText, EditableTextSystems, TextCursorStyle};
+use bevy::text::{EditableText, EditableTextSystems, LineBreak, TextCursorStyle};
 use bevy::ui_widgets::TextInput;
 
 use super::ScreenStyle;
-use super::raised::RaisedNode;
+use super::raised::{OutlineBase, RaisedNode, paint_outline};
 use super::screen::{label, row_layout, text_font};
 
 const HEIGHT: f32 = 44.;
 const GAP: f32 = 12.;
 
 pub(super) fn add(app: &mut App) {
-    app.add_systems(Update, paint_buttons).add_systems(
-        PostUpdate,
-        (show_placeholders, submit).after(EditableTextSystems),
-    );
+    app.add_message::<SubmitRequest>()
+        .add_systems(Update, (paint_buttons, paint_surfaces, focus_outline))
+        .add_systems(
+            PostUpdate,
+            (show_placeholders, submit).after(EditableTextSystems),
+        );
 }
 
 pub struct TextFieldSpec {
@@ -45,14 +48,14 @@ pub fn spawn_text_field(
     let well = commands
         .spawn((
             Node {
-                height: px(HEIGHT),
+                border: UiRect::all(px(style.panel_border_width)),
                 flex_shrink: 0.,
                 align_items: AlignItems::Center,
                 margin: UiRect::vertical(px(GAP)),
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(style.dim.with_alpha(0.12)),
+            surface(style),
             ChildOf(parent),
         ))
         .id();
@@ -91,7 +94,10 @@ pub fn spawn_text_field(
             ChildOf(well),
         ))
         .id();
-    commands.entity(field).insert(TextField { placeholder });
+    commands
+        .entity(field)
+        .insert(TextField { placeholder })
+        .observe(request_submit);
     field
 }
 
@@ -118,17 +124,37 @@ fn show_placeholders(
     }
 }
 
-fn submit(
-    focus: Option<Res<InputFocus>>,
-    keys: Res<ButtonInput<KeyCode>>,
+// Keep each press and its target through Bevy's deferred text edits.
+#[derive(Message)]
+struct SubmitRequest(Entity);
+
+fn request_submit(
+    event: On<FocusedInput<KeyboardInput>>,
     fields: Query<&EditableText, With<TextField>>,
-    mut submissions: MessageWriter<TextFieldSubmitted>,
+    mut requests: MessageWriter<SubmitRequest>,
 ) {
-    if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
-        && let Some(field) = focus.and_then(|focus| focus.get())
+    let field = event.original_event_target();
+    if event.input.state.is_pressed()
+        && event.input.logical_key == Key::Enter
         && let Ok(editable) = fields.get(field)
         && !editable.is_composing()
     {
+        requests.write(SubmitRequest(field));
+    }
+}
+
+fn submit(
+    mut requests: MessageReader<SubmitRequest>,
+    fields: Query<&EditableText, With<TextField>>,
+    mut submissions: MessageWriter<TextFieldSubmitted>,
+) {
+    for &SubmitRequest(field) in requests.read() {
+        let Ok(editable) = fields.get(field) else {
+            continue;
+        };
+        if editable.is_composing() {
+            continue;
+        }
         submissions.write(TextFieldSubmitted {
             field,
             text: text_field_value(editable),
@@ -163,7 +189,56 @@ pub struct ListRowPressed {
 }
 
 #[derive(Component)]
-struct RowButton;
+struct RowButton {
+    selected: bool,
+    caption: Entity,
+}
+
+#[derive(Component)]
+struct Surface;
+
+fn surface(style: &ScreenStyle) -> impl Bundle {
+    (
+        Surface,
+        BackgroundColor(style.panel),
+        BorderColor::all(style.panel_border),
+    )
+}
+
+fn paint_surfaces(
+    mut commands: Commands,
+    style: Res<ScreenStyle>,
+    mut surfaces: Query<(RaisedNode, Ref<Surface>)>,
+) {
+    for (mut node, surface) in &mut surfaces {
+        if surface.is_added() || style.is_changed() {
+            node.paint(&mut commands, &style.raised);
+        }
+    }
+}
+
+type WellOutlines<'w, 's> =
+    Query<'w, 's, (Option<&'static Outline>, Option<&'static OutlineBase>), With<Surface>>;
+
+fn focus_outline(
+    mut commands: Commands,
+    style: Res<ScreenStyle>,
+    focus: Option<Res<InputFocus>>,
+    fields: Query<(Entity, &ChildOf), With<TextField>>,
+    wells: WellOutlines,
+) {
+    let focused = focus.and_then(|focus| focus.get());
+    for (field, parent) in &fields {
+        let well = parent.parent();
+        if let Ok((current, base)) = wells.get(well) {
+            let next = style
+                .focus_outline
+                .as_ref()
+                .filter(|_| focused == Some(field));
+            paint_outline(commands.entity(well), current, base, next);
+        }
+    }
+}
 
 pub fn spawn_list_row(
     commands: &mut Commands,
@@ -177,8 +252,10 @@ pub fn spawn_list_row(
                 align_items: AlignItems::Center,
                 column_gap: px(GAP),
                 margin: UiRect::vertical(px(GAP / 2.)),
+                border: UiRect::all(px(style.panel_border_width)),
                 ..row_layout(style, false)
             },
+            surface(style),
             ChildOf(parent),
         ))
         .id();
@@ -193,22 +270,32 @@ pub fn spawn_list_row(
             },
             ChildOf(root),
         ))
-        .with_child(label(spec.label, style.text, style, None))
+        .with_child((
+            label(spec.label, style.text, style, None),
+            TextLayout::linebreak(LineBreak::WordOrCharacter),
+        ))
         .id();
     let detail = commands
-        .spawn((label(spec.detail, style.dim, style, None), ChildOf(text)))
+        .spawn((
+            label(spec.detail, style.dim, style, None),
+            TextLayout::linebreak(LineBreak::WordOrCharacter),
+            ChildOf(text),
+        ))
         .id();
-    let switch = spec.switch.map(|mut on| {
-        let (switch, caption) = row_button(commands, root, switch_text(style, on), style);
+    let switch = spec.switch.map(|on| {
+        let switch = row_button(commands, root, switch_text(style, on), on, style);
         commands.entity(switch).observe(
             move |click: On<PointerClick>,
                   style: Res<ScreenStyle>,
+                  mut buttons: Query<&mut RowButton>,
                   mut labels: Query<&mut Text>,
                   mut toggles: MessageWriter<ListRowToggled>| {
                 if click.button == PointerButton::Primary {
-                    on = !on;
+                    let mut button = buttons.get_mut(switch).expect("switch");
+                    let on = !button.selected;
+                    button.selected = on;
                     labels
-                        .get_mut(caption)
+                        .get_mut(button.caption)
                         .expect("switch caption")
                         .0
                         .clone_from(switch_text(&style, on));
@@ -219,7 +306,7 @@ pub fn spawn_list_row(
         switch
     });
     let button = spec.button.map(|caption| {
-        let (button, _) = row_button(commands, root, &caption, style);
+        let button = row_button(commands, root, &caption, false, style);
         commands.entity(button).observe(
             move |click: On<PointerClick>, mut presses: MessageWriter<ListRowPressed>| {
                 if click.button == PointerButton::Primary {
@@ -249,11 +336,12 @@ fn row_button(
     commands: &mut Commands,
     parent: Entity,
     caption: &str,
+    selected: bool,
     style: &ScreenStyle,
-) -> (Entity, Entity) {
+) -> Entity {
     let button = commands
         .spawn((
-            RowButton,
+            BackgroundColor(Color::NONE),
             Node {
                 min_height: px(HEIGHT),
                 min_width: px(HEIGHT),
@@ -272,16 +360,32 @@ fn row_button(
             ChildOf(button),
         ))
         .id();
-    (button, text)
+    commands.entity(button).insert(RowButton {
+        selected,
+        caption: text,
+    });
+    button
 }
 
 fn paint_buttons(
     mut commands: Commands,
     style: Res<ScreenStyle>,
-    mut buttons: Query<RaisedNode, Added<RowButton>>,
+    mut buttons: Query<(RaisedNode, Ref<RowButton>, &mut BackgroundColor)>,
+    mut inks: Query<&mut TextColor>,
 ) {
-    for mut button in &mut buttons {
-        button.paint(&mut commands, &style.button);
+    for (mut node, button, mut background) in &mut buttons {
+        if !button.is_changed() && !style.is_changed() {
+            continue;
+        }
+        let selected = style.selection.as_ref().filter(|_| button.selected);
+        node.paint(
+            &mut commands,
+            selected.map_or(&style.button, |look| &look.raised),
+        );
+        background.0 = selected.map_or(Color::NONE, |look| look.background);
+        if let Ok(mut ink) = inks.get_mut(button.caption) {
+            ink.0 = selected.map_or(style.text, |look| look.text);
+        }
     }
 }
 
@@ -289,15 +393,18 @@ fn paint_buttons(
 mod tests {
     use super::*;
     use crate::SettingsOpen;
+    use crate::plugin::SelectionLook;
+    use crate::plugin::raised::tests::{lit_fixture, look_of, raised_fixture, raised_of};
     use crate::plugin::screen::tests::{
-        bounds, menu_focus, open_news, press_and_release, primary_window, show_news,
+        bounds, menu_focus, panel_bounds, press_and_release, primary_window, root, show_news,
+        styled_news,
     };
     use crate::plugin::tests::Scratch;
     use bevy::input::ButtonState;
-    use bevy::input::keyboard::{Key, KeyboardInput};
     use bevy::input_focus::{
         InputDispatchPlugin, InputFocusPlugin, pointer_focus::PointerFocusPlugin,
     };
+    use bevy::text::TextEdit;
 
     fn only_message<M: Message>(app: &App) -> &M {
         let messages = app.world().resource::<Messages<M>>();
@@ -311,8 +418,37 @@ mod tests {
         press_and_release(app, center);
     }
 
+    fn theme() -> ScreenStyle {
+        ScreenStyle {
+            panel: Color::srgb(0.1, 0.15, 0.2),
+            panel_border_width: 1.,
+            raised: raised_fixture(9.),
+            focus_outline: Some(Outline::new(px(2), px(1), Color::WHITE)),
+            button_node: Node {
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            button: raised_fixture(6.),
+            selection: Some(SelectionLook {
+                raised: lit_fixture(),
+                background: Color::srgb(0.8, 0.6, 0.2),
+                text: Color::BLACK,
+            }),
+            ..default()
+        }
+    }
+
+    fn assert_surface(app: &App, entity: Entity) {
+        let style = app.world().resource::<ScreenStyle>();
+        assert_eq!(raised_of(app, entity), look_of(&style.raised));
+        assert_eq!(
+            app.world().get::<BackgroundColor>(entity).unwrap().0,
+            style.panel
+        );
+    }
+
     fn focused_field(scratch: &Scratch, max_chars: usize) -> (App, Entity) {
-        let (mut app, area) = open_news(scratch);
+        let (mut app, area) = styled_news(scratch, &theme());
         app.add_plugins((InputFocusPlugin, InputDispatchPlugin, PointerFocusPlugin));
         let style = app.world().resource::<ScreenStyle>().clone();
         let field = spawn_text_field(
@@ -332,6 +468,11 @@ mod tests {
     }
 
     fn key(app: &mut App, key_code: KeyCode, logical_key: Key, state: ButtonState) {
+        queue_key(app, key_code, logical_key, state);
+        app.update();
+    }
+
+    fn queue_key(app: &mut App, key_code: KeyCode, logical_key: Key, state: ButtonState) {
         let window = primary_window(app);
         let text = match &logical_key {
             Key::Character(c) if state.is_pressed() => Some(c.clone()),
@@ -345,7 +486,6 @@ mod tests {
             repeat: false,
             window,
         });
-        app.update();
     }
 
     fn tap(app: &mut App, code: KeyCode, logical: Key) {
@@ -376,6 +516,83 @@ mod tests {
         assert_eq!(
             app.world().get::<Visibility>(hint),
             Some(&Visibility::Inherited)
+        );
+    }
+
+    #[test]
+    fn both_enters_see_edits_from_the_same_frame() {
+        let scratch = Scratch::new("field-two-enters");
+        let (mut app, field) = focused_field(&scratch, 12);
+        queue_key(
+            &mut app,
+            KeyCode::KeyA,
+            Key::Character("a".into()),
+            ButtonState::Pressed,
+        );
+        queue_key(&mut app, KeyCode::Enter, Key::Enter, ButtonState::Pressed);
+        queue_key(&mut app, KeyCode::Enter, Key::Enter, ButtonState::Released);
+        key(
+            &mut app,
+            KeyCode::NumpadEnter,
+            Key::Enter,
+            ButtonState::Pressed,
+        );
+        let messages = app.world().resource::<Messages<TextFieldSubmitted>>();
+        let current = messages.iter_current_update_messages();
+        assert_eq!(current.len(), 2);
+        for submission in current {
+            assert_eq!(submission.field, field);
+            assert_eq!(submission.text, "a");
+        }
+    }
+
+    #[test]
+    fn enter_accepting_composition_does_not_submit() {
+        let scratch = Scratch::new("field-compose");
+        let (mut app, field) = focused_field(&scratch, 12);
+        app.world_mut()
+            .get_mut::<EditableText>(field)
+            .unwrap()
+            .queue_edit(TextEdit::ImeSetCompose {
+                value: "a".into(),
+                cursor: None,
+            });
+        app.update();
+        let mut editable = app.world_mut().get_mut::<EditableText>(field).unwrap();
+        assert!(editable.is_composing());
+        editable.queue_edit(TextEdit::ImeCommit {
+            value: "あ".into()
+        });
+        key(&mut app, KeyCode::Enter, Key::Enter, ButtonState::Pressed);
+        assert_eq!(
+            text_field_value(app.world().get::<EditableText>(field).unwrap()),
+            "あ"
+        );
+        assert!(
+            app.world()
+                .resource::<Messages<TextFieldSubmitted>>()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn clicking_outside_blurs_the_well_without_submitting() {
+        let scratch = Scratch::new("field-blur");
+        let (mut app, field) = focused_field(&scratch, 12);
+        let well = app.world().get::<ChildOf>(field).unwrap().parent();
+        assert_surface(&app, well);
+        assert_eq!(
+            app.world().get::<Outline>(well),
+            theme().focus_outline.as_ref()
+        );
+        press_and_release(&mut app, Vec2::splat(10.));
+        let screen = root(&mut app);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(screen));
+        assert!(app.world().get::<Outline>(well).is_none());
+        assert!(
+            app.world()
+                .resource::<Messages<TextFieldSubmitted>>()
+                .is_empty()
         );
     }
 
@@ -426,16 +643,16 @@ mod tests {
         assert!(!app.world().contains_resource::<SettingsOpen>());
     }
 
-    fn list(scratch: &Scratch) -> (App, ListRow) {
-        let (mut app, area) = open_news(scratch);
+    fn list(scratch: &Scratch, on: bool) -> (App, ListRow) {
+        let (mut app, area) = styled_news(scratch, &theme());
         let style = app.world().resource::<ScreenStyle>().clone();
         let row = spawn_list_row(
             &mut app.world_mut().commands(),
             area,
             ListRowSpec {
-                label: "Source".into(),
-                detail: "Last checked".into(),
-                switch: Some(false),
+                label: "L".repeat(40),
+                detail: "d".repeat(200),
+                switch: Some(on),
                 button: Some("Remove".into()),
             },
             &style,
@@ -444,23 +661,60 @@ mod tests {
         (app, row)
     }
 
+    fn assert_switch(app: &App, switch: Entity, on: bool) {
+        let style = app.world().resource::<ScreenStyle>();
+        let selected = style.selection.as_ref().unwrap();
+        let (face, fill, ink) = if on {
+            (&selected.raised, selected.background, selected.text)
+        } else {
+            (&style.button, Color::NONE, style.text)
+        };
+        let caption = app.world().get::<RowButton>(switch).unwrap().caption;
+        assert_eq!(raised_of(app, switch), look_of(face));
+        assert_eq!(app.world().get::<BackgroundColor>(switch).unwrap().0, fill);
+        assert_eq!(app.world().get::<TextColor>(caption).unwrap().0, ink);
+        assert_eq!(
+            &app.world().get::<Text>(caption).unwrap().0,
+            switch_text(style, on)
+        );
+    }
+
     #[test]
-    fn list_row_switch_sends_toggled() {
-        let scratch = Scratch::new("list-switch");
-        let (mut app, row) = list(&scratch);
-        let switch = row.switch.unwrap();
-        click(&mut app, switch);
-        let toggled = only_message::<ListRowToggled>(&app);
-        assert_eq!(toggled.switch, switch);
-        assert!(toggled.on);
-        click(&mut app, switch);
-        assert!(!only_message::<ListRowToggled>(&app).on);
+    fn list_row_switch_sends_toggled_and_repaints() {
+        for initial in [false, true] {
+            let scratch = Scratch::new("list-switch");
+            let (mut app, row) = list(&scratch, initial);
+            let switch = row.switch.unwrap();
+            assert_switch(&app, switch, initial);
+            click(&mut app, switch);
+            let toggled = only_message::<ListRowToggled>(&app);
+            assert_eq!(toggled.switch, switch);
+            assert_eq!(toggled.on, !initial);
+            assert_switch(&app, switch, !initial);
+        }
+    }
+
+    #[test]
+    fn long_text_stays_inside_the_row_and_panel() {
+        let scratch = Scratch::new("list-long");
+        let (app, row) = list(&scratch, false);
+        assert_surface(&app, row.root);
+        let panel = panel_bounds(&app);
+        let line = bounds(&app, row.root);
+        assert!(panel.contains(line.min) && panel.contains(line.max));
+        let column = app.world().get::<ChildOf>(row.detail).unwrap().parent();
+        let switch = bounds(&app, row.switch.unwrap());
+        for child in app.world().get::<Children>(column).unwrap().iter() {
+            let text = bounds(&app, child);
+            assert!(line.contains(text.min) && line.contains(text.max));
+            assert!(text.max.x <= switch.min.x - GAP);
+        }
     }
 
     #[test]
     fn list_row_button_sends_pressed() {
         let scratch = Scratch::new("list-button");
-        let (mut app, row) = list(&scratch);
+        let (mut app, row) = list(&scratch, false);
         let button = row.button.unwrap();
         click(&mut app, button);
         assert_eq!(only_message::<ListRowPressed>(&app).button, button);
@@ -469,7 +723,7 @@ mod tests {
     #[test]
     fn list_row_clickables_have_44px_and_12px() {
         let scratch = Scratch::new("list-layout");
-        let (app, row) = list(&scratch);
+        let (app, row) = list(&scratch, false);
         let text = app.world().get::<ChildOf>(row.detail).unwrap().parent();
         let switch = bounds(&app, row.switch.unwrap());
         let button = bounds(&app, row.button.unwrap());
