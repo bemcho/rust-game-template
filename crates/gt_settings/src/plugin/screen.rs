@@ -25,10 +25,10 @@ use super::raised::{
 };
 use super::row_scroll::{RowScroll, scroll_limit};
 use super::{
-    ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, HoverItem, Hoverable,
-    KeepDisplay, MenuMoved, OpenSettings, PendingDisplay, Rebind, RevertDisplay, SetDisplay,
-    SetGameValue, SetPreset, SetVolume, Settings, SettingsClosed, SettingsOpen, WidgetMoved,
-    WidgetSystems, display_choices, display_name, menu_keys,
+    ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, GameTabArea, GameTabs,
+    HoverItem, Hoverable, KeepDisplay, MenuMoved, OpenSettings, PendingDisplay, Rebind,
+    RevertDisplay, SetDisplay, SetGameValue, SetPreset, SetVolume, Settings, SettingsClosed,
+    SettingsOpen, WidgetMoved, WidgetSystems, display_choices, display_name, menu_keys,
 };
 use crate::dialog::{MenuKey, MenuMove};
 use crate::menu::{
@@ -140,13 +140,14 @@ impl ScreenTexts {
         }
     }
 
-    fn tab(&self, tab: Tab) -> &str {
+    fn tab<'a>(&'a self, tab: Tab, areas: &'a [TabArea]) -> &'a str {
         match tab {
             Tab::Display => &self.display,
             Tab::Audio => &self.audio,
             Tab::Graphics => &self.graphics,
             Tab::Controls => &self.controls,
             Tab::Game => &self.game,
+            Tab::Custom(index) => &areas[index].label,
         }
     }
 }
@@ -333,6 +334,11 @@ enum ScreenInput {
     Key(MenuInput),
 }
 
+struct TabArea {
+    entity: Entity,
+    label: String,
+}
+
 /// The open screen.
 #[derive(Resource)]
 struct Screen<A: Send + Sync + 'static> {
@@ -341,6 +347,7 @@ struct Screen<A: Send + Sync + 'static> {
     panel: Entity,
     /// Holds the tabs and the rows, drawn again when the menu changed.
     body: Entity,
+    areas: Vec<TabArea>,
     /// The line under the rows.
     note: Entity,
     drawn_note: Option<Note>,
@@ -485,6 +492,10 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
         .add_systems(PostUpdate, reveal_selected::<A>.after(UiSystems::Layout));
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bevy injects the screen resources and input state"
+)]
 fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     mut requests: MessageReader<OpenSettings>,
     (screen, handoff): (Option<Res<Screen<A>>>, Option<ResMut<SettingsHandoff>>),
@@ -493,7 +504,8 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         Option<Res<PendingDisplay>>,
         Res<ShowReduceMotion>,
     ),
-    (bindings, style, game_rows): (Res<Bindings<A>>, Res<ScreenStyle>, Res<GameRows>),
+    (bindings, style): (Res<Bindings<A>>, Res<ScreenStyle>),
+    (game_rows, game_tabs): (Res<GameRows>, Res<GameTabs>),
     monitor: WindowMonitor,
     mut focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
@@ -519,6 +531,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
             presets: &presets,
             display: choices,
             game_rows: &game_rows.0,
+            game_tab_count: game_tabs.0.len(),
             reduce_motion_row: reduce_motion.0,
         },
         |binding: &Binding| display_name(*binding),
@@ -533,7 +546,9 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     if let Some(focus) = &mut focus {
         focus.set(root, FocusCause::Navigated);
     }
+    let areas = spawn_game_tab_areas(&mut commands, body, &game_tabs);
     commands.insert_resource(Screen {
+        areas,
         menu,
         root,
         panel,
@@ -852,10 +867,10 @@ impl Target {
     /// Which item of the screen a button is, for the hover: a different number
     /// for each. The tabs take the first slots, the rows' buttons follow.
     /// A cursor row uses its slot to track entry without changing its lit look.
-    fn slot(self) -> u32 {
-        let tabs = Tab::ALL.len() as u32;
+    fn slot(self, tab_count: usize) -> u32 {
+        let tabs = tab_count as u32;
         match self {
-            Target::Tab(one) => Tab::ALL.iter().position(|&tab| tab == one).unwrap_or(0) as u32,
+            Target::Tab(one) => tab_index(one) as u32,
             Target::Step { row, forward } => tabs + row as u32 * 4 + u32::from(forward),
             Target::Reset(row) => tabs + row as u32 * 4 + 2,
             Target::Row(row) => tabs + row as u32 * 4 + 3,
@@ -985,6 +1000,10 @@ fn takes_focus_with_it(root: Entity, holder: Entity, presence: &Presence) -> boo
 
 /// Updates the line under the rows each frame, and draws the tabs and rows
 /// again when the menu changed.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bevy injects the screen state and UI queries"
+)]
 fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     screen: Option<ResMut<Screen<A>>>,
     style: Res<ScreenStyle>,
@@ -992,6 +1011,7 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     mut texts: Query<(&mut Text, &mut TextFont, &mut TextColor)>,
     mut nodes: Query<&mut Node>,
     scrolls: Query<&ScrollPosition>,
+    children: Query<&Children>,
     mut commands: Commands,
 ) {
     let Some(mut screen) = screen else {
@@ -999,6 +1019,7 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
     };
     // While a key is awaited the buttons are not hovered, and tick nothing.
     let hover = Hovering {
+        tab_count: Tab::ALL.len() + screen.areas.len(),
         root: screen.root,
         live: screen.capture.is_none(),
         tab: screen.menu.tab(),
@@ -1063,11 +1084,35 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         .cloned()
         .unwrap_or_default();
     let mut viewport = None;
+    // Only the tab strip and menu rows belong to the redraw.
+    if let Ok(children) = children.get(screen.body) {
+        for child in children.iter() {
+            if !screen.areas.iter().any(|area| area.entity == child) {
+                commands.entity(child).despawn();
+            }
+        }
+    }
+    for (index, area) in screen.areas.iter().enumerate() {
+        if let Ok(mut node) = nodes.get_mut(area.entity) {
+            node.display = if tab == Tab::Custom(index) && !hover.confirming {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+    }
+    let strip = spawn_tabs(
+        &mut commands,
+        &menu.tabs(),
+        &screen.areas,
+        &style,
+        hover,
+        scrollable,
+    );
     commands
         .entity(screen.body)
-        .despawn_children()
+        .insert_child(0, strip)
         .with_children(|body| {
-            spawn_tabs(body, &menu.tabs(), tab, &style, hover, scrollable);
             let selected = menu.selected();
             if scrollable {
                 let list = spawn_scrollable_rows::<A>(body, rows, selected, &style, hover, offset);
@@ -1253,17 +1298,28 @@ pub(super) fn stop_pointer_events(root: &mut EntityCommands) {
 /// `light_hover`'s, when hover or the targets change.
 #[derive(Clone, Copy)]
 struct Hovering {
+    tab_count: usize,
     root: Entity,
     live: bool,
     tab: Tab,
     confirming: bool,
 }
 
+fn tab_index(tab: Tab) -> usize {
+    match tab {
+        Tab::Custom(index) => Tab::ALL.len() + index,
+        _ => Tab::ALL
+            .iter()
+            .position(|&built_in| built_in == tab)
+            .expect("built-in tab"),
+    }
+}
+
 impl Hovering {
     fn item(self, target: Target) -> Hoverable {
         Hoverable {
             live: self.live,
-            ..Hoverable::new(self.root, target.slot())
+            ..Hoverable::new(self.root, target.slot(self.tab_count))
         }
     }
 }
@@ -1589,21 +1645,43 @@ impl PaintState {
     }
 }
 
+fn spawn_game_tab_areas(commands: &mut Commands, body: Entity, tabs: &GameTabs) -> Vec<TabArea> {
+    tabs.0
+        .iter()
+        .map(|tab| {
+            let area = GameTabArea {
+                key: tab.key.clone(),
+            };
+            let column = Node {
+                display: Display::None,
+                flex_direction: FlexDirection::Column,
+                ..default()
+            };
+            TabArea {
+                entity: commands.spawn((area, column, ChildOf(body))).id(),
+                label: tab.label.clone(),
+            }
+        })
+        .collect()
+}
+
 fn spawn_tabs(
-    body: &mut ChildSpawnerCommands,
+    commands: &mut Commands,
     tabs: &[Tab],
-    shown: Tab,
+    areas: &[TabArea],
     style: &ScreenStyle,
     hover: Hovering,
     fixed: bool,
-) {
+) -> Entity {
+    let shown = hover.tab;
     let line = Node {
         flex_shrink: if fixed { 0.0 } else { 1.0 },
         column_gap: px(style.font_size),
         margin: UiRect::bottom(px(style.row_gap)),
         ..default()
     };
-    body.spawn(line).with_children(|line| {
+    let mut strip = commands.spawn(line);
+    strip.with_children(|line| {
         for &tab in tabs {
             let target = Target::Tab(tab);
             let selected = style.selection.as_ref().filter(|_| tab == shown);
@@ -1641,7 +1719,7 @@ fn spawn_tabs(
                 ..BorderColor::DEFAULT
             };
             let label = label(
-                style.texts.tab(tab),
+                style.texts.tab(tab, areas),
                 color,
                 style,
                 style.heading_font.as_ref(),
@@ -1669,6 +1747,7 @@ fn spawn_tabs(
             }
         }
     });
+    strip.id()
 }
 
 /// List rows scroll at their natural height. Apply and Back stay outside
@@ -1896,11 +1975,11 @@ fn spawn_row(
     // The row at the same index on another tab or on the confirmation page
     // is a different widget. Small buttons keep their stock slots.
     let page = if hover.confirming {
-        Tab::ALL.len()
+        hover.tab_count
     } else {
-        hover.tab as usize
+        tab_index(hover.tab)
     };
-    let item = CursorHover(hover.item(Target::Row(index * (Tab::ALL.len() + 1) + page)));
+    let item = CursorHover(hover.item(Target::Row(index * (hover.tab_count + 1) + page)));
     let mut node = body.spawn((target, item));
     if style.paints_widgets() {
         node.insert(PaintedWidget::default());
@@ -2097,7 +2176,7 @@ pub(super) mod tests {
     use super::*;
     use crate::dialog::MenuMove;
     use crate::values::{DisplayMode, DisplaySettings};
-    use crate::{GameChoice, GameRow};
+    use crate::{GameChoice, GameRow, GameTab};
 
     use super::super::raised::tests::{
         RaisedNodes, cancel, drag_end, lit_fixture, look_of, press, raised_fixture, raised_of,
@@ -3145,6 +3224,121 @@ pub(super) mod tests {
             tap(app, KeyCode::Tab);
         }
         assert_eq!(selected_tab(app), Tab::Game);
+    }
+
+    fn game_tab(key: &str, label: &str) -> GameTab {
+        GameTab {
+            key: key.into(),
+            label: label.into(),
+        }
+    }
+
+    #[test]
+    fn register_game_tab_refuses_duplicate_or_blank() {
+        let mut tabs = GameTabs::default();
+        tabs.register_game_tab(game_tab("news", "News")).unwrap();
+        for tab in [
+            game_tab("news", "Other"),
+            game_tab("mods", "  "),
+            game_tab("bad key", "Bad"),
+        ] {
+            assert!(tabs.register_game_tab(tab).is_err());
+        }
+    }
+
+    #[test]
+    fn game_tab_follows_game_in_registration_order() {
+        let scratch = Scratch::new("game-tab-order");
+        let mut app = screen_without_bindings(&scratch);
+        register_test_game_row(&mut app);
+        for tab in [game_tab("news", "News"), game_tab("mods", "Mods")] {
+            app.world_mut()
+                .resource_mut::<GameTabs>()
+                .register_game_tab(tab)
+                .unwrap();
+        }
+        open(&mut app);
+        assert_eq!(
+            tab_labels(&app),
+            ["Display", "Audio", "Graphics", "Game", "News", "Mods"]
+        );
+        click(&mut app, Target::Tab(Tab::Game));
+        for (index, key) in ["news", "mods"].into_iter().enumerate() {
+            click(&mut app, Target::Tab(Tab::Custom(index)));
+            assert_eq!(selected_tab(&app), Tab::Custom(index));
+            let world = app.world_mut();
+            let visible: Vec<_> = world
+                .query::<(&GameTabArea, &Node)>()
+                .iter(world)
+                .filter(|(_, node)| node.display == Display::Flex)
+                .map(|(area, _)| area.key.as_str())
+                .collect();
+            assert_eq!(visible, [key]);
+        }
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+        assert_eq!(selected_tab(&app), Tab::Custom(0));
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(selected_tab(&app), Tab::Custom(1));
+    }
+
+    fn open_news(scratch: &Scratch) -> (App, Entity) {
+        let mut app = screen_app(scratch);
+        app.world_mut()
+            .resource_mut::<GameTabs>()
+            .register_game_tab(game_tab("news", "News"))
+            .unwrap();
+        open(&mut app);
+        let world = app.world_mut();
+        let (entity, area) = world
+            .query::<(Entity, &GameTabArea)>()
+            .single(world)
+            .unwrap();
+        assert_eq!(area.key, "news");
+        (app, entity)
+    }
+
+    #[test]
+    fn game_tab_area_survives_redraw() {
+        let scratch = Scratch::new("game-tab-redraw");
+        let (mut app, area) = open_news(&scratch);
+        let child = app.world_mut().spawn((Node::default(), ChildOf(area))).id();
+        click(&mut app, Target::Tab(Tab::Custom(0)));
+        click(&mut app, Target::Tab(Tab::Audio));
+        tap(&mut app, KeyCode::ArrowLeft);
+        assert!(shows(&mut app, "95%"));
+        assert_eq!(app.world().get::<ChildOf>(child).unwrap().parent(), area);
+    }
+
+    #[test]
+    fn game_tab_area_hidden_on_other_tabs() {
+        let scratch = Scratch::new("game-tab-display");
+        let (mut app, area) = open_news(&scratch);
+        assert_eq!(
+            app.world().get::<Node>(area).unwrap().display,
+            Display::None
+        );
+        click(&mut app, Target::Tab(Tab::Custom(0)));
+        assert_eq!(
+            app.world().get::<Node>(area).unwrap().display,
+            Display::Flex
+        );
+        click(&mut app, Target::Tab(Tab::Display));
+        assert_eq!(
+            app.world().get::<Node>(area).unwrap().display,
+            Display::None
+        );
+    }
+
+    #[test]
+    fn closing_settings_despawns_game_tab_area() {
+        let scratch = Scratch::new("game-tab-close");
+        let (mut app, _) = open_news(&scratch);
+        click(&mut app, Target::Tab(Tab::Custom(0)));
+        click(&mut app, Target::Row(1));
+        let world = app.world_mut();
+        assert_eq!(world.query::<&GameTabArea>().iter(world).count(), 0);
     }
 
     // Expected baseline PASS: the stock screen already hides Controls without bindings.
@@ -5224,7 +5418,7 @@ pub(super) mod tests {
         let mut count = 0;
         for tab in Tab::ALL {
             count += 1;
-            slots.insert(Target::Tab(tab).slot());
+            slots.insert(Target::Tab(tab).slot(Tab::ALL.len()));
         }
         for row in 0..8 {
             for target in [
@@ -5237,7 +5431,7 @@ pub(super) mod tests {
                 Target::Row(row),
             ] {
                 count += 1;
-                slots.insert(target.slot());
+                slots.insert(target.slot(Tab::ALL.len()));
             }
         }
         assert_eq!(slots.len(), count, "a slot is used twice");
@@ -5711,7 +5905,7 @@ pub(super) mod tests {
                 _ => None,
             })
             .collect();
-        tabs.sort_by_key(|&tab| tab as usize);
+        tabs.sort_by_key(|&tab| tab_index(tab));
         assert_eq!(tabs, [Tab::Display, Tab::Audio, Tab::Graphics]);
     }
 

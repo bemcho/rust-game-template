@@ -70,6 +70,7 @@ fn open_with_game_rows(
             presets: &presets,
             display: choices,
             game_rows: rows,
+            game_tab_count: 0,
         },
         |key| format!("<{key}>"),
         MenuTexts::default(),
@@ -884,10 +885,32 @@ fn the_texts_can_be_replaced() {
             presets: &["Auto".to_owned()],
             display: choices,
             game_rows: &[],
+            game_tab_count: 0,
         },
         char::to_string,
         texts,
     );
     menu.input(MenuInput::Tab(Tab::Audio));
     assert_eq!(selected_label(&menu), "All");
+}
+
+#[test]
+fn game_tab_focus_stays_on_apply_and_back() {
+    let mut menu = open();
+    menu.game_tab_count = 1;
+    menu.input(MenuInput::PrevTab);
+    assert_eq!(menu.focus(), (Tab::Custom(0), 0));
+    assert_eq!(
+        rows_as_text(&menu),
+        expected(&[
+            ("Apply", "", RowKind::PrimaryButton),
+            ("Back", "", RowKind::Button),
+        ])
+    );
+    menu.input(MenuInput::Down);
+    assert_eq!(menu.selected(), 1);
+    menu.input(MenuInput::Up);
+    assert_eq!(menu.selected(), 0);
+    menu.input(MenuInput::NextTab);
+    assert_eq!(menu.tab(), Tab::Display);
 }

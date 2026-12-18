@@ -119,6 +119,55 @@ pub struct SetGameValue {
     pub value: String,
 }
 
+/// A Settings tab whose contents the game supplies.
+#[cfg(feature = "screen")]
+pub struct GameTab {
+    /// Unique identifier copied to the corresponding [`GameTabArea`].
+    pub key: String,
+    /// Text on the tab button.
+    pub label: String,
+}
+
+/// Game-filled tabs in registration order, added by [`SettingsPlugin`].
+#[cfg(feature = "screen")]
+#[derive(Resource, Default)]
+pub struct GameTabs(Vec<GameTab>);
+
+#[cfg(feature = "screen")]
+impl GameTabs {
+    /// Append a tab after the built-in tabs the next time Settings opens.
+    ///
+    /// # Errors
+    /// Rejects duplicate or empty keys, keys containing whitespace, `=` or
+    /// `#`, and labels containing no visible text.
+    pub fn register_game_tab(&mut self, tab: GameTab) -> Result<(), String> {
+        let key = &tab.key;
+        if !is_file_key(key) {
+            return Err(format!(
+                "game tab key {key:?} must be nonempty and contain no `=`, `#` or whitespace"
+            ));
+        }
+        if self.0.iter().any(|known| known.key == *key) {
+            return Err(format!("game tab {key:?} is already registered"));
+        }
+        if tab.label.trim().is_empty() {
+            return Err(format!("game tab {key:?} needs a label"));
+        }
+        self.0.push(tab);
+        Ok(())
+    }
+}
+
+/// A column for game-owned children, created once per tab when Settings opens.
+/// Only the selected tab is visible. Children survive redraws and are removed
+/// with the screen. The game manages focus and input inside the column.
+#[cfg(feature = "screen")]
+#[derive(Component)]
+pub struct GameTabArea {
+    /// The registered [`GameTab::key`].
+    pub key: String,
+}
+
 /// The game's Settings rows, in registration order. Added by [`SettingsPlugin`].
 #[cfg(feature = "screen")]
 #[derive(Resource, Default)]
@@ -792,7 +841,7 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             );
         #[cfg(feature = "screen")]
         {
-            app.init_resource::<GameRows>();
+            app.init_resource::<GameRows>().init_resource::<GameTabs>();
             if let Some(style) = &self.screen {
                 screen::add::<A>(app, style.clone(), self.reduce_motion_row);
             }
