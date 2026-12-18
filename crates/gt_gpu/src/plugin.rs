@@ -38,9 +38,9 @@ const SYSFS_PCI: &str = "/sys/bus/pci/devices";
 /// landed in the 246 MiB host-visible device-local window (BAR). If a block
 /// won't fit, gpu-allocator retries without requiring device-local memory.
 /// It can still select the same memory type and fail again. To keep uploads
-/// out of the BAR, the minimum host block must exceed 246 MiB. That requires
-/// a device range starting above ~492 MiB, so both device endpoints clamp
-/// to 256 MiB. On a 4 GB card a new block that large can fail
+/// out of the BAR, the minimum host block (half the requested device minimum,
+/// rounded up to a multiple of 4 MiB) must exceed 246 MiB. Both device
+/// endpoints then clamp to 256 MiB. On a 4 GB card a new block that large can fail
 /// where a smaller one fits. Bevy quits on out-of-memory errors, so the
 /// owner chose to accept occasional slow loads.
 ///
