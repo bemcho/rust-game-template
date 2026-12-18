@@ -14,10 +14,13 @@
 #   below lacks its X11 input and capture helpers (xinput.py, capture.sh).
 #   walks.py launches the game as walk.sh does and runs the walks with only
 #   sleep and shot steps whole, checks included: rts-town, rts-compound,
-#   rts-stack, rts-sound, rts-sound-muted and rts-npc. The walks with key or
-#   mouse steps (dataviz, rts, rts-orders, rts-route, rts-intro) run as a
-#   start-up smoke only (ready line, one shot, quit by F12), without their
-#   input steps and checks.
+#   rts-sound, rts-sound-muted and rts-npc. The walks with key or mouse steps
+#   (dataviz, rts, rts-orders, rts-route, rts-intro) run as a start-up smoke
+#   only (ready line, one shot, quit by F12), without their input steps and
+#   checks.
+# - rts-stack runs as a smoke too (--smoke-only): its check wants the
+#   200-unit stack open (max_overlap < 0.05) by 19.5 s, which takes 60 FPS;
+#   at lavapipe's 5 FPS it was still 0.565 then (CI run 50252009331).
 # - The audio of -A walks is recorded by the snapshot's own audio.py, on a
 #   private PulseAudio null sink, as in the queue.
 # - Games run with --allow-slow-gpu: gt_gpu refuses a CPU rasterizer otherwise.
@@ -140,11 +143,15 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 1280x720x24"
           python3 .github/ci/walks.py --tree "$GITHUB_WORKSPACE" --game-arg=--allow-slow-gpu
+          --smoke-only rts-stack
       - name: Upload the walks' logs and shots
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: playtest-walks
-          path: target/playtest/walk-*/
+          # Not the private sinks' PulseAudio cookies.
+          path: |
+            target/playtest/walk-*/
+            !target/playtest/walk-*/config/
           retention-days: 14
           if-no-files-found: warn

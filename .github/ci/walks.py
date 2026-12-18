@@ -39,6 +39,7 @@ WALK_PATH = re.compile(r"/walk-([\w-]+)/")
 QUIT_SHORTCUT = re.compile(r"Agent playtest quit shortcut: (\S+)")
 READY_TIMEOUT_S = 300
 QUIT_TIMEOUT_S = 60
+XDOTOOL_TIMEOUT_S = 15
 POLL_S = 0.2
 
 
@@ -194,10 +195,20 @@ class Game:
         if found is None:
             raise WalkError("the game did not log its agent playtest quit shortcut")
         self.raise_if_exited("before its quit shortcut")
-        press = ["xdotool", "mousemove", "640", "360", "key", found.group(1)]
-        if subprocess.run(press).returncode != 0:
-            raise WalkError(f"xdotool could not press {found.group(1)}")
+        self.press(found.group(1))
         self.wait_for_exit(found.group(1))
+
+    def press(self, key):
+        # As the walker's `center-id:` and `key:K:0.2`: focus the game's window
+        # (there is no window manager to do it), then hold the key 0.2 s.
+        press = ["xdotool", "search", "--sync", "--onlyvisible", "--name", ".", "windowfocus", "--sync", "%1",
+                 "keydown", key, "sleep", "0.2", "keyup", key]
+        try:
+            pressed = subprocess.run(press, timeout=XDOTOOL_TIMEOUT_S).returncode == 0
+        except subprocess.TimeoutExpired:
+            pressed = False
+        if not pressed:
+            raise WalkError(f"xdotool could not focus the game's window and press {key}")
 
     def wait_for_exit(self, key):
         try:
@@ -224,20 +235,20 @@ class Game:
 class Settings:
     tree: Path
     factory: Path
-    time_scale: float
     game_args: list[str]
+    smoke_only: list[str]
 
     def export(self):
         """pwq.json's lines, the walker calls' `-c` included, expand these."""
         os.environ.update(PWQ_TREE=str(self.tree), DF_FACTORY=str(self.factory))
 
 
-def play(call, out, settings):
+def play(call, out, settings, steps):
     game = Game(call, out, settings)
     try:
         game.start()
         game.wait_until_ready()
-        run_steps(game, call.steps if call.scripted else ["shot:start"], settings.time_scale)
+        run_steps(game, steps)
         game.quit()
     finally:
         game.stop()
@@ -245,23 +256,24 @@ def play(call, out, settings):
             print(f"  log: {line}")
 
 
-def run_steps(game, steps, time_scale):
+def run_steps(game, steps):
     for step in steps:
         kind, value = step.split(":", 1)
         if kind == "sleep":
-            time.sleep(float(value) * time_scale)
+            time.sleep(float(value))
         else:
             game.capture(value)
 
 
 def run_walk(walk, settings):
     started = time.monotonic()
-    mode = "walk" if walk.call.scripted else "smoke"
+    whole = walk.call.scripted and walk.tag not in settings.smoke_only
+    mode = "walk" if whole else "smoke"
     print(f"== walk-{walk.tag} ({mode})", flush=True)
     failures = [f"prepare: {line}" for line in walk.before if not run_shell(line)]
     out = settings.tree / "target/playtest" / f"walk-{walk.tag}"
     try:
-        play(walk.call, out, settings)
+        play(walk.call, out, settings, walk.call.steps if whole else ["shot:start"])
     except WalkError as error:
         failures.append(str(error))
     if mode == "walk":
@@ -274,8 +286,9 @@ def summary(outcomes):
     for o in outcomes:
         result = "pass" if not o.failures else "FAIL: " + "; ".join(o.failures).replace("|", "\\|")
         rows.append(f"| {o.tag} | {o.mode} | {result} | {o.seconds:.0f} s |")
-    note = ("\n`smoke`: the walk has key or mouse steps, which need the walker's X11 helpers; "
-            "the game started with its flags, was captured once and quit, and its checks did not run.\n")
+    note = ("\n`smoke`: the walk has key or mouse steps, which need the walker's X11 helpers, or the "
+            "workflow names it with --smoke-only (see its header); the game started with its flags, "
+            "was captured once and quit, and its checks did not run.\n")
     return "\n".join(rows) + "\n" + note
 
 
@@ -292,8 +305,8 @@ def arguments():
     parser.add_argument("--tree", type=Path, default=Path(os.environ.get("PWQ_TREE", ".")).resolve())
     parser.add_argument("--factory", type=Path, default=os.environ.get("DF_FACTORY"),
                         help="the Dark Factory checkout whose audio.py records -A walks")
-    parser.add_argument("--time-scale", type=float, default=1.0,
-                        help="multiplies every sleep step, for a renderer slower than the queue's GPU")
+    parser.add_argument("--smoke-only", action="append", default=[], metavar="TAG",
+                        help="run this scripted walk as a start-up smoke: its checks cannot hold here")
     parser.add_argument("--game-arg", action="append", default=[], help="added to every game's flags")
     parser.add_argument("--only", nargs="*", help="run only these walk tags")
     return parser.parse_args()
@@ -303,14 +316,17 @@ def main():
     args = arguments()
     if args.factory is None:
         sys.exit("walks.py: set DF_FACTORY or --factory to the Dark Factory checkout")
-    settings = Settings(args.tree, args.factory.resolve(), args.time_scale, args.game_arg)
+    settings = Settings(args.tree, args.factory.resolve(), args.game_arg, args.smoke_only)
     settings.export()
     verify = json.loads((args.tree / "pwq.json").read_text())["phases"]["verify"]["run"]
     try:
         walks = walks_of(verify)
     except (PwqFormatError, getopt.GetoptError) as error:
         sys.exit(f"walks.py: {error}")
-    chosen = [walk for walk in walks if not args.only or walk.tag in args.only]
+    unknown = set(args.smoke_only + (args.only or [])) - {walk.tag for walk in walks}
+    if unknown:
+        sys.exit(f"walks.py: pwq.json has no walks {sorted(unknown)}")
+    chosen =[walk for walk in walks if not args.only or walk.tag in args.only]
     outcomes = [run_walk(walk, settings) for walk in chosen]
     publish(summary(outcomes))
     sys.exit(1 if any(o.failures for o in outcomes) else 0)
