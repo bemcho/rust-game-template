@@ -133,6 +133,23 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Suggested fix:** a second ignored timing test that steers a crowd of 1,000 NPCs among 5,000 bodies in a headless
   app and prints the mean and max of `NpcStats::ms`.
 
+## gt_stream: a pinned model can never be released
+
+- **What:** `StreamedModels::pin` (`crates/gt_stream/src/plugin/models.rs:189`, ledger `pin` at `crates/gt_stream/src/ledger.rs:558`)
+  is one-way. There is no public `unpin` or `release_all`; `unload` is `pub(crate)` (`models.rs:284`) and only
+  out-of-memory recovery calls it.
+- **Shows:** a game that pins a whole set (Aetherfall pins all 190 parts of the new Rock City) and then gives it up keeps
+  every part in the budget and on the card: after a failed load (the game falls back to its old scene, but the ledger keeps
+  admitting and holding the parts as room appears), and when the game leaves the state that uses them (a battle after
+  Home keeps the pinned city resident, so a 4 GB card can hit out-of-memory in the battle).
+- **Where:** `crates/gt_stream/src/plugin/models.rs` (`pin`, `unload`) and `crates/gt_stream/src/ledger.rs` (`pin`, `unload`).
+- **Found:** 2026-12-18 by the independent review of Aetherfall `task/city-visit` (report
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-visit-review.md`, finding 4). The game works around it
+  by despawning the parts on failure; the memory stays held.
+- **Suggested fix:** `StreamedModels::unpin(path)` (the model becomes evictable like an unpinned one) and
+  `release(path)` (unpin and unload now), with ledger tests; then Aetherfall calls them in its city's failure path and on
+  leaving Home.
+
 ## gt_stream: out-of-memory recovery leaves a dropped model's parts in the upload queue
 
 - **What:** `recover_from_out_of_memory` unloads every resident model and clears each from `ModelResidency`
