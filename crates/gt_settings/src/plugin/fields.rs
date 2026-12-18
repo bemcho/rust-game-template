@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(submitted.text, "xあ");
         app.update();
         let messages = app.world().resource::<Messages<TextFieldSubmitted>>();
-        assert_eq!(messages.iter_current_update_messages().len(), 0);
+        assert_eq!(messages.len(), 1);
     }
 
     #[test]
