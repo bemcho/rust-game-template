@@ -26,7 +26,7 @@ pub struct TextFieldSpec {
     pub max_chars: usize,
 }
 
-/// Enter submits the current value without clearing it.
+/// Each Enter submits the value after pending edits finish, without clearing it.
 #[derive(Message)]
 pub struct TextFieldSubmitted {
     pub field: Entity,
@@ -145,21 +145,27 @@ fn request_submit(
 
 fn submit(
     mut requests: MessageReader<SubmitRequest>,
+    mut waiting: Local<Vec<Entity>>,
     fields: Query<&EditableText, With<TextField>>,
     mut submissions: MessageWriter<TextFieldSubmitted>,
 ) {
-    for &SubmitRequest(field) in requests.read() {
+    // A clipboard read can hold up edits across frames. Keep one entry per press.
+    waiting.extend(requests.read().map(|request| request.0));
+    waiting.retain(|&field| {
         let Ok(editable) = fields.get(field) else {
-            continue;
+            return false;
         };
-        if editable.is_composing() {
-            continue;
+        if editable.pending_paste.is_some() || !editable.pending_edits.is_empty() {
+            return true;
         }
-        submissions.write(TextFieldSubmitted {
-            field,
-            text: text_field_value(editable),
-        });
-    }
+        if !editable.is_composing() {
+            submissions.write(TextFieldSubmitted {
+                field,
+                text: text_field_value(editable),
+            });
+        }
+        false
+    });
 }
 
 pub struct ListRowSpec {
@@ -544,6 +550,55 @@ mod tests {
             assert_eq!(submission.field, field);
             assert_eq!(submission.text, "a");
         }
+    }
+
+    fn enter_with_pending_edit(app: &mut App, field: Entity) {
+        use bevy::ecs::schedule::common_conditions::run_once;
+
+        // Queue after Bevy's edit pass so the insert waits until the next frame.
+        app.add_systems(
+            PostUpdate,
+            (move |mut fields: Query<&mut EditableText>| {
+                fields
+                    .get_mut(field)
+                    .unwrap()
+                    .queue_edit(TextEdit::Insert("x".into()));
+            })
+            .after(EditableTextSystems)
+            .before(submit)
+            .run_if(run_once),
+        );
+        key(app, KeyCode::Enter, Key::Enter, ButtonState::Pressed);
+        assert!(
+            app.world()
+                .resource::<Messages<TextFieldSubmitted>>()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn enter_waits_for_the_pending_edit() {
+        let scratch = Scratch::new("field-pending-edit");
+        let (mut app, field) = focused_field(&scratch, 12);
+        enter_with_pending_edit(&mut app, field);
+        app.update();
+        let submitted = only_message::<TextFieldSubmitted>(&app);
+        assert_eq!(submitted.field, field);
+        assert_eq!(submitted.text, "x");
+    }
+
+    #[test]
+    fn despawning_a_field_drops_its_waiting_submission() {
+        let scratch = Scratch::new("field-pending-despawn");
+        let (mut app, field) = focused_field(&scratch, 12);
+        enter_with_pending_edit(&mut app, field);
+        app.world_mut().entity_mut(field).despawn();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Messages<TextFieldSubmitted>>()
+                .is_empty()
+        );
     }
 
     #[test]
