@@ -36,15 +36,17 @@ const SYSFS_PCI: &str = "/sys/bus/pci/devices";
 ///
 /// Aetherfall (RTX 2060, 2026-12-18) sometimes loaded slowly when uploads
 /// landed in the 246 MiB host-visible device-local window (BAR). If a block
-/// won't fit, gpu-allocator falls back to main memory without error. Keeping
-/// uploads out of the BAR requires host blocks of at least 256 MiB, forcing
-/// 256 MiB device blocks. On a 4 GB card a new block that large can fail
+/// won't fit, gpu-allocator retries without requiring device-local memory.
+/// It can still select the same memory type and fail again. To keep uploads
+/// out of the BAR, the minimum host block must exceed 246 MiB. That requires
+/// a device range starting above ~492 MiB, so both device endpoints clamp
+/// to 256 MiB. On a 4 GB card a new block that large can fail
 /// where a smaller one fits. Bevy quits on out-of-memory errors, so the
 /// owner chose to accept occasional slow loads.
 ///
-/// `RenderDiagnosticsPlugin` counts shader invocations for every pass on
-/// supported GPUs. The governor ignores them. Re-enable pipeline statistics
-/// only if the game reads them.
+/// On supported GPUs, `RenderDiagnosticsPlugin` counts shader invocations
+/// for up to 128 passes per frame. The governor ignores these counts.
+/// Re-enable pipeline statistics only if the game reads them.
 pub fn recommended_wgpu_settings() -> WgpuSettings {
     WgpuSettings {
         memory_hints: MemoryHints::Manual {
