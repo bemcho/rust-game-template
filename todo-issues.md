@@ -2,6 +2,20 @@
 
 Known limits and bugs in this repository. Delete an entry in the commit that fixes it.
 
+## gt_settings: Settings stays open after a window close or a state change
+
+- **What:** the Settings screen closes only when its root entity is despawned (`close_screen` reacts to the removal of
+  `SettingsScreen`). Nothing despawns the root when its window closes or the game leaves the state it was opened in.
+- **Shows:** an app that stays alive after closing the window, or that changes state with Settings open, keeps the
+  screen, its `GameTabArea` nodes and `SettingsOpen`; the next request to open Settings is ignored
+  (`crates/gt_settings/src/plugin/screen.rs`, the `open_screen` guard, about line 518 on `task/gt-settings-game-tabs`).
+- **Where:** `crates/gt_settings/src/plugin/screen.rs` (`open_screen`, `close_screen`, the screen root's lifetime).
+- **Found:** 2026-12-18 by the independent review of `task/gt-settings-game-tabs` (report
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/launch-gt-settings-game-tabs-attempt1-144148-sq5l5gak/result.md`);
+  it predates that task, which left it unchanged.
+- **Suggested fix:** despawn the screen root when its target window closes, and give `SettingsPlugin` an optional
+  state (or a `CloseSettings` message) whose exit despawns it; test both paths reopen Settings afterwards.
+
 ## starters/rts: the motor lets a unit into a cell closed to its size class
 
 - **What:** the motor refuses a step only into a `BLOCKED` cell (`cost_at`), as the movement rule says. A large unit
