@@ -16,7 +16,7 @@ no `gt_*` crate depends on another.
 | [`gt_path`](crates/gt_path) | A walk grid for the whole map and group move orders planned off the main thread; and for one mover, a trip searched on a grid the size of the trip and a waypoint order that follows it, with the line it draws on the ground |
 | [`gt_npc`](crates/gt_npc) | Non-player characters: route walks that wait and pass, following a leader's trail at a gap, and noticing and reacting (flee, chase, gather), each ending with a message that says why |
 | [`gt_select`](crates/gt_select) | Click selection against projected mesh outlines with a logical-pixel allowance and a stable tie-break for equal ranks |
-| [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, a timed notice line, and a floating panel kept clear of the text nodes marked `KeepClear` |
+| [`gt_hud`](crates/gt_hud) | Whether the world is on top of the UI for the pointer and the keys, a timed notice line, an optional frame-rate readout, and a floating panel kept clear of the text nodes marked `KeepClear` |
 | [`gt_sound`](crates/gt_sound) | One distance law for positional sounds (with an optional floor in metres for short reaches) and a voice budget for one-shots: thousands of events play as a few voices |
 | [`gt_map`](crates/gt_map) | A minimap and a full map: background, unit dots, the camera's view, clicks as world positions, and the player's pins, notes and pen strokes |
 | [`gt_splash`](crates/gt_splash) | A full-window picture that waits for readiness, with a skippable hold and a fade including the game’s children. Order input filters after `SplashSystems::Skip` in `First` |
