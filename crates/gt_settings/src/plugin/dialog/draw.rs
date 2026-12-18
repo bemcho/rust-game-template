@@ -2413,13 +2413,15 @@ mod tests {
             background: Color::srgb(0.7, 0.9, 0.9),
             text: Color::BLACK,
         };
-        let style = DialogStyle {
+        let mut style = DialogStyle {
             button_raised: raised_fixture(6.),
             button_lit: lit_fixture(),
             button_pressed: raised_fixture(3.),
             selection: Some(selection.clone()),
             ..on_row_style()
         };
+        // A bevel is drawn only on a node with a border.
+        style.row.border = UiRect::all(px(1));
         spawn_with(&mut app, list_dialog(asking_rows()), style.clone());
         let row = rows_drawn(&mut app)[0];
         let row_face = lift_face(&app, row);
