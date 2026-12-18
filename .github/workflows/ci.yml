@@ -1,0 +1,150 @@
+# The public second check of every change to main. The local queue (pwq.json)
+# stays the real gate; these jobs run its `gate`, `build` and `verify` phases
+# as far as a GitHub runner can:
+#
+# - check: gate's fmt and the two clippy lines.
+# - test: gate's two test lines.
+# - build: the build phase, the same two commands (one per starter, so each
+#   binary has the Bevy features of its own starter alone, as in the queue).
+# - playtest: verify's walks on a software GPU (mesa's lavapipe Vulkan) under
+#   Xvfb, through .github/ci/walks.py, which reads pwq.json and runs its lines.
+#
+# Differences from the queue:
+# - The walker (walk.sh) does not run: the public Dark Factory snapshot pinned
+#   below lacks its X11 input and capture helpers (xinput.py, capture.sh).
+#   walks.py launches the game as walk.sh does and runs the walks with only
+#   sleep and shot steps whole, checks included: rts-town, rts-compound,
+#   rts-stack, rts-sound, rts-sound-muted and rts-npc. The walks with key or
+#   mouse steps (dataviz, rts, rts-orders, rts-route, rts-intro) run as a
+#   start-up smoke only (ready line, one shot, quit by F12), without their
+#   input steps and checks.
+# - The audio of -A walks is recorded by the snapshot's own audio.py, on a
+#   private PulseAudio null sink, as in the queue.
+# - Games run with --allow-slow-gpu: gt_gpu refuses a CPU rasterizer otherwise.
+#   Frame times on lavapipe say nothing about a real GPU; no check here judges
+#   them (the queue's verify has none either; the load tests are by hand).
+# - Debug info is off in dev and test builds (smaller caches; backtraces lose
+#   line numbers).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # The public, sanitized Dark Factory snapshot whose audio.py records -A walks.
+  DF_PUBLIC_REPOSITORY: bemcho/dark-factory-public
+  DF_PUBLIC_COMMIT: e4d23798f8ba0521a45722ac0fe248fdd5f01d07
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-name: check
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy, the workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy, gt_collision alone (without the gizmos feature the workspace turns on)
+        run: cargo clippy -p gt_collision --all-targets -- -D warnings
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-name: test
+          free-disk: "true"
+      - name: Test the workspace
+        run: cargo test --workspace
+      - name: Test gt_collision alone
+        run: cargo test -p gt_collision
+
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-name: build
+          free-disk: "true"
+      - name: Build dataviz (playtest profile)
+        run: cargo build --profile playtest -p dataviz
+      - name: Build rts (playtest profile)
+        run: cargo build --profile playtest -p rts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: playtest-binaries
+          path: |
+            target/playtest/dataviz
+            target/playtest/rts
+          retention-days: 7
+          if-no-files-found: error
+
+  playtest:
+    name: playtest
+    needs: build
+    runs-on: ubuntu-24.04
+    # Software rendering is slow: each walk starts the game anew.
+    timeout-minutes: 75
+    env:
+      DF_FACTORY: ${{ github.workspace }}/.ci-walker
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out the pinned Dark Factory snapshot
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.DF_PUBLIC_REPOSITORY }}
+          ref: ${{ env.DF_PUBLIC_COMMIT }}
+          path: .ci-walker
+          persist-credentials: false
+      - name: Install the run packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends \
+            mesa-vulkan-drivers libvulkan1 vulkan-tools \
+            xvfb xdotool imagemagick \
+            libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0 libxkbcommon0 libudev1 \
+            libasound2t64 libasound2-plugins pulseaudio pulseaudio-utils
+      - uses: actions/download-artifact@v8
+        with:
+          name: playtest-binaries
+          path: target/playtest
+      - name: Make the binaries executable
+        run: chmod +x target/playtest/dataviz target/playtest/rts
+      - name: Show the Vulkan device
+        run: vulkaninfo --summary
+      - name: Walk the starters
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x720x24"
+          python3 .github/ci/walks.py --tree "$GITHUB_WORKSPACE" --game-arg=--allow-slow-gpu
+      - name: Upload the walks' logs and shots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playtest-walks
+          path: target/playtest/walk-*/
+          retention-days: 14
+          if-no-files-found: warn

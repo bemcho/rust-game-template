@@ -2676,6 +2676,20 @@ What this means:
 - The queue keeps one checkout per repository and its `target/` between jobs, so only a repository's first queue
   job is cold.
 
+## Continuous integration
+
+`rust-toolchain.toml` pins Rust 1.100.0, the toolchain the games pin (Aetherfall), so the queue, CI and a
+game build with one compiler and one set of clippy lints; move it with the games.
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request to it: `check` (fmt and the two
+clippy lines of the gate), `test` (its two test lines), `build` (the `build` phase) and `playtest` (the `verify`
+walks on mesa's lavapipe under Xvfb). The local queue stays the real gate; CI is the public second check.
+`playtest` runs `.github/ci/walks.py`, which reads `pwq.json` and runs its `verify` lines unchanged, launching
+the game itself in place of `walk.sh`: the public Dark Factory snapshot it pins lacks the walker's X11 helpers.
+A walk with only `sleep:` and `shot:` steps runs whole with its checks; one with key or mouse steps runs as a
+start-up smoke (ready line, one shot, F12). The workflow's header lists the walks of each kind and the other
+differences. A new walk in `pwq.json` needs nothing here, unless it uses a walker option `walks.py` refuses.
+
 ## Consuming from another repo
 
 Depend on each crate you need through git, pinned to a commit on GitHub:
