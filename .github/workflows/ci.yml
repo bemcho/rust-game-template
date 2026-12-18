@@ -1,38 +1,25 @@
-# The public second check of every change to main. The local queue (pwq.json)
-# stays the real gate; these jobs run its `gate`, `build` and `verify` phases
-# as far as a GitHub runner can:
+# The public second check of every change: on a push to main, a push to an
+# agent's task branch (task/**, checked without a pull request) and a pull
+# request to main. The local queue (pwq.json) stays the real gate; these jobs
+# run its `gate` and `build` phases:
 #
 # - check: gate's fmt and the two clippy lines.
 # - test: gate's two test lines.
 # - build: the build phase, the same two commands (one per starter, so each
 #   binary has the Bevy features of its own starter alone, as in the queue).
-# - playtest: verify's walks on a software GPU (mesa's lavapipe Vulkan) under
-#   Xvfb, through .github/ci/walks.py, which reads pwq.json and runs its lines.
 #
-# Differences from the queue:
-# - The walker (walk.sh) does not run: the public Dark Factory snapshot pinned
-#   below lacks its X11 input and capture helpers (xinput.py, capture.sh).
-#   walks.py launches the game as walk.sh does and runs the walks with only
-#   sleep and shot steps whole, checks included: rts-town, rts-compound,
-#   rts-sound, rts-sound-muted and rts-npc. The walks with key or mouse steps
-#   (dataviz, rts, rts-orders, rts-route, rts-intro) run as a start-up smoke
-#   only (ready line, one shot, quit by F12), without their input steps and
-#   checks.
-# - rts-stack runs as a smoke too (--smoke-only): its check wants the
-#   200-unit stack open (max_overlap < 0.05) by 19.5 s, which takes 60 FPS;
-#   at lavapipe's 5 FPS it was still 0.565 then (CI run 50252009331).
-# - The audio of -A walks is recorded by the snapshot's own audio.py, on a
-#   private PulseAudio null sink, as in the queue.
-# - Games run with --allow-slow-gpu: gt_gpu refuses a CPU rasterizer otherwise.
-#   Frame times on lavapipe say nothing about a real GPU; no check here judges
-#   them (the queue's verify has none either; the load tests are by hand).
-# - Debug info is off in dev and test builds (smaller caches; backtraces lose
-#   line numbers).
+# Playtests (the walks of pwq.json's `verify`) do not run here: they stay
+# local, through `pwq verify`. Before pushing main with a template change that
+# touches something a walk shows (rendering, input, UI, sound, the starters),
+# run the local verify and read its shots.
+#
+# Difference from the queue: debug info is off in dev and test builds (smaller
+# caches; backtraces lose line numbers).
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "task/**"]
   pull_request:
     branches: [main]
 
@@ -47,9 +34,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
-  # The public, sanitized Dark Factory snapshot whose audio.py records -A walks.
-  DF_PUBLIC_REPOSITORY: bemcho/dark-factory-public
-  DF_PUBLIC_COMMIT: e4d23798f8ba0521a45722ac0fe248fdd5f01d07
 
 jobs:
   check:
@@ -97,61 +81,3 @@ jobs:
         run: cargo build --profile playtest -p dataviz
       - name: Build rts (playtest profile)
         run: cargo build --profile playtest -p rts
-      - uses: actions/upload-artifact@v7
-        with:
-          name: playtest-binaries
-          path: |
-            target/playtest/dataviz
-            target/playtest/rts
-          retention-days: 7
-          if-no-files-found: error
-
-  playtest:
-    name: playtest
-    needs: build
-    runs-on: ubuntu-24.04
-    # Software rendering is slow: each walk starts the game anew.
-    timeout-minutes: 75
-    env:
-      DF_FACTORY: ${{ github.workspace }}/.ci-walker
-    steps:
-      - uses: actions/checkout@v7
-      - name: Check out the pinned Dark Factory snapshot
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ env.DF_PUBLIC_REPOSITORY }}
-          ref: ${{ env.DF_PUBLIC_COMMIT }}
-          path: .ci-walker
-          persist-credentials: false
-      - name: Install the run packages
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends \
-            mesa-vulkan-drivers libvulkan1 vulkan-tools \
-            xvfb xdotool imagemagick \
-            libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0 libxkbcommon0 libudev1 \
-            libasound2t64 libasound2-plugins pulseaudio pulseaudio-utils
-      - uses: actions/download-artifact@v8
-        with:
-          name: playtest-binaries
-          path: target/playtest
-      - name: Make the binaries executable
-        run: chmod +x target/playtest/dataviz target/playtest/rts
-      - name: Show the Vulkan device
-        run: vulkaninfo --summary
-      - name: Walk the starters
-        run: >-
-          xvfb-run -a -s "-screen 0 1280x720x24"
-          python3 .github/ci/walks.py --tree "$GITHUB_WORKSPACE" --game-arg=--allow-slow-gpu
-          --smoke-only rts-stack
-      - name: Upload the walks' logs and shots
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: playtest-walks
-          # Not the private sinks' PulseAudio cookies.
-          path: |
-            target/playtest/walk-*/
-            !target/playtest/walk-*/config/
-          retention-days: 14
-          if-no-files-found: warn

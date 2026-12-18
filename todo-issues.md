@@ -318,10 +318,11 @@ independence of the two plugins.
 - **What:** the rts-stack walk's 200 units on one point open into a disc within 19.5 s at the queue's frame rate, but
   not at 5 FPS: the soft separation seems to push per frame rather than per second, so the crowd's spread depends on the
   frame rate.
-- **Shows:** CI run 50252009331 (mesa lavapipe, about 200 ms a frame, game time keeping pace with wall time):
+- **Shows:** GitHub Actions run 50252009331 of the first CI round (a playtest job on mesa lavapipe, since dropped;
+  about 200 ms a frame, game time keeping pace with wall time):
   `max_overlap` 0.565 at 19.5 s (the walk wants < 0.05), still 0.294 at 89 s; `in_blocked` and `stuck` 0.
 - **Where:** the separation push in `crates/gt_collision` as `starters/rts/src/units.rs` applies it; the check is the
-  rts-stack line of `pwq.json`. CI runs rts-stack as a smoke for this reason (`.github/workflows/ci.yml`).
+  rts-stack line of `pwq.json`.
 - **Found:** 2026-12-18, building the GitHub Actions CI (`task/gt-ci`).
 - **Suggested fix:** confirm with a headless test that steps the stack at 16 ms and at 200 ms for the same game time;
-  if the overlap differs, scale the push by the time step (or run it on the fixed clock), then let CI judge rts-stack.
+  if the overlap differs, scale the push by the time step (or run it on the fixed clock).

@@ -2707,14 +2707,11 @@ What this means:
 `rust-toolchain.toml` pins Rust 1.100.0, the toolchain the games pin (Aetherfall), so the queue, CI and a
 game build with one compiler and one set of clippy lints; move it with the games.
 
-`.github/workflows/ci.yml` runs on every push to `main` and every pull request to it: `check` (fmt and the two
-clippy lines of the gate), `test` (its two test lines), `build` (the `build` phase) and `playtest` (the `verify`
-walks on mesa's lavapipe under Xvfb). The local queue stays the real gate; CI is the public second check.
-`playtest` runs `.github/ci/walks.py`, which reads `pwq.json` and runs its `verify` lines unchanged, launching
-the game itself in place of `walk.sh`: the public Dark Factory snapshot it pins lacks the walker's X11 helpers.
-A walk with only `sleep:` and `shot:` steps runs whole with its checks; one with key or mouse steps runs as a
-start-up smoke (ready line, one shot, F12). The workflow's header lists the walks of each kind and the other
-differences. A new walk in `pwq.json` needs nothing here, unless it uses a walker option `walks.py` refuses.
+`.github/workflows/ci.yml` runs on every push to `main`, every push to a `task/**` branch and every pull
+request to `main`: `check` (fmt and the two clippy lines of the gate), `test` (its two test lines) and `build`
+(the `build` phase). The local queue stays the real gate; CI is the public second check. Playtests do not run on
+GitHub: the walks stay local, through `pwq verify`. Before pushing `main` with a change that touches something a
+walk shows, run the local verify and read its shots.
 
 ## Consuming from another repo
 
