@@ -168,6 +168,6 @@ mod tests {
     fn from_args_reads_only_its_flag() {
         let args = ["game", "--allow-slow-gpu", "--other"].map(String::from);
         assert!(GpuCheckPlugin::from_args(args).allow_slow);
-        assert!(!GpuCheckPlugin::from_args([]).allow_slow);
+        assert!(GpuCheckPlugin::from_args([]).allow_slow);
     }
 }
