@@ -155,15 +155,16 @@ fn submit(
         let Ok(editable) = fields.get(field) else {
             return false;
         };
-        if editable.pending_paste.is_some() || !editable.pending_edits.is_empty() {
+        if editable.pending_paste.is_some()
+            || !editable.pending_edits.is_empty()
+            || editable.is_composing()
+        {
             return true;
         }
-        if !editable.is_composing() {
-            submissions.write(TextFieldSubmitted {
-                field,
-                text: text_field_value(editable),
-            });
-        }
+        submissions.write(TextFieldSubmitted {
+            field,
+            text: text_field_value(editable),
+        });
         false
     });
 }
@@ -585,6 +586,45 @@ mod tests {
         let submitted = only_message::<TextFieldSubmitted>(&app);
         assert_eq!(submitted.field, field);
         assert_eq!(submitted.text, "x");
+    }
+
+    #[test]
+    fn pending_enter_waits_for_composition_to_end() {
+        let scratch = Scratch::new("field-pending-compose");
+        let (mut app, field) = focused_field(&scratch, 12);
+        enter_with_pending_edit(&mut app, field);
+        app.world_mut()
+            .get_mut::<EditableText>(field)
+            .unwrap()
+            .queue_edit(TextEdit::ImeSetCompose {
+                value: "a".into(),
+                cursor: None,
+            });
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Messages<TextFieldSubmitted>>()
+                .is_empty()
+        );
+        let mut editable = app.world_mut().get_mut::<EditableText>(field).unwrap();
+        assert!(editable.pending_edits.is_empty());
+        assert!(editable.is_composing());
+        editable.queue_edit(TextEdit::ImeCommit {
+            value: "あ".into()
+        });
+        app.update();
+        assert!(
+            !app.world()
+                .get::<EditableText>(field)
+                .unwrap()
+                .is_composing()
+        );
+        let submitted = only_message::<TextFieldSubmitted>(&app);
+        assert_eq!(submitted.field, field);
+        assert_eq!(submitted.text, "xあ");
+        app.update();
+        let messages = app.world().resource::<Messages<TextFieldSubmitted>>();
+        assert_eq!(messages.iter_current_update_messages().len(), 0);
     }
 
     #[test]
