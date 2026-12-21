@@ -194,6 +194,16 @@ impl Governor {
         (level != self.level).then(|| self.step_to(level, now))
     }
 
+    /// Measuring starts afresh from the level held, with no level barred.
+    /// Samples taken right after the last step are still dropped.
+    pub fn release(&mut self, now: f32) {
+        *self = Self {
+            settle_until: self.settle_until,
+            entered: now,
+            ..Self::new(self.barred_until.len(), self.level, self.ceiling)
+        };
+    }
+
     /// Counts a closed window whose mean GPU time was `gpu` of the budget,
     /// and steps when enough in a row say so. Headroom counts only while the
     /// frames came `on_time`: when something else makes them late, more
@@ -429,6 +439,31 @@ mod tests {
             "Balanced was never barred; High is, for 60 s"
         );
         assert_eq!(run(&mut governor, &mut now, 3.0, 0.5), [3]);
+    }
+
+    #[test]
+    fn a_release_keeps_the_level_and_forgets_the_bars() {
+        let mut governor = balanced();
+        let mut now = 0.0;
+        // High overruns: back to Balanced, High barred for 60 s.
+        assert_eq!(run(&mut governor, &mut now, 5.5, 0.5), [3]);
+        assert_eq!(run(&mut governor, &mut now, 3.0, 1.3), [2]);
+        governor.release(now);
+        assert_eq!(governor.level(), 2);
+        assert_eq!(run(&mut governor, &mut now, 7.0, 0.5), [3]);
+    }
+
+    #[test]
+    fn a_release_starts_measuring_afresh() {
+        let mut governor = balanced();
+        let mut now = 0.0;
+        // One whole window over budget, and a second one open.
+        assert!(run(&mut governor, &mut now, 1.5, 1.3).is_empty());
+        governor.release(now);
+        assert!(
+            run(&mut governor, &mut now, 1.5, 1.3).is_empty(),
+            "one window is a blip again"
+        );
     }
 
     #[test]

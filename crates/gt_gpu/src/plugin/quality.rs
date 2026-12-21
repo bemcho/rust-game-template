@@ -15,13 +15,23 @@ use crate::args::{flag_value, has_flag};
 use crate::governor::{DEFAULT_LADDER, DEFAULT_START, Governor, Rung, Step, frame_budget_ms};
 
 /// The quality level in use and its rung's name. Output: a game steers it
-/// with [`QualityStart`], [`QualityCeiling`] and [`GpuGovernorPlugin::pin`].
+/// with [`QualityStart`], [`QualityCeiling`] and [`QualityPin`].
 /// Writing here only re-sizes the shadow maps; the governor ignores it.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuQuality {
     pub level: usize,
     pub name: &'static str,
 }
+
+/// Holds the level, whatever the GPU time. [`GpuGovernorPlugin`] inserts it
+/// from its `pin`, and the game may change it at any time, in any state.
+///
+/// `Some(level)` holds that level, or [`QualityCeiling`] while that is lower; a
+/// level past the ladder means its top rung. `None` after `Some` leaves the
+/// level where it is, under the ceiling, and judging starts afresh with no
+/// level barred.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QualityPin(pub Option<usize>);
 
 /// Where the governor starts, for a game that knows only after its plugins
 /// are built (say, once it has judged the GPU). Insert it by the end of
@@ -61,8 +71,8 @@ pub struct QualityStepped {
 
 /// Steps a quality ladder with the GPU's measured headroom while in `run_in`.
 ///
-/// Read [`GpuQuality`] for the level, cap it with [`QualityCeiling`], and
-/// listen for [`QualityStepped`]. A level known only at run time comes as
+/// Read [`GpuQuality`] for the level, cap it with [`QualityCeiling`], hold it
+/// with [`QualityPin`], and listen for [`QualityStepped`]. A level known only at run time comes as
 /// [`QualityStart`], and the plugin's systems are in [`GovernorSystems`]. The
 /// start level is logged in `PostStartup`. With `size_shadow_maps` the plugin itself
 /// gives `DirectionalLightShadowMap` the rung's size. GPU time comes from
@@ -78,7 +88,7 @@ pub struct GpuGovernorPlugin<S: States> {
     pub start: usize,
     pub ceiling: usize,
     /// Holds the level here, or at the ceiling while that is lower: GPU time
-    /// never moves it.
+    /// never moves it. It is the first [`QualityPin`].
     pub pin: Option<usize>,
     /// The frame rate judged instead of the display's.
     pub target_fps: Option<f32>,
@@ -185,6 +195,7 @@ impl<S: States> Plugin for GpuGovernorPlugin<S> {
             .init_resource::<MainCpuTime>()
             .insert_resource(GpuQuality { level, name })
             .insert_resource(QualityCeiling(self.ceiling.min(self.ladder.len() - 1)))
+            .insert_resource(QualityPin(self.pin))
             .insert_resource(Governed {
                 governor,
                 ladder: self.ladder.clone(),
@@ -201,20 +212,16 @@ impl<S: States> Plugin for GpuGovernorPlugin<S> {
                 Update,
                 (
                     read_gpu_frame_time,
-                    apply_quality_ceiling.run_if(resource_changed::<QualityCeiling>),
+                    apply_quality_limits.run_if(
+                        resource_changed::<QualityCeiling>.or_eager(resource_changed::<QualityPin>),
+                    ),
+                    govern_gpu_quality
+                        .run_if(in_state(self.run_in.clone()))
+                        .run_if(unpinned),
                 )
                     .chain()
                     .in_set(GovernorSystems),
             );
-        if self.pin.is_none() {
-            app.add_systems(
-                Update,
-                govern_gpu_quality
-                    .after(apply_quality_ceiling)
-                    .run_if(in_state(self.run_in.clone()))
-                    .in_set(GovernorSystems),
-            );
-        }
         if self.size_shadow_maps {
             app.add_systems(
                 PostUpdate,
@@ -231,6 +238,7 @@ impl<S: States> Plugin for GpuGovernorPlugin<S> {
 struct Governed {
     governor: Governor,
     ladder: Vec<Rung>,
+    /// The pin in force, which tells a release from no pin.
     pin: Option<usize>,
     target_fps: Option<f32>,
     log_noun: &'static str,
@@ -254,6 +262,31 @@ impl Governed {
 
     fn ceiling_reason(&self, ceiling: usize) -> String {
         format!("{} ceiling {ceiling}", self.log_noun)
+    }
+
+    /// Why a new pin or ceiling moved the level.
+    fn limit_reason(&self, newly_pinned: Option<usize>, ceiling: usize) -> String {
+        match newly_pinned {
+            Some(pin) => format!("{} pinned at {pin}", self.log_noun),
+            None => self.ceiling_reason(ceiling),
+        }
+    }
+
+    /// Moves the governor to where the pin and the ceiling allow.
+    fn apply_limits(&mut self, pin: Option<usize>, ceiling: usize, now: f32) -> Option<Step> {
+        let released = self.pin.is_some() && pin.is_none();
+        self.pin = pin;
+        match pin {
+            Some(level) => self.governor.hold(level, ceiling, now),
+            None => {
+                let step = self.governor.set_ceiling(ceiling, now);
+                // After the cap, so that the level it left is not barred either.
+                if released {
+                    self.governor.release(now);
+                }
+                step
+            }
+        }
     }
 
     /// Makes a step public: the level, the message and the log.
@@ -299,11 +332,12 @@ fn note_main_cpu_time(mut cpu: ResMut<MainCpuTime>) {
 /// the level the game starts at.
 fn start_quality(
     wanted: Option<Res<QualityStart>>,
+    pin: Res<QualityPin>,
     mut governed: ResMut<Governed>,
     mut quality: ResMut<GpuQuality>,
     mut ceiling: ResMut<QualityCeiling>,
 ) {
-    match (wanted, governed.pin) {
+    match (wanted, pin.0) {
         (Some(_), Some(_)) => warn!("QualityStart is ignored: the level is pinned"),
         (Some(wanted), None) => {
             let rungs = governed.ladder.len();
@@ -321,24 +355,24 @@ fn start_quality(
     info!("{}", governed.start_line(quality.name));
 }
 
-/// The game moved the ceiling: step down to it when the level is above, and
-/// take a pinned level back up when it allows.
-fn apply_quality_ceiling(
+/// The game moved the pin or the ceiling: go where they allow at once.
+fn apply_quality_limits(
     ceiling: Res<QualityCeiling>,
+    pin: Res<QualityPin>,
     time: Res<Time<Real>>,
     mut governed: ResMut<Governed>,
     mut quality: ResMut<GpuQuality>,
     mut stepped: MessageWriter<QualityStepped>,
 ) {
-    let now = time.elapsed_secs();
-    let step = match governed.pin {
-        Some(pin) => governed.governor.hold(pin, ceiling.0, now),
-        None => governed.governor.set_ceiling(ceiling.0, now),
-    };
-    if let Some(step) = step {
-        let reason = governed.ceiling_reason(ceiling.0);
+    let newly_pinned = pin.0.filter(|_| pin.0 != governed.pin);
+    if let Some(step) = governed.apply_limits(pin.0, ceiling.0, time.elapsed_secs()) {
+        let reason = governed.limit_reason(newly_pinned, ceiling.0);
         governed.announce(step, &reason, &mut quality, &mut stepped);
     }
+}
+
+fn unpinned(pin: Res<QualityPin>) -> bool {
+    pin.0.is_none()
 }
 
 /// The display the frames are paced by.
@@ -435,10 +469,19 @@ mod tests {
         app
     }
 
+    /// When the next frame's GPU timing is stored: a later run of frames stays
+    /// newer than an earlier one, or its timings would not count.
+    #[derive(Resource)]
+    struct NextTiming(Instant);
+
     /// Runs `seconds` of frames whose passes take `gpu_ms` on the GPU, and
     /// returns the steps sent meanwhile.
     fn run_frames(app: &mut App, seconds: u32, gpu_ms: f64) -> Vec<QualityStepped> {
-        let start = Instant::now();
+        let start = app
+            .world_mut()
+            .get_resource_or_insert_with(|| NextTiming(Instant::now()))
+            .0;
+        app.insert_resource(NextTiming(start + FRAME * (seconds * 60)));
         let mut sent = Vec::new();
         for frame in 0..seconds * 60 {
             let time = start + FRAME * frame;
@@ -697,6 +740,179 @@ mod tests {
         assert_eq!(plugin.warnings.len(), 2, "{:?}", plugin.warnings);
         let missing = GpuGovernorPlugin::from_args(["--gpu-quality".into()], TestState::Running);
         assert!(missing.warnings[0].contains("--gpu-quality"));
+    }
+
+    fn pinned(level: usize) -> GpuGovernorPlugin<TestState> {
+        GpuGovernorPlugin {
+            pin: Some(level),
+            ..GpuGovernorPlugin::new(TestState::Running)
+        }
+    }
+
+    /// An app past its first frame, at the start level and not pinned.
+    fn running() -> App {
+        let mut app = app_with(GpuGovernorPlugin::new(TestState::Running));
+        app.update();
+        app
+    }
+
+    /// Changes the pin and runs a frame.
+    fn pin(app: &mut App, level: Option<usize>) {
+        app.world_mut().resource_mut::<QualityPin>().0 = level;
+        app.update();
+    }
+
+    fn cap(app: &mut App, ceiling: usize) {
+        app.insert_resource(QualityCeiling(ceiling));
+        app.update();
+    }
+
+    fn pause(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<NextState<TestState>>()
+            .set(TestState::Paused);
+        app.update();
+    }
+
+    #[test]
+    fn the_plugins_pin_is_the_quality_pin() {
+        let app = app_with(pinned(1));
+        assert_eq!(*app.world().resource::<QualityPin>(), QualityPin(Some(1)));
+        let app = app_with(GpuGovernorPlugin::new(TestState::Running));
+        assert_eq!(*app.world().resource::<QualityPin>(), QualityPin(None));
+    }
+
+    #[test]
+    fn a_pin_set_at_startup_sends_no_step() {
+        let mut app = app_with(pinned(1));
+        app.update();
+        app.update();
+        assert!(steps(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_pin_set_at_run_time_moves_at_once_and_sends_quality_stepped() {
+        let mut app = running();
+        pin(&mut app, Some(4));
+        assert_eq!(steps(&mut app), [QualityStepped { from: 2, to: 4 }]);
+        assert_eq!(level(&app), 4);
+    }
+
+    #[test]
+    fn a_pin_applies_outside_the_run_state() {
+        let mut app = running();
+        pause(&mut app);
+        pin(&mut app, Some(0));
+        assert_eq!(steps(&mut app), [QualityStepped { from: 2, to: 0 }]);
+        assert_eq!(level(&app), 0);
+    }
+
+    #[test]
+    fn a_pin_set_at_run_time_sizes_the_shadow_maps() {
+        let mut app = running();
+        app.init_resource::<DirectionalLightShadowMap>();
+        pause(&mut app);
+        pin(&mut app, Some(3));
+        let size = app.world().resource::<DirectionalLightShadowMap>().size;
+        assert_eq!(size, 4096);
+    }
+
+    #[test]
+    fn gpu_time_never_moves_a_level_pinned_at_run_time() {
+        let mut app = running();
+        pin(&mut app, Some(3));
+        steps(&mut app);
+        assert!(run_frames(&mut app, 10, 30.0).is_empty(), "overrun");
+        assert!(run_frames(&mut app, 10, 1.0).is_empty(), "headroom");
+        assert_eq!(level(&app), 3);
+    }
+
+    #[test]
+    fn a_pin_above_the_ceiling_is_held_at_the_ceiling() {
+        let mut app = running();
+        cap(&mut app, 1);
+        steps(&mut app);
+        pin(&mut app, Some(4));
+        assert_eq!(level(&app), 1);
+        assert!(steps(&mut app).is_empty());
+        cap(&mut app, 4);
+        assert_eq!(steps(&mut app), [QualityStepped { from: 1, to: 4 }]);
+    }
+
+    #[test]
+    fn a_pin_past_the_ladder_at_run_time_means_its_top_rung() {
+        let mut app = running();
+        pin(&mut app, Some(9));
+        assert_eq!(level(&app), DEFAULT_LADDER.len() - 1);
+    }
+
+    #[test]
+    fn a_released_pin_keeps_the_level_and_gpu_time_moves_it_again() {
+        let mut app = app_with(pinned(3));
+        app.update();
+        pin(&mut app, None);
+        assert_eq!(level(&app), 3);
+        assert!(steps(&mut app).is_empty());
+        assert_eq!(
+            run_frames(&mut app, 4, 30.0),
+            [QualityStepped { from: 3, to: 2 }]
+        );
+    }
+
+    #[test]
+    fn a_released_pin_stays_under_the_ceiling() {
+        let mut app = app_with(pinned(3));
+        app.update();
+        cap(&mut app, 1);
+        steps(&mut app);
+        pin(&mut app, None);
+        assert_eq!(level(&app), 1);
+        assert!(run_frames(&mut app, 8, 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_released_pin_bars_nothing() {
+        let mut app = running();
+        // Balanced overruns and is barred for a minute.
+        assert_eq!(
+            run_frames(&mut app, 4, 30.0),
+            [QualityStepped { from: 2, to: 1 }]
+        );
+        pin(&mut app, Some(1));
+        pin(&mut app, None);
+        assert_eq!(
+            run_frames(&mut app, 8, 1.0),
+            [QualityStepped { from: 1, to: 2 }]
+        );
+    }
+
+    #[test]
+    fn a_pin_set_in_startup_ignores_quality_start() {
+        let mut app = app_with(GpuGovernorPlugin::new(TestState::Running));
+        app.add_systems(
+            Startup,
+            |mut commands: Commands, mut pin: ResMut<QualityPin>| {
+                pin.0 = Some(1);
+                commands.insert_resource(QualityStart {
+                    start: 3,
+                    ceiling: Some(3),
+                });
+            },
+        );
+        app.update();
+        assert_eq!(level(&app), 1);
+        assert_eq!(ceiling(&app), DEFAULT_LADDER.len() - 1);
+    }
+
+    #[test]
+    fn a_move_by_a_pin_logs_that_it_is_pinned() {
+        let app = app_with(GpuGovernorPlugin {
+            log_noun: "shadows",
+            ..GpuGovernorPlugin::new(TestState::Running)
+        });
+        let governed = app.world().resource::<Governed>();
+        assert_eq!(governed.limit_reason(Some(3), 4), "shadows pinned at 3");
+        assert_eq!(governed.limit_reason(None, 1), "shadows ceiling 1");
     }
 
     #[test]

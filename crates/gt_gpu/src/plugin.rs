@@ -15,7 +15,8 @@ mod quality;
 pub use backlog::{PipelineBacklog, PipelineBacklogPlugin};
 pub use gpu_time::GpuFrameTime;
 pub use quality::{
-    GovernorSystems, GpuGovernorPlugin, GpuQuality, QualityCeiling, QualityStart, QualityStepped,
+    GovernorSystems, GpuGovernorPlugin, GpuQuality, QualityCeiling, QualityPin, QualityStart,
+    QualityStepped,
 };
 
 const SYSFS_PCI: &str = "/sys/bus/pci/devices";
