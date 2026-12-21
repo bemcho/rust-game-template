@@ -9,6 +9,7 @@ mod folder;
 #[cfg(any(test, feature = "screen"))]
 mod menu;
 mod plugin;
+mod presets;
 mod resolution;
 mod values;
 

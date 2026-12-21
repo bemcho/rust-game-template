@@ -3,7 +3,8 @@
 
 use crate::bindings::BindingTable;
 use crate::dialog::{MenuMove, step};
-use crate::values::{DisplayMode, DisplaySettings, PixelSize, Values};
+use crate::presets::{KeyValue, Presets};
+use crate::values::{DisplayMode, DisplaySettings, PixelSize, Values, entry_value};
 
 const VOLUME_STEP: f32 = 0.05;
 /// In the order of the enum, which indexes it.
@@ -36,6 +37,10 @@ pub struct GameRow {
 }
 
 impl GameRow {
+    fn offers(&self, value: &str) -> bool {
+        self.choices.iter().any(|one| one.value == value)
+    }
+
     /// The index of the choice with `value`, or of the default's.
     fn choice_of(&self, value: Option<&str>) -> usize {
         let at = |wanted: &str| self.choices.iter().position(|one| one.value == wanted);
@@ -44,6 +49,37 @@ impl GameRow {
             .or_else(|| at(&self.default))
             .expect("a registered row has a default choice")
     }
+}
+
+/// The value `row` shows for `value`: itself if the row offers it, else the
+/// default. Without a row there is only the value.
+pub(crate) fn shown_value(row: Option<&GameRow>, value: &str) -> String {
+    match row {
+        Some(row) => row.choices[row.choice_of(Some(value))].value.clone(),
+        None => value.to_owned(),
+    }
+}
+
+/// One line for each value of a preset that no row can show.
+pub(crate) fn preset_problems<'a>(
+    preset_values: &Presets,
+    labels: &[String],
+    row_for: impl Fn(&str) -> Option<&'a GameRow>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (preset, label) in labels.iter().enumerate() {
+        for (key, value) in preset_values.governed(preset) {
+            let wrong = match row_for(key) {
+                None => "for which there is no row",
+                Some(row) if row.offers(value) => continue,
+                Some(_) => "which is not one of its row's choices; the default shows",
+            };
+            problems.push(format!(
+                "settings: graphics preset {label} sets game.{key} = {value}, {wrong}"
+            ));
+        }
+    }
+    problems
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +188,7 @@ pub(crate) struct DisplayChoices {
 pub(crate) struct MenuChoices<'a> {
     pub channels: &'a [(String, String)],
     pub presets: &'a [String],
+    pub preset_values: &'a Presets,
     pub display: DisplayChoices,
     pub game_rows: &'a [GameRow],
     pub graphics_rows: &'a [GameRow],
@@ -237,8 +274,11 @@ struct Draft<A, K> {
     /// In the order of the channels.
     volumes: Vec<f32>,
     preset: usize,
-    /// One choice index per registered game row.
+    /// The player's own choice for each game row, by its index.
     game_choices: Vec<usize>,
+    /// What a change to a governed row took over from its preset. It stands
+    /// over the player's own choices until the Preset row moves.
+    taken_over: Vec<KeyValue>,
     table: BindingTable<A, K>,
 }
 
@@ -246,6 +286,7 @@ pub(crate) struct Menu<A, K> {
     /// Name and label, master first.
     channels: Vec<(String, String)>,
     presets: Vec<String>,
+    preset_values: Presets,
     choices: DisplayChoices,
     /// The game's rows and the tab each stands on.
     game_rows: Vec<(Tab, GameRow)>,
@@ -299,11 +340,13 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
                 .iter()
                 .map(|(_, row)| row.choice_of(values.game_value(&row.key)))
                 .collect(),
+            taken_over: Vec::new(),
             table: table.clone(),
         };
         Self {
             channels,
             presets: choices.presets.to_vec(),
+            preset_values: choices.preset_values.clone(),
             choices: choices.display,
             game_rows,
             game_tab_count: choices.game_tab_count,
@@ -539,7 +582,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             }
             Item::GameChoice(index) => {
                 let (_, row) = &self.game_rows[*index];
-                let choice = &row.choices[self.staged.game_choices[*index]];
+                let choice = &row.choices[self.shown_choice(*index)];
                 (&row.label, choice.label.clone(), RowKind::GameChoice)
             }
             Item::Header(group) => (group, String::new(), Header),
@@ -705,22 +748,104 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
                 true
             }
             Item::Volume(channel) => return self.change_volume(channel, forward),
-            Item::Preset => {
-                let preset = &mut self.staged.preset;
-                let next = step(*preset, self.presets.len(), forward);
-                std::mem::replace(preset, next) != next
-            }
-            Item::GameChoice(index) => {
-                let choice = &mut self.staged.game_choices[index];
-                let next = step(*choice, self.game_rows[index].1.choices.len(), forward);
-                std::mem::replace(choice, next) != next
-            }
+            Item::Preset => self.change_preset(forward),
+            Item::GameChoice(index) => self.change_game_choice(index, forward),
             _ => false,
         };
         if changed {
             self.rows_changed();
         }
         Vec::new()
+    }
+
+    /// Whether the preset moved. Its rows show what it holds at once, so what
+    /// was taken over from another preset is dropped.
+    fn change_preset(&mut self, forward: bool) -> bool {
+        let next = step(self.staged.preset, self.presets.len(), forward);
+        let moved = std::mem::replace(&mut self.staged.preset, next) != next;
+        if moved {
+            self.staged.taken_over.clear();
+        }
+        moved
+    }
+
+    /// The choice a row shows: what the staged preset holds it at, else what
+    /// was taken over, else the player's own.
+    fn shown_choice(&self, index: usize) -> usize {
+        let (_, row) = &self.game_rows[index];
+        let held = self.preset_values.value(self.staged.preset, &row.key);
+        held.or_else(|| entry_value(&self.staged.taken_over, &row.key))
+            .map_or(self.staged.game_choices[index], |value| {
+                row.choice_of(Some(value))
+            })
+    }
+
+    /// Whether the row's choice changed. One the preset governs moves to Custom.
+    fn change_game_choice(&mut self, index: usize, forward: bool) -> bool {
+        let current = self.shown_choice(index);
+        let next = step(current, self.game_rows[index].1.choices.len(), forward);
+        if next == current {
+            return false;
+        }
+        let (_, row) = &self.game_rows[index];
+        let (key, value) = (row.key.clone(), row.choices[next].value.clone());
+        if self.preset_values.value(self.staged.preset, &key).is_some() {
+            self.take_over();
+        }
+        let mut taken = self.staged.taken_over.iter_mut();
+        match taken.find(|(known, _)| *known == key) {
+            Some(entry) => entry.1 = value,
+            None => self.staged.game_choices[index] = next,
+        }
+        true
+    }
+
+    fn row_for(&self, key: &str) -> Option<&GameRow> {
+        let mut rows = self.game_rows.iter().map(|(_, row)| row);
+        rows.find(|row| row.key == key)
+    }
+
+    /// Keeps what the staged preset shows as the player's own, under Custom.
+    fn take_over(&mut self) {
+        let shown = |key: &str, value: &str| shown_value(self.row_for(key), value);
+        self.staged.taken_over = self.preset_values.taken_over(self.staged.preset, shown);
+        self.staged.preset = self
+            .preset_values
+            .custom()
+            .expect("only a preset with values governs, and Custom comes with them");
+    }
+
+    /// The game values to store: all that was taken over, then each of the
+    /// player's own that changed. A governed row is its preset's.
+    fn values_to_store(&self) -> Vec<KeyValue> {
+        let own = self.game_rows.iter().enumerate();
+        let changed = own.filter_map(|(index, (_, row))| {
+            let held = self.preset_values.value(self.staged.preset, &row.key);
+            let taken = entry_value(&self.staged.taken_over, &row.key);
+            let choice = self.staged.game_choices[index];
+            let changed = choice != self.applied.game_choices[index];
+            (held.is_none() && taken.is_none() && changed)
+                .then(|| (row.key.clone(), row.choices[choice].value.clone()))
+        });
+        let taken = self.staged.taken_over.iter().cloned();
+        taken.chain(changed).collect()
+    }
+
+    /// After an apply, makes the player's own choices what is stored: what was
+    /// taken over went out, and a choice under a governed row did not.
+    fn settle_game_choices(&mut self) {
+        for (index, (_, row)) in self.game_rows.iter().enumerate() {
+            if let Some(value) = entry_value(&self.staged.taken_over, &row.key) {
+                self.staged.game_choices[index] = row.choice_of(Some(value));
+            } else if self
+                .preset_values
+                .value(self.staged.preset, &row.key)
+                .is_some()
+            {
+                self.staged.game_choices[index] = self.applied.game_choices[index];
+            }
+        }
+        self.staged.taken_over.clear();
     }
 
     /// The sizes the staged mode offers; borderless has no choice.
@@ -820,19 +945,8 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         if self.staged.preset != self.applied.preset {
             effects.push(Effect::SetPreset(self.staged.preset));
         }
-        let game_choices = self
-            .staged
-            .game_choices
-            .iter()
-            .zip(&self.applied.game_choices);
-        for ((_, row), (&staged, &applied)) in self.game_rows.iter().zip(game_choices) {
-            if staged != applied {
-                effects.push(Effect::SetGameValue {
-                    key: row.key.clone(),
-                    value: row.choices[staged].value.clone(),
-                });
-            }
-        }
+        let values = self.values_to_store().into_iter();
+        effects.extend(values.map(|(key, value)| Effect::SetGameValue { key, value }));
         let targets: Vec<_> = self
             .staged
             .table
@@ -863,6 +977,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
                 effects.push(Effect::SetBindings(targets));
             }
         }
+        self.settle_game_choices();
         self.applied = self.staged.clone();
         effects
     }

@@ -61,11 +61,37 @@ fn open_with_rows(
     game_rows: &[GameRow],
     graphics_rows: &[GameRow],
 ) -> Menu<u8, char> {
+    let labels = strings(&["Auto", "Low", "High"]);
+    let choices = MenuRows {
+        game_rows,
+        graphics_rows,
+        presets: &labels,
+        preset_values: &Presets::default(),
+    };
+    open_menu(values, table, choices)
+}
+
+/// What a test varies of the choices the menu is opened with.
+struct MenuRows<'a> {
+    game_rows: &'a [GameRow],
+    graphics_rows: &'a [GameRow],
+    presets: &'a [String],
+    preset_values: &'a Presets,
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|&item| item.into()).collect()
+}
+
+fn open_menu(
+    values: &Values,
+    table: &BindingTable<u8, char>,
+    rows: MenuRows<'_>,
+) -> Menu<u8, char> {
     let channels = [
         ("master".to_owned(), "Master".to_owned()),
         ("music".to_owned(), "Music".to_owned()),
     ];
-    let presets = ["Auto".to_owned(), "Low".to_owned(), "High".to_owned()];
     let choices = DisplayChoices {
         fullscreen: vec![size(1280, 720), size(1920, 1080), size(2560, 1440)],
         windowed: vec![size(1280, 720), size(1600, 900)],
@@ -76,10 +102,11 @@ fn open_with_rows(
         MenuChoices {
             reduce_motion_row: false,
             channels: &channels,
-            presets: &presets,
+            presets: rows.presets,
+            preset_values: rows.preset_values,
             display: choices,
-            game_rows,
-            graphics_rows,
+            game_rows: rows.game_rows,
+            graphics_rows: rows.graphics_rows,
             game_tab_count: 0,
         },
         |key| format!("<{key}>"),
@@ -210,6 +237,213 @@ fn only_the_tabs_with_long_lists_scroll() {
     assert!(scrolls(&mut without, Tab::Controls));
     let mut with = open_with_rows(&values(), &table(), &[], &two_game_rows());
     assert!(scrolls(&mut with, Tab::Graphics));
+}
+
+const LOW: usize = 1;
+const HIGH: usize = 2;
+const CUSTOM_PRESET: usize = 3;
+
+/// Low holds both rows of `two_game_rows`, at Europe and Off; High holds only
+/// the first, at Europe.
+fn preset_values() -> Presets {
+    let declared = |label: &str, values: &[(&str, &str)]| {
+        let values = values.iter();
+        let values = values.map(|&(key, value)| (key.to_owned(), value.to_owned()));
+        (label.to_owned(), values.collect())
+    };
+    Presets::new(
+        &strings(&["Auto", "Low", "High"]),
+        &[
+            declared("Low", &[("mode", "europe"), ("reports", "off")]),
+            declared("High", &[("mode", "europe")]),
+        ],
+    )
+    .expect("declared well")
+}
+
+/// `two_game_rows` on the Graphics tab, at `preset`, with these saved values.
+fn open_at_preset(preset: usize, saved: &[(&str, &str)]) -> Menu<u8, char> {
+    open_with_preset_values(preset_values(), preset, saved)
+}
+
+fn open_with_preset_values(
+    preset_values: Presets,
+    preset: usize,
+    saved: &[(&str, &str)],
+) -> Menu<u8, char> {
+    let mut values = values();
+    values.preset = preset;
+    let saved = saved.iter();
+    values.game = saved
+        .map(|&(key, value)| (key.into(), value.into()))
+        .collect();
+    let labels = strings(&["Auto", "Low", "High", "Custom"]);
+    let rows = MenuRows {
+        game_rows: &[],
+        graphics_rows: &two_game_rows(),
+        presets: &labels,
+        preset_values: &preset_values,
+    };
+    let mut menu = open_menu(&values, &table(), rows);
+    menu.input(MenuInput::Tab(Tab::Graphics));
+    menu
+}
+
+/// The Preset row and both game rows, as shown.
+fn shown(menu: &Menu<u8, char>) -> [String; 3] {
+    ["Preset", "News sources", "Reports"].map(|label| value_of(menu, label))
+}
+
+fn turn(menu: &mut Menu<u8, char>, label: &str, direction: MenuInput) {
+    select(menu, label);
+    assert!(menu.input(direction).is_empty());
+}
+
+fn game_value(key: &str, value: &str) -> Effect<u8, char> {
+    Effect::SetGameValue {
+        key: key.into(),
+        value: value.into(),
+    }
+}
+
+#[test]
+fn a_governed_row_shows_the_presets_value_over_the_saved_one() {
+    let menu = open_at_preset(LOW, &[("mode", "world"), ("reports", "on")]);
+    assert_eq!(shown(&menu), ["Low", "Europe", "Off"]);
+}
+
+#[test]
+fn a_row_the_preset_does_not_govern_keeps_the_preset_when_changed() {
+    let mut menu = open_at_preset(HIGH, &[("reports", "off")]);
+    assert_eq!(shown(&menu), ["High", "Europe", "Off"]);
+    turn(&mut menu, "Reports", MenuInput::Right);
+    assert_eq!(shown(&menu), ["High", "Europe", "On"]);
+    assert_eq!(apply(&mut menu), [game_value("reports", "on")]);
+}
+
+#[test]
+fn custom_shows_the_saved_values() {
+    let menu = open_at_preset(CUSTOM_PRESET, &[("mode", "europe"), ("reports", "off")]);
+    assert_eq!(shown(&menu), ["Custom", "Europe", "Off"]);
+}
+
+#[test]
+fn custom_shows_the_default_for_a_missing_or_unknown_value() {
+    let menu = open_at_preset(CUSTOM_PRESET, &[("mode", "retired")]);
+    assert_eq!(shown(&menu), ["Custom", "World", "On"]);
+}
+
+#[test]
+fn a_changed_governed_row_moves_to_custom_with_the_presets_values() {
+    let mut menu = open_at_preset(LOW, &[("reports", "on")]);
+    turn(&mut menu, "News sources", MenuInput::Right);
+    assert_eq!(shown(&menu), ["Custom", "World", "Off"]);
+    assert_eq!(
+        apply(&mut menu),
+        [
+            Effect::SetPreset(CUSTOM_PRESET),
+            game_value("mode", "world"),
+            game_value("reports", "off"),
+        ]
+    );
+    assert!(apply(&mut menu).is_empty());
+}
+
+#[test]
+fn a_governed_row_turned_back_stays_custom_and_is_stored() {
+    let mut menu = open_at_preset(LOW, &[]);
+    turn(&mut menu, "News sources", MenuInput::Right);
+    turn(&mut menu, "News sources", MenuInput::Right);
+    assert_eq!(shown(&menu), ["Custom", "Europe", "Off"]);
+    assert_eq!(
+        apply(&mut menu),
+        [
+            Effect::SetPreset(CUSTOM_PRESET),
+            game_value("mode", "europe"),
+            game_value("reports", "off"),
+        ]
+    );
+}
+
+#[test]
+fn moving_the_preset_row_shows_its_values_at_once() {
+    let mut menu = open_at_preset(0, &[]);
+    assert_eq!(shown(&menu), ["Auto", "World", "On"]);
+    turn(&mut menu, "Preset", MenuInput::Right);
+    assert_eq!(shown(&menu), ["Low", "Europe", "Off"]);
+}
+
+#[test]
+fn moving_the_preset_row_to_custom_shows_the_saved_values() {
+    let mut menu = open_at_preset(HIGH, &[("mode", "world"), ("reports", "off")]);
+    turn(&mut menu, "Preset", MenuInput::Right);
+    assert_eq!(shown(&menu), ["Custom", "World", "Off"]);
+    assert_eq!(apply(&mut menu), [Effect::SetPreset(CUSTOM_PRESET)]);
+}
+
+#[test]
+fn moving_the_preset_row_drops_what_was_taken_over() {
+    let mut menu = open_at_preset(LOW, &[("mode", "world"), ("reports", "on")]);
+    turn(&mut menu, "Reports", MenuInput::Right);
+    assert_eq!(shown(&menu), ["Custom", "Europe", "On"]);
+    turn(&mut menu, "Preset", MenuInput::Left);
+    turn(&mut menu, "Preset", MenuInput::Right);
+    assert_eq!(shown(&menu), ["Custom", "World", "On"]);
+}
+
+#[test]
+fn a_choice_a_preset_hides_at_apply_is_not_stored() {
+    let mut menu = open_at_preset(0, &[]);
+    turn(&mut menu, "Reports", MenuInput::Right);
+    turn(&mut menu, "Preset", MenuInput::Right);
+    assert_eq!(apply(&mut menu), [Effect::SetPreset(LOW)]);
+    turn(&mut menu, "Preset", MenuInput::Left);
+    assert_eq!(shown(&menu), ["Auto", "World", "On"]);
+}
+
+#[test]
+fn back_sends_nothing_of_a_take_over() {
+    let mut menu = open_at_preset(LOW, &[]);
+    turn(&mut menu, "News sources", MenuInput::Right);
+    assert_eq!(menu.input(MenuInput::Back), [Effect::Close]);
+}
+
+/// Low holds the first row at a value it does not offer.
+fn low_at_mars() -> Presets {
+    let values = vec![("mode".to_owned(), "mars".to_owned())];
+    Presets::new(&strings(&["Auto", "Low"]), &[("Low".into(), values)]).expect("declared well")
+}
+
+#[test]
+fn a_preset_value_that_is_no_choice_shows_the_rows_default() {
+    let menu = open_with_preset_values(low_at_mars(), LOW, &[("mode", "europe")]);
+    assert_eq!(value_of(&menu, "News sources"), "World");
+}
+
+#[test]
+fn a_preset_problem_names_the_preset_key_and_value() {
+    let rows = two_game_rows();
+    let row_for = |key: &str| rows.iter().find(|row| row.key == key);
+    let problems = preset_problems(&low_at_mars(), &strings(&["Auto", "Low"]), row_for);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    for part in ["Low", "game.mode", "mars", "not one of its row's choices"] {
+        assert!(problems[0].contains(part), "{part} in {problems:?}");
+    }
+}
+
+#[test]
+fn a_preset_key_without_a_row_is_a_problem() {
+    let problems = preset_problems(&low_at_mars(), &strings(&["Auto", "Low"]), |_| None);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("no row"), "{problems:?}");
+}
+
+#[test]
+fn values_their_rows_offer_are_no_problem() {
+    let rows = two_game_rows();
+    let row_for = |key: &str| rows.iter().find(|row| row.key == key);
+    let labels = strings(&["Auto", "Low", "High", "Custom"]);
+    assert!(preset_problems(&preset_values(), &labels, row_for).is_empty());
 }
 
 fn open() -> Menu<u8, char> {
@@ -951,6 +1185,7 @@ fn the_texts_can_be_replaced() {
             reduce_motion_row: false,
             channels: &channels,
             presets: &["Auto".to_owned()],
+            preset_values: &Presets::default(),
             display: choices,
             game_rows: &[],
             graphics_rows: &[],

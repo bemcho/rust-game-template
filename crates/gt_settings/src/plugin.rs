@@ -38,8 +38,11 @@ use crate::dialog::MenuMove;
 use crate::file;
 use crate::folder::data_folder;
 #[cfg(feature = "screen")]
-use crate::menu::GameRow;
-use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key};
+use crate::menu::{GameRow, shown_value};
+use crate::presets::{CUSTOM, Declared, GameValueChange, Presets};
+use crate::values::{
+    Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key, is_file_value,
+};
 
 use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};
@@ -238,7 +241,7 @@ impl GameRows {
                     "game settings row {key:?} has a choice without a label"
                 ));
             }
-            if value.contains(['#', '\n']) {
+            if !is_file_value(value) {
                 return Err(format!(
                     "game settings row {key:?} choice {value:?} must not contain `#` or a newline"
                 ));
@@ -354,6 +357,8 @@ pub struct Settings {
     channels: Vec<(String, String)>,
     /// The graphics preset labels, `Auto` first.
     presets: Vec<String>,
+    /// The row values the presets carry.
+    preset_values: Presets,
 }
 
 impl Settings {
@@ -387,8 +392,12 @@ impl Settings {
         &self.channels
     }
 
+    /// The game value `game.<key>`: what the preset holds it at if the preset
+    /// governs it (see [`SettingsPlugin::graphics_preset_values`]), else the
+    /// stored value.
     pub fn game_value(&self, key: &str) -> Option<&str> {
-        self.values.game_value(key)
+        let held = self.preset_values.value(self.values.preset, key);
+        held.or_else(|| self.values.game_value(key))
     }
 }
 
@@ -479,6 +488,8 @@ pub struct SettingsPlugin<A> {
     channels: Vec<(String, String)>,
     /// The game's preset labels; the crate puts `Auto` first.
     presets: Vec<String>,
+    /// The row values declared for presets, in call order.
+    preset_values: Vec<Declared>,
     defaults: Defaults,
     /// The built-in screen's style, or `None` for no screen.
     #[cfg(feature = "screen")]
@@ -497,6 +508,7 @@ impl<A> SettingsPlugin<A> {
             reserved: Vec::new(),
             channels: Vec::new(),
             presets: Vec::new(),
+            preset_values: Vec::new(),
             defaults: Defaults::default(),
             #[cfg(feature = "screen")]
             screen: Some(ScreenStyle::default()),
@@ -605,6 +617,26 @@ impl<A> SettingsPlugin<A> {
         self
     }
 
+    /// The row values the preset `label` carries (`Auto` too): row keys without
+    /// `game.`, and the values to store. Call it once for each preset.
+    ///
+    /// A preset governs the keys it lists: [`Settings::game_value`] returns its
+    /// value, whatever is stored. Changing one of them to another value takes
+    /// over what the preset holds and moves to a `Custom` preset, which stands
+    /// after the game's once any preset has values.
+    ///
+    /// `build` panics on an unknown label, values for `Custom`, a game preset
+    /// named `Custom`, a label or key given twice, and a key or value one line
+    /// of the file cannot hold.
+    pub fn graphics_preset_values(mut self, label: &str, values: &[(&str, &str)]) -> Self {
+        let values = values
+            .iter()
+            .map(|&(key, value)| (key.into(), value.into()))
+            .collect();
+        self.preset_values.push((label.into(), values));
+        self
+    }
+
     pub fn defaults(mut self, defaults: Defaults) -> Self {
         self.defaults = defaults;
         self
@@ -666,7 +698,8 @@ impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
             .collect();
         let mut table = BindingTable::new(self.actions.clone(), reserved)
             .unwrap_or_else(|error| panic!("gt_settings: {error}"));
-        let schema = self.schema();
+        let (labels, preset_values) = self.presets();
+        let schema = self.schema(labels);
         let mut warnings = Vec::new();
         let text = match &path {
             Ok(path) => read_text(path, &mut warnings),
@@ -690,6 +723,7 @@ impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
                     .chain(self.channels.iter().cloned())
                     .collect(),
                 presets: schema.presets.clone(),
+                preset_values,
             },
             bindings: Bindings { table },
             file: SettingsFile {
@@ -724,11 +758,22 @@ impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
         }
     }
 
-    /// Panics on a default preset that is not one.
-    fn schema(&self) -> Schema {
-        let presets: Vec<String> = std::iter::once(AUTO.to_owned())
+    /// The preset labels to choose from and the values they carry. Panics on
+    /// values declared wrongly.
+    fn presets(&self) -> (Vec<String>, Presets) {
+        let mut labels: Vec<String> = std::iter::once(AUTO.to_owned())
             .chain(self.presets.iter().cloned())
             .collect();
+        let preset_values = Presets::new(&labels, &self.preset_values)
+            .unwrap_or_else(|error| panic!("gt_settings: {error}"));
+        if preset_values.custom().is_some() {
+            labels.push(CUSTOM.to_owned());
+        }
+        (labels, preset_values)
+    }
+
+    /// Panics on a default preset that is not one.
+    fn schema(&self, presets: Vec<String>) -> Schema {
         let mut defaults = self.defaults;
         assert!(
             defaults.preset < presets.len(),
@@ -849,8 +894,9 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
                     (
                         apply_volume,
                         apply_reduce_motion,
-                        apply_preset,
-                        apply_game_value,
+                        // In this order: a value that arrives with a preset is
+                        // a change under that preset.
+                        (apply_preset, apply_game_value).chain(),
                         // In this order, so "reset all, then bind" works in one frame.
                         (apply_reset_bindings::<A>, apply_rebind::<A>).chain(),
                         // In this order, so "set, then keep" works in one frame,
@@ -949,10 +995,26 @@ fn apply_game_value(
     mut requests: MessageReader<SetGameValue>,
     mut settings: ResMut<Settings>,
     mut dirty: ResMut<Dirty>,
+    mut changed: MessageWriter<PresetChanged>,
+    #[cfg(feature = "screen")] rows: Res<GameRows>,
 ) {
+    #[cfg(feature = "screen")]
+    let shown = |key: &str, value: &str| shown_value(rows.row(key), value);
+    #[cfg(not(feature = "screen"))]
+    let shown = |_: &str, value: &str| value.to_owned();
     for SetGameValue { key, value } in requests.read() {
-        match settings.values.set_game_value(key, value) {
-            Ok(()) => dirty.0 = true,
+        let Settings {
+            values,
+            preset_values,
+            ..
+        } = &mut *settings;
+        match preset_values.change(values, key, value, shown) {
+            Ok(GameValueChange::Unchanged) => {}
+            Ok(GameValueChange::Stored) => dirty.0 = true,
+            Ok(GameValueChange::MovedToCustom(custom)) => {
+                dirty.0 = true;
+                changed.write(PresetChanged(custom));
+            }
             Err(problem) => warn!("{problem}"),
         }
     }
@@ -1337,6 +1399,194 @@ mod tests {
         // Reading is no change: the file stays as it was.
         assert_eq!(seen(&app).changes, 0);
         assert_eq!(scratch.text(), "graphics.preset = Low\n");
+    }
+
+    /// `plugin_for_test` (Auto, Low, High) with values for Low and High, so
+    /// that Custom follows them.
+    pub(super) fn preset_plugin(scratch: &Scratch) -> SettingsPlugin<TestAction> {
+        plugin_for_test(scratch)
+            .graphics_preset_values("Low", &[("bloom", "off"), ("ao", "off")])
+            .graphics_preset_values("High", &[("bloom", "on"), ("ao", "high")])
+    }
+
+    const LOW: usize = 1;
+    const HIGH: usize = 2;
+    const CUSTOM_PRESET: usize = 3;
+
+    fn value(key: &str, value: &str) -> SetGameValue {
+        SetGameValue {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// The preset and what the game reads for both governed keys.
+    fn graphics(app: &App) -> (usize, Option<&str>, Option<&str>) {
+        let settings = settings(app);
+        (
+            settings.preset(),
+            settings.game_value("bloom"),
+            settings.game_value("ao"),
+        )
+    }
+
+    #[test]
+    fn custom_is_listed_after_the_games_presets() {
+        let scratch = Scratch::new("custom_is_listed_after_the_games_presets");
+        let app = app(preset_plugin(&scratch));
+        assert_eq!(
+            settings(&app).preset_labels(),
+            strings(&["Auto", "Low", "High", "Custom"])
+        );
+    }
+
+    #[test]
+    fn a_named_preset_is_the_truth_and_leaves_the_saved_lines() {
+        let scratch = Scratch::new("a_named_preset_is_the_truth_and_leaves_the_saved_lines");
+        scratch.put("graphics.preset = Low\ngame.bloom = on\ngame.ao = high\n");
+        let mut app = app(preset_plugin(&scratch));
+        assert_eq!(graphics(&app), (LOW, Some("off"), Some("off")));
+
+        send(&mut app, SetPreset(HIGH));
+        send(&mut app, SetPreset(LOW));
+        let text = scratch.text();
+        for line in ["game.bloom = on\n", "game.ao = high\n"] {
+            assert!(text.contains(line), "{line} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn an_ungoverned_key_is_saved_and_keeps_the_preset() {
+        let scratch = Scratch::new("an_ungoverned_key_is_saved_and_keeps_the_preset");
+        scratch.put("graphics.preset = Low\ngame.clouds = low\n");
+        let mut app = app(preset_plugin(&scratch));
+        assert_eq!(settings(&app).game_value("clouds"), Some("low"));
+
+        send(&mut app, value("clouds", "high"));
+        assert_eq!(settings(&app).game_value("clouds"), Some("high"));
+        assert_eq!(settings(&app).preset(), LOW);
+    }
+
+    #[test]
+    fn custom_reads_the_saved_values() {
+        let scratch = Scratch::new("custom_reads_the_saved_values");
+        scratch.put("graphics.preset = Custom\ngame.bloom = on\n");
+        let app = app(preset_plugin(&scratch));
+        assert_eq!(graphics(&app), (CUSTOM_PRESET, Some("on"), None));
+    }
+
+    #[test]
+    fn a_changed_governed_value_moves_to_custom_and_says_so() {
+        let scratch = Scratch::new("a_changed_governed_value_moves_to_custom_and_says_so");
+        let mut app = app(preset_plugin(&scratch));
+        send(&mut app, SetPreset(LOW));
+        send(&mut app, value("bloom", "on"));
+        assert_eq!(graphics(&app), (CUSTOM_PRESET, Some("on"), Some("off")));
+        assert_eq!(seen(&app).presets, [0, LOW, CUSTOM_PRESET]);
+    }
+
+    #[test]
+    fn the_governed_value_sent_again_changes_nothing() {
+        let scratch = Scratch::new("the_governed_value_sent_again_changes_nothing");
+        scratch.put("graphics.preset = Low\n");
+        let mut app = app(preset_plugin(&scratch));
+        send(&mut app, value("bloom", "off"));
+        app.update();
+        assert_eq!(settings(&app).preset(), LOW);
+        assert_eq!(seen(&app).changes, 0);
+        assert_eq!(seen(&app).presets, [LOW]);
+        assert_eq!(scratch.text(), "graphics.preset = Low\n");
+    }
+
+    #[test]
+    fn a_preset_and_a_value_of_one_frame_apply_the_preset_first() {
+        let scratch = Scratch::new("a_preset_and_a_value_of_one_frame_apply_the_preset_first");
+        let mut app = app(preset_plugin(&scratch));
+        app.world_mut().write_message(value("bloom", "on"));
+        app.world_mut().write_message(SetPreset(LOW));
+        app.update();
+        assert_eq!(graphics(&app), (CUSTOM_PRESET, Some("on"), Some("off")));
+    }
+
+    #[test]
+    fn the_preset_and_the_values_are_the_same_after_a_restart() {
+        let scratch = Scratch::new("the_preset_and_the_values_are_the_same_after_a_restart");
+        let mut first = app(preset_plugin(&scratch));
+        send(&mut first, SetPreset(HIGH));
+        send(&mut first, value("ao", "off"));
+        let again = app(preset_plugin(&scratch));
+        assert_eq!(graphics(&again), (CUSTOM_PRESET, Some("on"), Some("off")));
+        assert_eq!(graphics(&again), graphics(&first));
+    }
+
+    #[test]
+    fn a_custom_line_without_preset_values_falls_back_to_auto() {
+        let scratch = Scratch::new("a_custom_line_without_preset_values_falls_back_to_auto");
+        scratch.put("graphics.preset = Custom\n");
+        let loaded = plugin_for_test(&scratch).load();
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert_eq!(loaded.settings.preset(), 0);
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn a_take_over_keeps_the_rows_default_for_a_value_it_does_not_offer() {
+        let scratch = Scratch::new("a_take_over_keeps_the_rows_default");
+        let plugin = plugin_for_test(&scratch)
+            .graphics_preset_values("Low", &[("ao", "huge"), ("bloom", "off")]);
+        let mut app = app(plugin);
+        let choice = |value: &str| crate::GameChoice {
+            value: value.into(),
+            label: value.into(),
+        };
+        app.world_mut()
+            .resource_mut::<GameRows>()
+            .register_graphics_row(GameRow {
+                key: "ao".into(),
+                label: "Ambient occlusion".into(),
+                choices: vec![choice("off"), choice("high")],
+                default: "high".into(),
+            })
+            .expect("a good row");
+        send(&mut app, SetPreset(LOW));
+        send(&mut app, value("bloom", "on"));
+        assert_eq!(graphics(&app), (CUSTOM_PRESET, Some("on"), Some("high")));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: values are given for \"Ultra\"")]
+    fn values_for_an_unknown_preset_panic_in_build() {
+        let scratch = Scratch::new("values_for_an_unknown_preset_panic_in_build");
+        let _ = app(plugin_for_test(&scratch).graphics_preset_values("Ultra", &[]));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: \"Custom\" keeps the player's own values")]
+    fn values_for_custom_panic_in_build() {
+        let scratch = Scratch::new("values_for_custom_panic_in_build");
+        let _ = app(preset_plugin(&scratch).graphics_preset_values("Custom", &[]));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: the preset name \"Custom\" is taken")]
+    fn a_game_preset_named_custom_panics_in_build() {
+        let scratch = Scratch::new("a_game_preset_named_custom_panics_in_build");
+        let _ = app(preset_plugin(&scratch).graphics_presets(&["Low", "High", "Custom"]));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: graphics preset \"Low\" is given values twice")]
+    fn a_preset_given_values_twice_panics_in_build() {
+        let scratch = Scratch::new("a_preset_given_values_twice_panics_in_build");
+        let _ = app(preset_plugin(&scratch).graphics_preset_values("Low", &[]));
+    }
+
+    #[test]
+    #[should_panic(expected = "gt_settings: graphics preset \"Auto\" is given \"ao\" twice")]
+    fn a_key_given_twice_panics_in_build() {
+        let scratch = Scratch::new("a_key_given_twice_panics_in_build");
+        let twice = [("ao", "off"), ("ao", "high")];
+        let _ = app(plugin_for_test(&scratch).graphics_preset_values("Auto", &twice));
     }
 
     #[test]
