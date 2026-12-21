@@ -468,6 +468,7 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
         .add_observer(note_press::<A>)
         .add_observer(note_hover::<A>)
         .add_observer(close_screen::<A>)
+        .init_resource::<WarnedProblems>()
         .add_observer(warn_preset_problems)
         .add_systems(
             PreUpdate,
@@ -588,14 +589,25 @@ fn warn_preset_problems(
     _: On<Add<SettingsScreen>>,
     settings: Res<Settings>,
     rows: Res<GameRows>,
-    mut warned: Local<HashSet<String>>,
+    mut warned: ResMut<WarnedProblems>,
 ) {
     let row_for = |key: &str| rows.row(key);
     let labels = settings.preset_labels();
-    for problem in preset_problems(&settings.preset_values, labels, row_for) {
-        if warned.insert(problem.clone()) {
-            warn!("{problem}");
-        }
+    let problems = preset_problems(&settings.preset_values, labels, row_for);
+    for problem in warned.take_new(problems) {
+        warn!("{problem}");
+    }
+}
+
+/// The preset problems logged so far, each once however often the screen opens.
+#[derive(Resource, Default)]
+struct WarnedProblems(HashSet<String>);
+
+impl WarnedProblems {
+    /// The problems not seen before, which count as seen from now on.
+    fn take_new(&mut self, problems: Vec<String>) -> Vec<String> {
+        let new = |problem: &String| self.0.insert(problem.clone());
+        problems.into_iter().filter(new).collect()
     }
 }
 
@@ -3901,6 +3913,24 @@ pub(super) mod tests {
         let mut app = open_preset_screen(plugin);
         tap(&mut app, KeyCode::ArrowRight);
         assert_eq!(graphics_values(&mut app), ["Low", "on", "off"]);
+    }
+
+    #[test]
+    fn opening_settings_reports_a_preset_value_its_row_does_not_offer() {
+        let scratch = Scratch::new("preset-bad-value-warns");
+        let plugin = plugin_for_test(&scratch).graphics_preset_values("Low", &[("ao", "huge")]);
+        let app = open_preset_screen(plugin);
+        let warned: Vec<_> = app.world().resource::<WarnedProblems>().0.iter().collect();
+        assert_eq!(warned.len(), 1);
+        assert!(warned[0].contains("Low sets game.ao = huge"), "{warned:?}");
+    }
+
+    #[test]
+    fn a_preset_problem_is_reported_once() {
+        let mut warned = WarnedProblems::default();
+        let problems = || vec!["one".to_owned(), "two".to_owned()];
+        assert_eq!(warned.take_new(problems()), problems());
+        assert!(warned.take_new(problems()).is_empty());
     }
 
     #[test]

@@ -808,11 +808,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
     /// Keeps what the staged preset shows as the player's own, under Custom.
     fn take_over(&mut self) {
         let shown = |key: &str, value: &str| shown_value(self.row_for(key), value);
-        self.staged.taken_over = self.preset_values.taken_over(self.staged.preset, shown);
-        self.staged.preset = self
-            .preset_values
-            .custom()
-            .expect("only a preset with values governs, and Custom comes with them");
+        let (custom, taken) = self.preset_values.take_over(self.staged.preset, shown);
+        self.staged.preset = custom;
+        self.staged.taken_over = taken;
     }
 
     /// The game values to store: all that was taken over, then each of the

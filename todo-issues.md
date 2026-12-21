@@ -357,3 +357,16 @@ independence of the two plugins.
 - **Found:** 2026-12-18, building the GitHub Actions CI (`task/gt-ci`).
 - **Suggested fix:** confirm with a headless test that steps the stack at 16 ms and at 200 ms for the same game time;
   if the overlap differs, scale the push by the time step (or run it on the fixed clock).
+
+## gt_settings: a preset the game sets while Settings is open is lost to the open menu
+
+- **What:** the open menu keeps the preset it opened with and sends `SetPreset` only when its own copy changed. If the
+  game sends `SetPreset` meanwhile and the player then applies a row the new preset governs, the plugin takes that
+  preset's other values over: they replace the saved ones, and the menu still shows the old preset.
+- **Shows:** by reading the code. Saved: Auto and `game.ao = high`. The menu opens, the game sets Low (`bloom = off`,
+  `ao = off`), the player turns bloom on and applies: `game.ao` becomes `off`, under Custom.
+- **Where:** `crates/gt_settings/src/menu.rs` (`apply`), `crates/gt_settings/src/presets.rs` (`change`).
+- **Found:** 2026-12-22, the review of `task/gt-graphics-rows` at `063c61e` (nit 3). No game known here sends
+  `SetPreset` itself.
+- **Suggested fix:** once presets carry values, send the staged preset with any game value, or refresh the open menu on
+  `PresetChanged`.

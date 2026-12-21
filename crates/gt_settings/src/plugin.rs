@@ -40,9 +40,9 @@ use crate::folder::data_folder;
 #[cfg(feature = "screen")]
 use crate::menu::{GameRow, shown_value};
 use crate::presets::{CUSTOM, Declared, GameValueChange, Presets};
-use crate::values::{
-    Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key, is_file_value,
-};
+#[cfg(feature = "screen")]
+use crate::values::is_file_value;
+use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key};
 
 use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};

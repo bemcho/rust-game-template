@@ -82,17 +82,20 @@ impl Presets {
         entry_value(self.governed(preset), key)
     }
 
-    /// Everything the preset governs, as `shown` says its rows show it: what
-    /// becomes the player's own when one of them is changed.
-    pub(crate) fn taken_over(
+    /// What becomes the player's own when a key the preset governs is changed:
+    /// Custom's index, and everything the preset governs as `shown` says its
+    /// rows show it. Only for a preset that governs something.
+    pub(crate) fn take_over(
         &self,
         preset: usize,
         shown: impl Fn(&str, &str) -> String,
-    ) -> Vec<KeyValue> {
-        self.governed(preset)
-            .iter()
-            .map(|(key, value)| (key.clone(), shown(key, value)))
-            .collect()
+    ) -> (usize, Vec<KeyValue>) {
+        let custom = self
+            .custom
+            .expect("only a preset with values governs, and Custom comes with them");
+        let governed = self.governed(preset).iter();
+        let taken = governed.map(|(key, value)| (key.clone(), shown(key, value)));
+        (custom, taken.collect())
     }
 
     /// Takes a new game value into `values`. A refused one changes nothing.
@@ -111,10 +114,8 @@ impl Presets {
         if held == value {
             return Ok(GameValueChange::Unchanged);
         }
-        let custom = self
-            .custom
-            .expect("only a preset with values governs, and Custom comes with them");
-        for (key, value) in self.taken_over(values.preset, shown) {
+        let (custom, taken) = self.take_over(values.preset, shown);
+        for (key, value) in taken {
             values.set_game_value(&key, &value)?;
         }
         values.set_game_value(key, value)?;
@@ -127,7 +128,8 @@ impl Presets {
 fn check_values(label: &str, values: &[KeyValue]) -> Result<(), String> {
     let mut keys = HashSet::new();
     for (key, value) in values {
-        if !is_file_key(key) || !is_file_value(value) {
+        let trimmed = value.trim() == value;
+        if !is_file_key(key) || !is_file_value(value) || !trimmed {
             return Err(format!(
                 "graphics preset {label:?}: the file cannot hold the key {key:?} with {value:?}"
             ));
@@ -263,6 +265,12 @@ mod tests {
     }
 
     #[test]
+    fn a_value_with_outer_spaces_is_refused_as_the_file_would_trim_it() {
+        let error = refusal(&["Auto", "Low"], &[declared("Low", &[("ao", " off")])]);
+        assert!(error.contains("\" off\""), "{error}");
+    }
+
+    #[test]
     fn a_key_the_preset_does_not_govern_is_stored_under_it() {
         let mut values = values(LOW, &[]);
         let change = low_holds_bloom_and_ao().change(&mut values, "clouds", "low", as_it_is);
@@ -293,8 +301,11 @@ mod tests {
     fn what_is_taken_over_is_what_the_rows_show() {
         let shown = |key: &str, value: &str| format!("{key}-{value}");
         assert_eq!(
-            low_holds_bloom_and_ao().taken_over(LOW, shown),
-            pairs(&[("bloom", "bloom-off"), ("ao", "ao-off")])
+            low_holds_bloom_and_ao().take_over(LOW, shown),
+            (
+                AFTER_HIGH,
+                pairs(&[("bloom", "bloom-off"), ("ao", "ao-off")])
+            )
         );
     }
 

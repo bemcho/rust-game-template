@@ -72,12 +72,13 @@ pub struct QualityStepped {
 /// Steps a quality ladder with the GPU's measured headroom while in `run_in`.
 ///
 /// Read [`GpuQuality`] for the level, cap it with [`QualityCeiling`], hold it
-/// with [`QualityPin`], and listen for [`QualityStepped`]. A level known only at run time comes as
-/// [`QualityStart`], and the plugin's systems are in [`GovernorSystems`]. The
-/// start level is logged in `PostStartup`. With `size_shadow_maps` the plugin itself
-/// gives `DirectionalLightShadowMap` the rung's size. GPU time comes from
-/// `RenderDiagnosticsPlugin` (added when missing); without timestamp queries
-/// the level stays where it started. Add it after `DefaultPlugins`.
+/// with [`QualityPin`], and listen for [`QualityStepped`]. A level known only
+/// at run time comes as [`QualityStart`], and the plugin's systems are in
+/// [`GovernorSystems`]. The start level is logged in `PostStartup`. With
+/// `size_shadow_maps` the plugin itself gives `DirectionalLightShadowMap` the
+/// rung's size. GPU time comes from `RenderDiagnosticsPlugin` (added when
+/// missing); without timestamp queries the level stays where it started. Add
+/// it after `DefaultPlugins`.
 ///
 /// Use [`crate::recommended_wgpu_settings`] in `RenderPlugin` to skip the
 /// shader invocation counts the governor never reads.
@@ -272,11 +273,18 @@ impl Governed {
         }
     }
 
-    /// Moves the governor to where the pin and the ceiling allow.
-    fn apply_limits(&mut self, pin: Option<usize>, ceiling: usize, now: f32) -> Option<Step> {
+    /// Moves the governor to where the pin and the ceiling allow, and says why
+    /// if that is a step.
+    fn apply_limits(
+        &mut self,
+        pin: Option<usize>,
+        ceiling: usize,
+        now: f32,
+    ) -> Option<(Step, String)> {
         let released = self.pin.is_some() && pin.is_none();
+        let newly_pinned = pin.filter(|_| pin != self.pin);
         self.pin = pin;
-        match pin {
+        let step = match pin {
             Some(level) => self.governor.hold(level, ceiling, now),
             None => {
                 let step = self.governor.set_ceiling(ceiling, now);
@@ -286,7 +294,8 @@ impl Governed {
                 }
                 step
             }
-        }
+        };
+        step.map(|step| (step, self.limit_reason(newly_pinned, ceiling)))
     }
 
     /// Makes a step public: the level, the message and the log.
@@ -364,9 +373,7 @@ fn apply_quality_limits(
     mut quality: ResMut<GpuQuality>,
     mut stepped: MessageWriter<QualityStepped>,
 ) {
-    let newly_pinned = pin.0.filter(|_| pin.0 != governed.pin);
-    if let Some(step) = governed.apply_limits(pin.0, ceiling.0, time.elapsed_secs()) {
-        let reason = governed.limit_reason(newly_pinned, ceiling.0);
+    if let Some((step, reason)) = governed.apply_limits(pin.0, ceiling.0, time.elapsed_secs()) {
         governed.announce(step, &reason, &mut quality, &mut stepped);
     }
 }
@@ -906,13 +913,17 @@ mod tests {
 
     #[test]
     fn a_move_by_a_pin_logs_that_it_is_pinned() {
-        let app = app_with(GpuGovernorPlugin {
+        let mut app = app_with(GpuGovernorPlugin {
             log_noun: "shadows",
             ..GpuGovernorPlugin::new(TestState::Running)
         });
-        let governed = app.world().resource::<Governed>();
-        assert_eq!(governed.limit_reason(Some(3), 4), "shadows pinned at 3");
-        assert_eq!(governed.limit_reason(None, 1), "shadows ceiling 1");
+        let mut governed = app.world_mut().resource_mut::<Governed>();
+        let mut reason = |pin, ceiling| {
+            let moved = governed.apply_limits(pin, ceiling, 0.0);
+            moved.map(|(_, reason)| reason)
+        };
+        assert_eq!(reason(Some(3), 4).as_deref(), Some("shadows pinned at 3"));
+        assert_eq!(reason(Some(3), 1).as_deref(), Some("shadows ceiling 1"));
     }
 
     #[test]
