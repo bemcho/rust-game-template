@@ -49,7 +49,7 @@ The doc comments there are the reference; this is the map.
 | | |
 |---|---|
 | Plugins | `GpuCheckPlugin { allow_slow, messages }`, `GpuGovernorPlugin<S>` (`new(run_in)`), `PipelineBacklogPlugin` |
-| Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`, `log_noun_plural`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityStepped { from, to }`; the `GovernorSystems` set |
+| Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`, `log_noun_plural`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityPin`, `QualityStepped { from, to }`; the `GovernorSystems` set |
 | Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }`, `PipelineBacklog::pending()` |
 | Settings | `gt_gpu::recommended_wgpu_settings()` |
 | Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER`; `WarmUp`, `WarmUpRules` |
@@ -64,7 +64,7 @@ The doc comments there are the reference; this is the map.
   also goes to a desktop dialog: zenity, else kdialog, else `notify-send`.
 - `GpuFrameTime` comes with the governor plugin, not the check. Without
   timestamp queries it stays `None`, and GPU time does not move the level; only
-  a `QualityCeiling` change does.
+  a `QualityCeiling` or `QualityPin` change does.
 - GPU time moves the level only while in `run_in`, so leaving that state (a
   pause) freezes it. A `QualityCeiling` change applies in any state, so during
   a pause it still steps the level and sends `QualityStepped`.
@@ -83,6 +83,13 @@ The doc comments there are the reference; this is the map.
 - Lower `QualityCeiling` to step down at once, raise it to allow a climb: that
   is how a game gates a rung on its own condition. Do the side effects of a
   step on `QualityStepped`.
+- **Pinning at run time.** The plugin inserts `QualityPin(Option<usize>)` from
+  its `pin` field. `Some(level)` holds that level, or the ceiling while that is
+  lower, and GPU time does not move it; a number past the ladder means its top
+  rung. A change applies at once in any state, sizes the shadow maps, sends
+  `QualityStepped` and logs a reason that says `pinned`. `None` keeps the level
+  where it is, under the ceiling, and measuring starts afresh with no rung
+  barred. A pin that is set ignores `QualityStart`, as `--gpu-quality` does.
 - The plugin sizes only the directional shadow maps. Cascades, other settings
   and what else a rung means are the game's.
 - Turn off `PIPELINE_STATISTICS_QUERY` unless you read those counts yourself:
@@ -309,13 +316,13 @@ faster per query, and the two can differ in the last bit on the same function
 
 | | |
 |---|---|
-| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); optional `PauseMenuPlugin` alongside it; `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
+| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `graphics_preset_values`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); optional `PauseMenuPlugin` alongside it; `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle` (with `DeletePlace`), `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogBack`, `DialogDelete`, `DialogViewport`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` (Game and Graphics tab rows) and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle` (with `DeletePlace`), `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogBack`, `DialogDelete`, `DialogViewport`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `PauseMenuAction`, `MenuMoved`, `WidgetMoved` |
-| Controls and Game layout | Lists scroll with the wheel and follow keyboard selection. The tab bar, Apply/Back and the note stay fixed. Short lists keep their natural height. Set `ScreenStyle::whole_rows` to snap scrolling to rows. |
+| Controls, Game and Graphics layout | Lists (the Graphics tab's once it has game rows) scroll with the wheel and follow keyboard selection. The tab bar, Apply/Back and the note stay fixed. Short lists keep their natural height. Set `ScreenStyle::whole_rows` to snap scrolling to rows. |
 | Also | For a screen of your own: `CaptureStart`, `capture_binding`, `display_name`, `display_choices`, `resolution_choices`, `windowed_size_choices`; `Capture`, `BoundAction`, `CONFIRM_SECONDS`, `WINDOWED_SIZES`; `data_folder`; for a menu of your own, `MenuKey`, `menu_keys`, `step`, `MenuMove`; for a list's logic of your own (the dialogs run on it), `DialogState` (`with_answers`, `input`, `moved`, `fit`, `question`), `DialogRow`, `Question`, `AnswerOrder`, `DialogDirection`, `DialogInput`, `DialogChoice`, `Asked` |
 | Feature | `screen` (on by default): the built-in settings screen, with Bevy's `bevy_ui`, `bevy_text`, `ui_picking` and `bevy_input_focus` |
 | Flags | `--settings <FILE>` |
@@ -423,6 +430,30 @@ faster per query, and the two can differ in the last bit on the same function
 - **What a preset means.** The crate stores the choice (by its label; `Auto` is
   always first, at index 0) and sends `PresetChanged`. In dataviz a named preset
   caps `gt_gpu`'s `QualityCeiling` and `Auto` lifts it.
+- **Presets that carry row values.** `.graphics_preset_values(label, values)`,
+  once per preset (`Auto` too), gives row keys (without `game.`) and stored
+  values. The preset *governs* those keys:
+
+  ```rust
+  SettingsPlugin::<Action>::new("my-game")
+      .graphics_presets(&["Low", "High"])
+      .graphics_preset_values("Low", &[("bloom", "off"), ("shadows", "low")])
+      .graphics_preset_values("High", &[("bloom", "on"), ("shadows", "high")])
+  ```
+
+  `Settings::game_value` returns the preset's value for a governed key and
+  leaves the saved `game.<key>` line as it was, so a tuned preset reaches every
+  player. Keys the current preset does not govern (a `clouds` row here) keep
+  their saved value. Once any preset has values the crate adds a last preset,
+  `Custom` (not translatable), which governs nothing. Changing a governed row,
+  in the menu or with `SetGameValue`, takes over every value the preset holds,
+  applies the change and moves to `Custom`; `PresetChanged` says so. The menu
+  stages this until Apply and shows a preset's values as the Preset row moves.
+  `build` panics on an unknown label, values for `Custom`, a game preset named
+  `Custom`, a label or key given twice, and a key or value one line of the file
+  cannot hold. Rows come later, so a preset value its row does not offer (the
+  row shows its default) or a preset key without a row is warned about once,
+  when the screen first opens.
 - **Game choices.** With the `screen` feature, take `ResMut<GameRows>` in a
   startup system and call `register_game_row(GameRow { key, label, choices, default })`.
   Give each row a unique settings-file key without the `game.` prefix, nonblank
@@ -433,7 +464,9 @@ faster per query, and the two can differ in the last bit on the same function
   shows the default when the stored value is absent or unrecognized. Apply
   sends `SetGameValue` for each changed choice and saves it under `game.<key>`.
   Read the saved choice through `Settings::game_value(key)`. Back and Esc
-  discard pending choices.
+  discard pending choices. `register_graphics_row` takes the same rows, under
+  the same checks, onto the Graphics tab below Preset; keys are unique across
+  both kinds, and these rows bring no Game tab.
 - **The first window.** Give it in `.defaults(..)` and pass `main`'s window
   through `startup_window`. With no settings file the first frame applies
   `.defaults()` over that base window's mode, size and vsync. `startup_window`
