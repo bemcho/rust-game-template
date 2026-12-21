@@ -52,6 +52,15 @@ fn open_with_game_rows(
     table: &BindingTable<u8, char>,
     rows: &[GameRow],
 ) -> Menu<u8, char> {
+    open_with_rows(values, table, rows, &[])
+}
+
+fn open_with_rows(
+    values: &Values,
+    table: &BindingTable<u8, char>,
+    game_rows: &[GameRow],
+    graphics_rows: &[GameRow],
+) -> Menu<u8, char> {
     let channels = [
         ("master".to_owned(), "Master".to_owned()),
         ("music".to_owned(), "Music".to_owned()),
@@ -69,7 +78,8 @@ fn open_with_game_rows(
             channels: &channels,
             presets: &presets,
             display: choices,
-            game_rows: rows,
+            game_rows,
+            graphics_rows,
             game_tab_count: 0,
         },
         |key| format!("<{key}>"),
@@ -142,6 +152,64 @@ fn game_rows_draft_keeps_only_applied_choices() {
         ]
     );
     assert!(apply(&mut menu).is_empty());
+}
+
+fn labels(menu: &Menu<u8, char>) -> Vec<String> {
+    menu.rows().into_iter().map(|row| row.label).collect()
+}
+
+#[test]
+fn graphics_rows_stand_under_preset_before_apply_and_back() {
+    let mut menu = open_with_rows(&values(), &table(), &[], &two_game_rows());
+    menu.input(MenuInput::Tab(Tab::Graphics));
+    assert_eq!(
+        labels(&menu),
+        ["Preset", "News sources", "Reports", "Apply", "Back"]
+    );
+}
+
+#[test]
+fn graphics_rows_do_not_bring_a_game_tab() {
+    let menu = open_with_rows(&values(), &table(), &[], &two_game_rows());
+    assert!(!menu.tabs().contains(&Tab::Game));
+}
+
+#[test]
+fn each_row_stays_on_its_own_tab() {
+    let [mode, reports] = two_game_rows();
+    let mut menu = open_with_rows(&values(), &table(), &[mode], &[reports]);
+    menu.input(MenuInput::Tab(Tab::Graphics));
+    assert_eq!(labels(&menu), ["Preset", "Reports", "Apply", "Back"]);
+    menu.input(MenuInput::Tab(Tab::Game));
+    assert_eq!(labels(&menu), ["News sources", "Apply", "Back"]);
+}
+
+#[test]
+fn an_applied_graphics_row_sends_its_value() {
+    let mut menu = open_with_rows(&values(), &table(), &[], &two_game_rows());
+    go(&mut menu, Tab::Graphics, "Reports");
+    assert!(menu.input(MenuInput::Right).is_empty());
+    assert_eq!(
+        apply(&mut menu),
+        [Effect::SetGameValue {
+            key: "reports".into(),
+            value: "off".into(),
+        }]
+    );
+}
+
+#[test]
+fn only_the_tabs_with_long_lists_scroll() {
+    let scrolls = |menu: &mut Menu<u8, char>, tab| {
+        menu.input(MenuInput::Tab(tab));
+        menu.scrolls_rows()
+    };
+    let mut without = open();
+    assert!(!scrolls(&mut without, Tab::Display));
+    assert!(!scrolls(&mut without, Tab::Graphics));
+    assert!(scrolls(&mut without, Tab::Controls));
+    let mut with = open_with_rows(&values(), &table(), &[], &two_game_rows());
+    assert!(scrolls(&mut with, Tab::Graphics));
 }
 
 fn open() -> Menu<u8, char> {
@@ -885,6 +953,7 @@ fn the_texts_can_be_replaced() {
             presets: &["Auto".to_owned()],
             display: choices,
             game_rows: &[],
+            graphics_rows: &[],
             game_tab_count: 0,
         },
         char::to_string,

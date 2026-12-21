@@ -168,7 +168,8 @@ pub struct ScreenStyle {
     pub panel_width: f32,
     /// Between rows, in logical pixels.
     pub row_gap: f32,
-    /// Snap Controls and Game to row tops or the list end. Off by default.
+    /// Snap the scrolling lists (Controls, Game and a Graphics tab with rows)
+    /// to row tops or the list end. Off by default.
     /// Size the viewport and column padding to fit whole rows at the bottom too.
     pub whole_rows: bool,
     pub panel: Color,
@@ -532,7 +533,8 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
             channels: settings.channels(),
             presets: &presets,
             display: choices,
-            game_rows: &game_rows.0,
+            game_rows: &game_rows.game,
+            graphics_rows: &game_rows.graphics,
             game_tab_count: game_tabs.0.len(),
             reduce_motion_row: reduce_motion.0,
         },
@@ -1037,7 +1039,7 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         }
         screen.drawn_note = Some(note);
     }
-    let scrollable = matches!(hover.tab, Tab::Controls | Tab::Game) && !screen.confirming;
+    let scrollable = screen.menu.scrolls_rows() && !screen.confirming;
     let clearance_changed = style.is_changed()
         && scrollable
         && scroll_clearance(&screen.drawn_style) != scroll_clearance(&style);
@@ -3604,6 +3606,163 @@ pub(super) mod tests {
                 "game settings row \"mode\" choice \"trailing \" must not have surrounding whitespace",
             ]
         );
+    }
+
+    fn graphics_row(key: &str, label: &str) -> GameRow {
+        GameRow {
+            key: key.into(),
+            label: label.into(),
+            ..game_row()
+        }
+    }
+
+    /// Rows `gfx.0`, `gfx.1`, ... labelled `Feature 0`, `Feature 1`, ...
+    fn register_graphics_rows(app: &mut App, count: usize) {
+        let mut rows = app.world_mut().resource_mut::<GameRows>();
+        for index in 0..count {
+            let row = graphics_row(&format!("gfx.{index}"), &format!("Feature {index}"));
+            rows.register_graphics_row(row).unwrap();
+        }
+    }
+
+    fn keyboard_graphics_tab(app: &mut App) {
+        // Opening starts at Display; Audio is next.
+        tap(app, KeyCode::Tab);
+        tap(app, KeyCode::Tab);
+        assert_eq!(selected_tab(app), Tab::Graphics);
+    }
+
+    fn scrolling_lists(app: &mut App) -> usize {
+        let world = app.world_mut();
+        let mut nodes = world.query::<&Node>();
+        nodes
+            .iter(world)
+            .filter(|node| node.overflow == Overflow::scroll_y())
+            .count()
+    }
+
+    #[test]
+    fn graphics_row_keys_are_unique_across_both_kinds() {
+        let mut rows = GameRows::default();
+        rows.register_game_row(graphics_row("mode", "Mode"))
+            .unwrap();
+        rows.register_graphics_row(graphics_row("bloom", "Bloom"))
+            .unwrap();
+        let again = graphics_row("mode", "Again");
+        assert!(rows.register_graphics_row(again).is_err());
+        let again = graphics_row("bloom", "Again");
+        assert!(rows.register_game_row(again.clone()).is_err());
+        assert!(rows.register_graphics_row(again).is_err());
+    }
+
+    #[test]
+    fn graphics_rows_are_checked_as_game_rows_are() {
+        let mut rows = GameRows::default();
+        let mut invalid = graphics_row("ao", "AO");
+        invalid.default = "missing".into();
+        assert!(rows.register_graphics_row(invalid).is_err());
+        let spaced = graphics_row("a o", "AO");
+        assert_eq!(
+            rows.register_graphics_row(spaced.clone()).unwrap_err(),
+            rows.register_game_row(spaced).unwrap_err()
+        );
+    }
+
+    #[test]
+    fn graphics_rows_show_under_preset_in_registration_order() {
+        let scratch = Scratch::new("graphics-rows-order");
+        let mut app = screen_app(&scratch);
+        register_graphics_rows(&mut app, 2);
+        open(&mut app);
+        assert!(!tab_labels(&app).contains(&"Game".to_owned()));
+        keyboard_graphics_tab(&mut app);
+        let labels = [0, 1, 2, 3, 4].map(|index| row_label(&mut app, index));
+        assert_eq!(
+            labels,
+            ["Preset", "Feature 0", "Feature 1", "Apply", "Back"]
+        );
+    }
+
+    #[test]
+    fn an_applied_graphics_row_is_saved_under_its_game_key() {
+        let scratch = Scratch::new("graphics-rows-save");
+        let mut app = screen_app(&scratch);
+        register_graphics_rows(&mut app, 2);
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+        for key in [
+            KeyCode::ArrowDown,
+            KeyCode::ArrowRight,
+            KeyCode::ArrowDown,
+            KeyCode::ArrowDown,
+            KeyCode::Enter,
+        ] {
+            tap(&mut app, key);
+        }
+        app.update();
+        let settings = app.world().resource::<Settings>();
+        assert_eq!(settings.game_value("gfx.0"), Some("europe"));
+        assert_eq!(settings.game_value("gfx.1"), None);
+        assert!(scratch.text().contains("game.gfx.0 = europe\n"));
+    }
+
+    #[test]
+    fn a_graphics_tab_without_rows_does_not_scroll() {
+        let scratch = Scratch::new("graphics-tab-plain");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+        assert_eq!(scrolling_lists(&mut app), 0);
+    }
+
+    #[test]
+    fn long_graphics_list_scrolls_to_the_selected_row_on_a_small_window() {
+        const ROW_COUNT: usize = 24;
+        let scratch = Scratch::new("long-graphics-list");
+        let size = uvec2(640, 360);
+        let plugin = plugin_for_test(&scratch).screen(ScreenStyle::default());
+        let mut app = pointer_app_with(plugin, size);
+        register_graphics_rows(&mut app, ROW_COUNT);
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+
+        // Preset is row 0, so the last feature is row ROW_COUNT.
+        for index in 1..=ROW_COUNT {
+            tap(&mut app, KeyCode::ArrowDown);
+            let viewport = list_viewport(&mut app);
+            let view = bounds(&app, viewport);
+            let row = button_bounds(&mut app, Target::Row(index));
+            assert!(
+                row.min.y >= view.min.y - 1.0 && row.max.y <= view.max.y + 1.0,
+                "selected row {index}: {row:?} is outside {view:?}"
+            );
+        }
+        assert!(scroll_y(&mut app) > 0.0);
+        for action in [Target::Row(ROW_COUNT + 1), Target::Row(ROW_COUNT + 2)] {
+            let rect = button_bounds(&mut app, action);
+            assert!(rect.max.y <= size.y as f32, "{action:?}: {rect:?}");
+        }
+        tap(&mut app, KeyCode::ArrowRight);
+        let apply = centre(&mut app, Target::Row(ROW_COUNT + 1));
+        press_and_release(&mut app, apply);
+        app.update();
+        let settings = app.world().resource::<Settings>();
+        assert_eq!(settings.game_value("gfx.23"), Some("europe"));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_a_long_graphics_list() {
+        let scratch = Scratch::new("graphics-wheel");
+        let plugin = plugin_for_test(&scratch).screen(ScreenStyle::default());
+        let mut app = pointer_app_with(plugin, uvec2(640, 360));
+        register_graphics_rows(&mut app, 24);
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+        let first = button_bounds(&mut app, Target::Row(0));
+        move_to(&mut app, first.center());
+        scroll(&mut app, -4.0);
+        assert!(scroll_y(&mut app) > 0.0);
+        assert!(button_bounds(&mut app, Target::Row(0)).min.y < first.min.y);
     }
 
     #[derive(Resource, Default)]

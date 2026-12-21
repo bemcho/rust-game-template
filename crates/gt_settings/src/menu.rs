@@ -22,7 +22,7 @@ pub struct GameChoice {
     pub label: String,
 }
 
-/// A choice row supplied by the game for the Game tab.
+/// A choice row supplied by the game for the Game or the Graphics tab.
 #[derive(Clone, Debug)]
 pub struct GameRow {
     /// The settings key, without the `game.` prefix.
@@ -33,6 +33,17 @@ pub struct GameRow {
     pub choices: Vec<GameChoice>,
     /// The stored value to show when the saved choice is missing or unknown.
     pub default: String,
+}
+
+impl GameRow {
+    /// The index of the choice with `value`, or of the default's.
+    fn choice_of(&self, value: Option<&str>) -> usize {
+        let at = |wanted: &str| self.choices.iter().position(|one| one.value == wanted);
+        value
+            .and_then(at)
+            .or_else(|| at(&self.default))
+            .expect("a registered row has a default choice")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +154,7 @@ pub(crate) struct MenuChoices<'a> {
     pub presets: &'a [String],
     pub display: DisplayChoices,
     pub game_rows: &'a [GameRow],
+    pub graphics_rows: &'a [GameRow],
     pub game_tab_count: usize,
     pub reduce_motion_row: bool,
 }
@@ -235,7 +247,8 @@ pub(crate) struct Menu<A, K> {
     channels: Vec<(String, String)>,
     presets: Vec<String>,
     choices: DisplayChoices,
-    game_rows: Vec<GameRow>,
+    /// The game's rows and the tab each stands on.
+    game_rows: Vec<(Tab, GameRow)>,
     game_tab_count: usize,
     reduce_motion_row: bool,
     key_text: fn(&K) -> String,
@@ -270,6 +283,10 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         if let Some((_, label)) = channels.first_mut() {
             label.clone_from(&texts.master);
         }
+        let game = choices.game_rows.iter().map(|row| (Tab::Game, row.clone()));
+        let graphics = choices.graphics_rows.iter();
+        let graphics = graphics.map(|row| (Tab::Graphics, row.clone()));
+        let game_rows: Vec<_> = game.chain(graphics).collect();
         let draft = Draft {
             display: values.display,
             reduce_motion: values.reduce_motion.unwrap_or(false),
@@ -278,21 +295,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
                 .map(|(name, _)| values.volume(name).unwrap_or(1.0))
                 .collect(),
             preset: values.preset,
-            game_choices: choices
-                .game_rows
+            game_choices: game_rows
                 .iter()
-                .map(|row| {
-                    let saved = values.game_value(&row.key);
-                    row.choices
-                        .iter()
-                        .position(|choice| Some(choice.value.as_str()) == saved)
-                        .unwrap_or_else(|| {
-                            row.choices
-                                .iter()
-                                .position(|choice| choice.value == row.default)
-                                .expect("a registered row has a default choice")
-                        })
-                })
+                .map(|(_, row)| row.choice_of(values.game_value(&row.key)))
                 .collect(),
             table: table.clone(),
         };
@@ -300,7 +305,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             channels,
             presets: choices.presets.to_vec(),
             choices: choices.display,
-            game_rows: choices.game_rows.to_vec(),
+            game_rows,
             game_tab_count: choices.game_tab_count,
             reduce_motion_row: choices.reduce_motion_row,
             key_text,
@@ -327,13 +332,33 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         (self.tab, self.selected())
     }
 
+    /// Whether the shown tab's rows scroll: the lists that can outgrow the window.
+    pub(crate) fn scrolls_rows(&self) -> bool {
+        match self.tab {
+            Tab::Controls | Tab::Game => true,
+            Tab::Graphics => self.has_rows(Tab::Graphics),
+            Tab::Display | Tab::Audio | Tab::Custom(_) => false,
+        }
+    }
+
+    fn has_rows(&self, tab: Tab) -> bool {
+        self.game_rows.iter().any(|(on, _)| *on == tab)
+    }
+
+    /// The items of the game's rows that stand on `tab`.
+    fn game_items(&self, tab: Tab) -> impl Iterator<Item = Item> + '_ {
+        let rows = self.game_rows.iter().enumerate();
+        rows.filter(move |(_, (on, _))| *on == tab)
+            .map(|(index, _)| Item::GameChoice(index))
+    }
+
     /// Controls needs a declared action, and Game needs a registered row.
     pub(crate) fn tabs(&self) -> Vec<Tab> {
         Tab::ALL
             .into_iter()
             .filter(|tab| match tab {
                 Tab::Controls => !self.staged.table.defs().is_empty(),
-                Tab::Game => !self.game_rows.is_empty(),
+                Tab::Game => self.has_rows(Tab::Game),
                 _ => true,
             })
             .chain((0..self.game_tab_count).map(Tab::Custom))
@@ -446,9 +471,11 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         let mut items = match self.tab {
             Tab::Display => vec![Item::Mode, Item::Resolution, Item::VSync],
             Tab::Audio => (0..self.channels.len()).map(Item::Volume).collect(),
-            Tab::Graphics => vec![Item::Preset],
+            Tab::Graphics => std::iter::once(Item::Preset)
+                .chain(self.game_items(Tab::Graphics))
+                .collect(),
             Tab::Controls => self.control_items(),
-            Tab::Game => (0..self.game_rows.len()).map(Item::GameChoice).collect(),
+            Tab::Game => self.game_items(Tab::Game).collect(),
             Tab::Custom(_) => Vec::new(),
         };
         if self.tab == Tab::Display && self.reduce_motion_row {
@@ -511,7 +538,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
                 (&texts.preset, preset, Value)
             }
             Item::GameChoice(index) => {
-                let row = &self.game_rows[*index];
+                let (_, row) = &self.game_rows[*index];
                 let choice = &row.choices[self.staged.game_choices[*index]];
                 (&row.label, choice.label.clone(), RowKind::GameChoice)
             }
@@ -685,7 +712,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             }
             Item::GameChoice(index) => {
                 let choice = &mut self.staged.game_choices[index];
-                let next = step(*choice, self.game_rows[index].choices.len(), forward);
+                let next = step(*choice, self.game_rows[index].1.choices.len(), forward);
                 std::mem::replace(choice, next) != next
             }
             _ => false,
@@ -798,7 +825,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             .game_choices
             .iter()
             .zip(&self.applied.game_choices);
-        for (row, (&staged, &applied)) in self.game_rows.iter().zip(game_choices) {
+        for ((_, row), (&staged, &applied)) in self.game_rows.iter().zip(game_choices) {
             if staged != applied {
                 effects.push(Effect::SetGameValue {
                     key: row.key.clone(),

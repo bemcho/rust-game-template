@@ -176,25 +176,53 @@ pub struct GameTabArea {
 }
 
 /// The game's Settings rows, in registration order. Added by [`SettingsPlugin`].
+/// Keys are unique across both kinds, and a row is saved as `game.<key>`.
 #[cfg(feature = "screen")]
 #[derive(Resource, Default)]
-pub struct GameRows(Vec<GameRow>);
+pub struct GameRows {
+    /// The rows of the Game tab.
+    game: Vec<GameRow>,
+    /// The rows under Preset on the Graphics tab.
+    graphics: Vec<GameRow>,
+}
 
 #[cfg(feature = "screen")]
 impl GameRows {
-    /// Add a row before opening Settings, typically in a startup system.
+    /// Add a row to the Game tab before opening Settings, typically in a
+    /// startup system.
     ///
     /// A row needs a unique settings-file key, nonblank labels, and at least
     /// one choice. The choice values must be unique and survive saving and
     /// loading unchanged. The default must be one of those values.
     pub fn register_game_row(&mut self, row: GameRow) -> Result<(), String> {
+        self.check(&row)?;
+        self.game.push(row);
+        Ok(())
+    }
+
+    /// [`Self::register_game_row`] for a row on the Graphics tab, under Preset.
+    ///
+    /// # Errors
+    /// The same as for a Game tab row.
+    pub fn register_graphics_row(&mut self, row: GameRow) -> Result<(), String> {
+        self.check(&row)?;
+        self.graphics.push(row);
+        Ok(())
+    }
+
+    fn row(&self, key: &str) -> Option<&GameRow> {
+        let mut rows = self.game.iter().chain(&self.graphics);
+        rows.find(|row| row.key == key)
+    }
+
+    fn check(&self, row: &GameRow) -> Result<(), String> {
         let key = &row.key;
         if !is_file_key(key) {
             return Err(format!(
                 "game settings key {key:?} must be nonempty and contain no `=`, `#` or whitespace"
             ));
         }
-        if self.0.iter().any(|known| known.key == *key) {
+        if self.row(key).is_some() {
             return Err(format!("game settings row {key:?} is already registered"));
         }
         if row.label.trim().is_empty() || row.choices.is_empty() {
@@ -232,7 +260,6 @@ impl GameRows {
                 row.default
             ));
         }
-        self.0.push(row);
         Ok(())
     }
 }
