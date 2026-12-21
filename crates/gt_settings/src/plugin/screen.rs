@@ -2,6 +2,8 @@
 //! raw keys and picking's clicks, its effects sent as the crate's messages.
 //! It covers the window, so it takes the input focus while it is open.
 
+use std::collections::HashSet;
+
 use bevy::ecs::entity::Entities;
 use bevy::ecs::entity_disabling::Disabled;
 use bevy::ecs::query::Allow;
@@ -33,7 +35,7 @@ use super::{
 use crate::dialog::{MenuKey, MenuMove};
 use crate::menu::{
     DisplayChoices, Effect, Focus, Menu, MenuChoices, MenuInput, MenuTexts, Row, RowKind, Tab,
-    moved,
+    moved, preset_problems,
 };
 use crate::values::PixelSize;
 
@@ -168,7 +170,8 @@ pub struct ScreenStyle {
     pub panel_width: f32,
     /// Between rows, in logical pixels.
     pub row_gap: f32,
-    /// Snap Controls and Game to row tops or the list end. Off by default.
+    /// Snap the scrolling lists (Controls, Game and a Graphics tab with rows)
+    /// to row tops or the list end. Off by default.
     /// Size the viewport and column padding to fit whole rows at the bottom too.
     pub whole_rows: bool,
     pub panel: Color,
@@ -465,6 +468,8 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
         .add_observer(note_press::<A>)
         .add_observer(note_hover::<A>)
         .add_observer(close_screen::<A>)
+        .init_resource::<WarnedProblems>()
+        .add_observer(warn_preset_problems)
         .add_systems(
             PreUpdate,
             hold_keys::<A>
@@ -531,8 +536,10 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         MenuChoices {
             channels: settings.channels(),
             presets: &presets,
+            preset_values: &settings.preset_values,
             display: choices,
-            game_rows: &game_rows.0,
+            game_rows: &game_rows.game,
+            graphics_rows: &game_rows.graphics,
             game_tab_count: game_tabs.0.len(),
             reduce_motion_row: reduce_motion.0,
         },
@@ -574,6 +581,34 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         redraw: true,
     });
     commands.insert_resource(SettingsOpen);
+}
+
+/// Says once what a preset sets that no row can show. Rows are registered after
+/// `build`, so this is first known when the screen opens.
+fn warn_preset_problems(
+    _: On<Add<SettingsScreen>>,
+    settings: Res<Settings>,
+    rows: Res<GameRows>,
+    mut warned: ResMut<WarnedProblems>,
+) {
+    let row_for = |key: &str| rows.row(key);
+    let labels = settings.preset_labels();
+    let problems = preset_problems(&settings.preset_values, labels, row_for);
+    for problem in warned.take_new(problems) {
+        warn!("{problem}");
+    }
+}
+
+/// The preset problems logged so far, each once however often the screen opens.
+#[derive(Resource, Default)]
+struct WarnedProblems(HashSet<String>);
+
+impl WarnedProblems {
+    /// The problems not seen before, which count as seen from now on.
+    fn take_new(&mut self, problems: Vec<String>) -> Vec<String> {
+        let new = |problem: &String| self.0.insert(problem.clone());
+        problems.into_iter().filter(new).collect()
+    }
 }
 
 /// The primary window's monitor, whose sizes the screen offers.
@@ -1037,7 +1072,7 @@ fn draw_screen<A: Copy + Eq + Send + Sync + 'static>(
         }
         screen.drawn_note = Some(note);
     }
-    let scrollable = matches!(hover.tab, Tab::Controls | Tab::Game) && !screen.confirming;
+    let scrollable = screen.menu.scrolls_rows() && !screen.confirming;
     let clearance_changed = style.is_changed()
         && scrollable
         && scroll_clearance(&screen.drawn_style) != scroll_clearance(&style);
@@ -2175,7 +2210,8 @@ pub(super) mod tests {
     use bevy::window::{ExitCondition, WindowEvent};
 
     use super::super::tests::{
-        Scratch, TestAction, app, key, plugin_for_test, send, watch_widgets, widget_moves,
+        Scratch, TestAction, app, key, plugin_for_test, preset_plugin, send, watch_widgets,
+        widget_moves,
     };
     use super::super::{
         Bindings, OpenSettings, PendingDisplay, SetDisplay, SettingsClosed, SettingsOpen,
@@ -3604,6 +3640,316 @@ pub(super) mod tests {
                 "game settings row \"mode\" choice \"trailing \" must not have surrounding whitespace",
             ]
         );
+    }
+
+    fn graphics_row(key: &str, label: &str) -> GameRow {
+        GameRow {
+            key: key.into(),
+            label: label.into(),
+            ..game_row()
+        }
+    }
+
+    /// Rows `gfx.0`, `gfx.1`, ... labelled `Feature 0`, `Feature 1`, ...
+    fn register_graphics_rows(app: &mut App, count: usize) {
+        let mut rows = app.world_mut().resource_mut::<GameRows>();
+        for index in 0..count {
+            let row = graphics_row(&format!("gfx.{index}"), &format!("Feature {index}"));
+            rows.register_graphics_row(row).unwrap();
+        }
+    }
+
+    fn keyboard_graphics_tab(app: &mut App) {
+        // Opening starts at Display; Audio is next.
+        tap(app, KeyCode::Tab);
+        tap(app, KeyCode::Tab);
+        assert_eq!(selected_tab(app), Tab::Graphics);
+    }
+
+    fn scrolling_lists(app: &mut App) -> usize {
+        let world = app.world_mut();
+        let mut nodes = world.query::<&Node>();
+        nodes
+            .iter(world)
+            .filter(|node| node.overflow == Overflow::scroll_y())
+            .count()
+    }
+
+    #[test]
+    fn graphics_row_keys_are_unique_across_both_kinds() {
+        let mut rows = GameRows::default();
+        rows.register_game_row(graphics_row("mode", "Mode"))
+            .unwrap();
+        rows.register_graphics_row(graphics_row("bloom", "Bloom"))
+            .unwrap();
+        let again = graphics_row("mode", "Again");
+        assert!(rows.register_graphics_row(again).is_err());
+        let again = graphics_row("bloom", "Again");
+        assert!(rows.register_game_row(again.clone()).is_err());
+        assert!(rows.register_graphics_row(again).is_err());
+    }
+
+    #[test]
+    fn graphics_rows_are_checked_as_game_rows_are() {
+        let mut rows = GameRows::default();
+        let mut invalid = graphics_row("ao", "AO");
+        invalid.default = "missing".into();
+        assert!(rows.register_graphics_row(invalid).is_err());
+        let spaced = graphics_row("a o", "AO");
+        assert_eq!(
+            rows.register_graphics_row(spaced.clone()).unwrap_err(),
+            rows.register_game_row(spaced).unwrap_err()
+        );
+    }
+
+    #[test]
+    fn graphics_rows_show_under_preset_in_registration_order() {
+        let scratch = Scratch::new("graphics-rows-order");
+        let mut app = screen_app(&scratch);
+        register_graphics_rows(&mut app, 2);
+        open(&mut app);
+        assert!(!tab_labels(&app).contains(&"Game".to_owned()));
+        keyboard_graphics_tab(&mut app);
+        let labels = [0, 1, 2, 3, 4].map(|index| row_label(&mut app, index));
+        assert_eq!(
+            labels,
+            ["Preset", "Feature 0", "Feature 1", "Apply", "Back"]
+        );
+    }
+
+    #[test]
+    fn an_applied_graphics_row_is_saved_under_its_game_key() {
+        let scratch = Scratch::new("graphics-rows-save");
+        let mut app = screen_app(&scratch);
+        register_graphics_rows(&mut app, 2);
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+        for key in [
+            KeyCode::ArrowDown,
+            KeyCode::ArrowRight,
+            KeyCode::ArrowDown,
+            KeyCode::ArrowDown,
+            KeyCode::Enter,
+        ] {
+            tap(&mut app, key);
+        }
+        app.update();
+        let settings = app.world().resource::<Settings>();
+        assert_eq!(settings.game_value("gfx.0"), Some("europe"));
+        assert_eq!(settings.game_value("gfx.1"), None);
+        assert!(scratch.text().contains("game.gfx.0 = europe\n"));
+    }
+
+    #[test]
+    fn a_graphics_tab_without_rows_does_not_scroll() {
+        let scratch = Scratch::new("graphics-tab-plain");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+        assert_eq!(scrolling_lists(&mut app), 0);
+    }
+
+    #[test]
+    fn long_graphics_list_scrolls_to_the_selected_row_on_a_small_window() {
+        const ROW_COUNT: usize = 24;
+        let scratch = Scratch::new("long-graphics-list");
+        let size = uvec2(640, 360);
+        let plugin = plugin_for_test(&scratch).screen(ScreenStyle::default());
+        let mut app = pointer_app_with(plugin, size);
+        register_graphics_rows(&mut app, ROW_COUNT);
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+
+        // Preset is row 0, so the last feature is row ROW_COUNT.
+        for index in 1..=ROW_COUNT {
+            tap(&mut app, KeyCode::ArrowDown);
+            let viewport = list_viewport(&mut app);
+            let view = bounds(&app, viewport);
+            let row = button_bounds(&mut app, Target::Row(index));
+            assert!(
+                row.min.y >= view.min.y - 1.0 && row.max.y <= view.max.y + 1.0,
+                "selected row {index}: {row:?} is outside {view:?}"
+            );
+        }
+        assert!(scroll_y(&mut app) > 0.0);
+        for action in [Target::Row(ROW_COUNT + 1), Target::Row(ROW_COUNT + 2)] {
+            let rect = button_bounds(&mut app, action);
+            assert!(rect.max.y <= size.y as f32, "{action:?}: {rect:?}");
+        }
+        tap(&mut app, KeyCode::ArrowRight);
+        let apply = centre(&mut app, Target::Row(ROW_COUNT + 1));
+        press_and_release(&mut app, apply);
+        app.update();
+        let settings = app.world().resource::<Settings>();
+        assert_eq!(settings.game_value("gfx.23"), Some("europe"));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_a_long_graphics_list() {
+        let scratch = Scratch::new("graphics-wheel");
+        let plugin = plugin_for_test(&scratch).screen(ScreenStyle::default());
+        let mut app = pointer_app_with(plugin, uvec2(640, 360));
+        register_graphics_rows(&mut app, 24);
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+        let first = button_bounds(&mut app, Target::Row(0));
+        move_to(&mut app, first.center());
+        scroll(&mut app, -4.0);
+        assert!(scroll_y(&mut app) > 0.0);
+        assert!(button_bounds(&mut app, Target::Row(0)).min.y < first.min.y);
+    }
+
+    fn feature_row(key: &str, choices: [&str; 2]) -> GameRow {
+        GameRow {
+            key: key.into(),
+            label: key.into(),
+            choices: choices
+                .into_iter()
+                .map(|value| GameChoice {
+                    value: value.into(),
+                    label: value.into(),
+                })
+                .collect(),
+            default: choices[0].into(),
+        }
+    }
+
+    /// The screen over `preset_plugin`, with its two rows (`bloom`, on by
+    /// default, and `ao`, off) shown on the Graphics tab.
+    fn open_preset_screen(plugin: SettingsPlugin<TestAction>) -> App {
+        let mut app = screen_app_with(plugin.screen(ScreenStyle::default()));
+        let mut rows = app.world_mut().resource_mut::<GameRows>();
+        for row in [
+            feature_row("bloom", ["on", "off"]),
+            feature_row("ao", ["off", "high"]),
+        ] {
+            rows.register_graphics_row(row).unwrap();
+        }
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+        app
+    }
+
+    /// The Preset row and both feature rows, as shown.
+    fn graphics_values(app: &mut App) -> [String; 3] {
+        [0, 1, 2].map(|row| row_text(app, row).0)
+    }
+
+    fn taps(app: &mut App, keys: &[KeyCode]) {
+        for &key in keys {
+            tap(app, key);
+        }
+    }
+
+    /// From the Preset row to Apply, press it, and come back.
+    fn apply_from_preset_row(app: &mut App) {
+        use KeyCode::{ArrowDown, ArrowUp, Enter};
+        taps(app, &[ArrowDown, ArrowDown, ArrowDown, Enter]);
+        taps(app, &[ArrowUp, ArrowUp, ArrowUp]);
+        app.update();
+    }
+
+    /// The file of `preset_plugin` with nothing else changed, around these lines.
+    fn preset_file(preset: &str, game_lines: &str) -> String {
+        format!(
+            "# Written by the game; safe to edit while it is not running.\n\
+             version = 1\n\
+             display.mode = windowed\n\
+             display.size = 1280x720\n\
+             display.vsync = on\n\
+             volume.master = 1.00\n\
+             volume.music = 1.00\n\
+             graphics.preset = {preset}\n\
+             keys.jump = Space\n\
+             keys.crouch = KeyC\n\
+             keys.drive.forward = KeyW\n{game_lines}"
+        )
+    }
+
+    #[test]
+    fn the_file_keeps_the_players_own_values_through_the_presets() {
+        use KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+        let scratch = Scratch::new("preset-file-bytes");
+        let mut app = open_preset_screen(preset_plugin(&scratch));
+
+        tap(&mut app, ArrowRight);
+        apply_from_preset_row(&mut app);
+        assert_eq!(scratch.text(), preset_file("Low", ""));
+
+        taps(&mut app, &[ArrowDown, ArrowRight, ArrowUp]);
+        assert_eq!(graphics_values(&mut app), ["Custom", "on", "off"]);
+        apply_from_preset_row(&mut app);
+        let own = "game.bloom = on\ngame.ao = off\n";
+        assert_eq!(scratch.text(), preset_file("Custom", own));
+
+        taps(&mut app, &[ArrowLeft, ArrowLeft]);
+        assert_eq!(graphics_values(&mut app), ["Low", "off", "off"]);
+        apply_from_preset_row(&mut app);
+        assert_eq!(scratch.text(), preset_file("Low", own));
+    }
+
+    #[test]
+    fn a_custom_setup_made_in_the_menu_is_there_after_a_restart() {
+        use KeyCode::{ArrowDown, ArrowRight, ArrowUp};
+        let scratch = Scratch::new("preset-restart");
+        let mut app = open_preset_screen(preset_plugin(&scratch));
+        // High, then ao turned off.
+        taps(&mut app, &[ArrowRight, ArrowRight, ArrowDown, ArrowDown]);
+        taps(&mut app, &[ArrowRight, ArrowUp, ArrowUp]);
+        apply_from_preset_row(&mut app);
+        drop(app);
+
+        let mut again = open_preset_screen(preset_plugin(&scratch));
+        assert_eq!(graphics_values(&mut again), ["Custom", "on", "off"]);
+        let settings = again.world().resource::<Settings>();
+        assert_eq!(settings.game_value("bloom"), Some("on"));
+        assert_eq!(settings.game_value("ao"), Some("off"));
+    }
+
+    #[test]
+    fn a_preset_value_its_row_does_not_offer_shows_the_default_on_screen() {
+        let scratch = Scratch::new("preset-bad-value");
+        let plugin = plugin_for_test(&scratch).graphics_preset_values("Low", &[("ao", "huge")]);
+        let mut app = open_preset_screen(plugin);
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(graphics_values(&mut app), ["Low", "on", "off"]);
+    }
+
+    #[test]
+    fn opening_settings_reports_a_preset_value_its_row_does_not_offer() {
+        let scratch = Scratch::new("preset-bad-value-warns");
+        let plugin = plugin_for_test(&scratch).graphics_preset_values("Low", &[("ao", "huge")]);
+        let app = open_preset_screen(plugin);
+        let warned: Vec<_> = app.world().resource::<WarnedProblems>().0.iter().collect();
+        assert_eq!(warned.len(), 1);
+        assert!(warned[0].contains("Low sets game.ao = huge"), "{warned:?}");
+    }
+
+    #[test]
+    fn a_preset_problem_is_reported_once() {
+        let mut warned = WarnedProblems::default();
+        let problems = || vec!["one".to_owned(), "two".to_owned()];
+        assert_eq!(warned.take_new(problems()), problems());
+        assert!(warned.take_new(problems()).is_empty());
+    }
+
+    #[test]
+    fn without_the_new_calls_the_graphics_tab_and_file_are_as_before() {
+        use KeyCode::{ArrowDown, ArrowRight, Enter};
+        let scratch = Scratch::new("presets-unused");
+        let mut app = screen_app(&scratch);
+        open(&mut app);
+        keyboard_graphics_tab(&mut app);
+        let labels = [0, 1, 2].map(|index| row_label(&mut app, index));
+        assert_eq!(labels, ["Preset", "Apply", "Back"]);
+        let shown = [(); 3].map(|()| {
+            tap(&mut app, ArrowRight);
+            row_text(&mut app, 0).0
+        });
+        assert_eq!(shown, ["Low", "High", "Auto"]);
+        taps(&mut app, &[ArrowRight, ArrowDown, Enter]);
+        app.update();
+        assert_eq!(scratch.text(), preset_file("Low", ""));
     }
 
     #[derive(Resource, Default)]

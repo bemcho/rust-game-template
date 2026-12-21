@@ -9,6 +9,11 @@ Call `GameRows::register_game_row` with a `GameRow` for each choice list.
 The Game tab appears when it has rows. Apply saves changed choices under
 `game.<key>`. Back discards pending choices.
 
+`GameRows::register_graphics_row` puts a row on the Graphics tab, under Preset,
+with the same checks and the same `game.<key>` line. Keys are unique across both
+kinds. Graphics presets can carry the values of such rows: see "Presets that
+carry row values" in the repository's `arch-readme.md`.
+
 ## GameTabs
 
 Call `GameTabs::register_game_tab` for content the game draws and manages.

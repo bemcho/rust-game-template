@@ -228,25 +228,13 @@ impl Values {
     }
 
     pub(crate) fn game_value(&self, key: &str) -> Option<&str> {
-        self.game
-            .iter()
-            .find(|(known, _)| known == key)
-            .map(|(_, value)| value.as_str())
+        entry_value(&self.game, key)
     }
 
     /// Stores one of the game's own values. A key or value one line of the
     /// file could not hold is refused.
     pub(crate) fn set_game_value(&mut self, key: &str, value: &str) -> Result<(), String> {
-        if !is_file_key(key) {
-            return Err(format!(
-                "settings: game value key {key:?} is empty or holds `=`, `#` or a space; ignored"
-            ));
-        }
-        if value.contains(['#', '\n']) {
-            return Err(format!(
-                "settings: game.{key}: the value {value:?} holds `#` or a line break; ignored"
-            ));
-        }
+        check_game_value(key, value)?;
         match self.game.iter_mut().find(|(known, _)| known == key) {
             Some(entry) => entry.1 = value.into(),
             None => self.game.push((key.into(), value.into())),
@@ -324,6 +312,34 @@ impl Values {
 pub(crate) fn is_file_key(name: &str) -> bool {
     let breaks = |c: char| c == '=' || c == '#' || c.is_whitespace();
     !name.is_empty() && !name.contains(breaks)
+}
+
+/// Whether one line of the file can hold `value`.
+pub(crate) fn is_file_value(value: &str) -> bool {
+    !value.contains(['#', '\n'])
+}
+
+/// Refuses a game value that one line of the file could not hold.
+pub(crate) fn check_game_value(key: &str, value: &str) -> Result<(), String> {
+    if !is_file_key(key) {
+        return Err(format!(
+            "settings: game value key {key:?} is empty or holds `=`, `#` or a space; ignored"
+        ));
+    }
+    if !is_file_value(value) {
+        return Err(format!(
+            "settings: game.{key}: the value {value:?} holds `#` or a line break; ignored"
+        ));
+    }
+    Ok(())
+}
+
+/// The value of the entry with `key`.
+pub(crate) fn entry_value<'a>(entries: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    entries
+        .iter()
+        .find(|(known, _)| known == key)
+        .map(|(_, value)| value.as_str())
 }
 
 /// Puts a good value in `slot`. A bad one leaves the default there.
