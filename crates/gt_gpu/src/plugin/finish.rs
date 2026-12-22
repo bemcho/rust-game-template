@@ -32,7 +32,7 @@ pub fn finish_pipeline_builds(limit: Duration) {
             waited.as_millis()
         ),
         Err(StillBusy { threads }) => warn!(
-            "Pipeline builds not finished {} ms after the app: {threads} threads still busy",
+            "Pipeline builds not finished {} ms after the app, threads still busy: {threads}",
             limit.as_millis()
         ),
     }
@@ -75,6 +75,7 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(10);
     const SHORT: Duration = Duration::from_millis(50);
+    const TIME_FOR_AN_IDLE_THREAD: Duration = Duration::from_millis(500);
 
     fn pool(threads: usize) -> TaskPool {
         TaskPoolBuilder::new().num_threads(threads).build()
@@ -134,9 +135,12 @@ mod tests {
     #[test]
     fn the_limit_ends_the_wait_and_counts_the_busy_threads() {
         let pool = pool(3);
-        let releases = [(); 3].map(|()| occupy(&pool));
+        let releases = [(); 2].map(|()| occupy(&pool));
 
-        assert_eq!(wait_until_idle(&pool, SHORT), Err(StillBusy { threads: 3 }));
+        assert_eq!(
+            wait_until_idle(&pool, TIME_FOR_AN_IDLE_THREAD),
+            Err(StillBusy { threads: 2 })
+        );
         drop(releases);
     }
 

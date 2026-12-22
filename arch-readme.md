@@ -107,9 +107,10 @@ The doc comments there are the reference; this is the map.
   driver, and Bevy never joins that thread. If `main` returns first, the driver
   can crash (seen with NVIDIA 620.73.04: exit 139 after a clean quit). So keep
   what `App::run` returns, call `finish_pipeline_builds(limit)`, then return it.
-  The window is closed by then. It waits for every task that runs on
-  `AsyncComputeTaskPool`, and logs `Pipeline builds finished N ms after the app`,
-  or a warning when the limit passed.
+  The window is closed by then, so a limit of 10 s costs a player little. It
+  waits for every task that runs on `AsyncComputeTaskPool`, and logs
+  `Pipeline builds finished N ms after the app`, or a warning when the limit
+  passed.
 
 ### `gt_save`: save slots
 
@@ -2499,7 +2500,8 @@ A game is three things:
 3. **A thin binary**: `main` builds the `App` and adds `DefaultPlugins` and
    that one plugin. Only settings `DefaultPlugins` itself takes (window,
    renderer) live there too; the window goes through
-   `gt_settings::startup_window`.
+   `gt_settings::startup_window`. It ends with `gt_gpu::finish_pipeline_builds`
+   and returns what `App::run` returned.
 
 A small game keeps 2 and 3 in one package (`lib.rs` and `main.rs`), as
 [starters/dataviz](starters/dataviz) does; a bigger one splits them.
