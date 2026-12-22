@@ -901,9 +901,7 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
             ScreenInput::Click(target, live) => {
                 let (first, next) = target.inputs();
                 // A grey row accepts nothing, so it has nothing to confirm.
-                let grey = target
-                    .row()
-                    .is_some_and(|row| screen.menu.blocked_at(row).is_some());
+                let grey = target.row().is_some_and(|row| screen.menu.blocked_at(row));
                 let cue = (live && !grey).then_some(MenuMove::Confirm);
                 (first, next, live, cue)
             }
@@ -1717,6 +1715,7 @@ impl ScreenLooks<'_, '_> {
     }
 
     /// All a grey row wears of the selection: no fill, material or lift.
+    /// The outline is meant for a pointer's selection too, not the keys' alone.
     fn paint_grey_cursor(
         &self,
         commands: &mut Commands,
@@ -2096,17 +2095,13 @@ fn spawn_row(
         ));
         return;
     }
-    if let Some(reason) = &row.blocked {
-        spawn_grey_row(body, index, &row, reason, selected, style, hover);
+    if row.blocked.is_some() {
+        spawn_grey_row(body, index, &row, selected, style, hover);
         return;
     }
     let button = matches!(row.kind, RowKind::Button | RowKind::PrimaryButton);
     let (color, band) = row_colors(row.kind == RowKind::PrimaryButton, selected, style);
     let line = row_layout(style, button);
-    let right = Node {
-        column_gap: px(style.font_size / 2.0),
-        ..default()
-    };
     let step = |right: &mut ChildSpawnerCommands, forward| {
         let target = Target::Step {
             row: index,
@@ -2152,18 +2147,16 @@ fn spawn_row(
                     None
                 };
                 let value = label(row.value, color, style, font);
-                line.spawn((right, ValueSide)).with_children(|right| {
-                    step(right, false);
-                    let mut ink = right.spawn((RowInk, value));
+                spawn_stepped_value(line, style, step, |side| {
+                    let mut ink = side.spawn((RowInk, value));
                     if style.motion.moves_widgets() {
                         ink.insert(LiftVisual);
                     }
-                    step(right, true);
                 });
             }
             RowKind::Action => {
                 let binding = label(row.value, color, style, style.mono_font.as_ref());
-                line.spawn((right, ValueSide)).with_children(|right| {
+                line.spawn(value_side(style)).with_children(|right| {
                     let mut ink = right.spawn((RowInk, binding));
                     if style.motion.moves_widgets() {
                         ink.insert(LiftVisual);
@@ -2222,6 +2215,30 @@ fn row_item(index: usize, hover: Hovering) -> CursorHover {
     CursorHover(hover.item(Target::Row(index * (hover.tab_count + 1) + page)))
 }
 
+/// The right end of a row, which holds its value or binding and their buttons.
+fn value_side(style: &ScreenStyle) -> (Node, ValueSide) {
+    let side = Node {
+        column_gap: px(style.font_size / 2.0),
+        ..default()
+    };
+    (side, ValueSide)
+}
+
+/// A value between its two arrows. The normal and the grey row both lay it out
+/// here, so that neither their heights nor their places can drift apart.
+fn spawn_stepped_value(
+    line: &mut ChildSpawnerCommands,
+    style: &ScreenStyle,
+    arrow: impl Fn(&mut ChildSpawnerCommands, bool),
+    value: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    line.spawn(value_side(style)).with_children(|side| {
+        arrow(side, false);
+        value(side);
+        arrow(side, true);
+    });
+}
+
 /// A row that has no effect now. The painter gives it the cursor's outline and
 /// nothing else.
 #[derive(Component)]
@@ -2243,7 +2260,6 @@ fn spawn_grey_row(
     body: &mut ChildSpawnerCommands,
     index: usize,
     row: &Row,
-    reason: &str,
     selected: bool,
     style: &ScreenStyle,
     hover: Hovering,
@@ -2260,7 +2276,9 @@ fn spawn_grey_row(
     }
     node.with_children(|line| {
         line.spawn(label(&row.label, style.dim, style, None));
-        spawn_reason(line, reason, style);
+        if let Some(reason) = &row.blocked {
+            spawn_reason(line, reason, style);
+        }
         spawn_dead_value(line, index, &row.value, style, hover);
     });
 }
@@ -2295,10 +2313,6 @@ fn spawn_dead_value(
     style: &ScreenStyle,
     hover: Hovering,
 ) {
-    let side = Node {
-        column_gap: px(style.font_size / 2.0),
-        ..default()
-    };
     let hover = Hovering {
         live: false,
         ..hover
@@ -2311,10 +2325,8 @@ fn spawn_dead_value(
         spawn_click_target(side, target, arrow_text(forward), style, hover)
             .insert((Visibility::Hidden, InteractionDisabled));
     };
-    line.spawn((side, ValueSide)).with_children(|side| {
-        gone(side, false);
+    spawn_stepped_value(line, style, gone, |side| {
         side.spawn(label(value, style.dim, style, None));
-        gone(side, true);
     });
 }
 

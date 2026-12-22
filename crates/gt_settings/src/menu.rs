@@ -532,10 +532,10 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         Some((value, self.draw(&item).value))
     }
 
-    /// Why the row at `index` cannot be changed now, if it cannot.
-    pub(crate) fn blocked_at(&self, index: usize) -> Option<String> {
-        let item = self.items().into_iter().nth(index)?;
-        self.blocked(&item).map(str::to_owned)
+    /// Whether the row at `index` cannot be changed now.
+    pub(crate) fn blocked_at(&self, index: usize) -> bool {
+        let item = self.items().into_iter().nth(index);
+        item.is_some_and(|item| self.blocked(&item).is_some())
     }
 
     /// The reason of an unmet condition, judged by what the other row shows,
