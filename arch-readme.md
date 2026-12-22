@@ -436,6 +436,13 @@ faster per query, and the two can differ in the last bit on the same function
   even active transitions instantly. `.reduce_motion_row(true)` adds the
   Display choice after VSync. Apply saves `display.reduce_motion` through
   `SetReduceMotion(bool)`. See `gt_hud` below for notices.
+- **Tooltips.** `RowHelps::describe(RowId, RowHelp)` in a startup system gives a
+  row a text, and each of its choices one. The screen then shows one box, by the
+  resting pointer or beside the row the keys selected; a row without a text shows
+  none. `rows_without_help` and `RowHelps::problems` let a game's test demand a
+  text for every row. The look is `ScreenStyle`'s `tooltip_*`. See the crate's
+  [README](crates/gt_settings/README.md#tooltips). `help.rs`, `placement.rs` and
+  `dwell.rs` hold the logic, `plugin/tooltip.rs` draws.
 - **What a preset means.** The crate stores the choice (by its label; `Auto` is
   always first, at index 0) and sends `PresetChanged`. In dataviz a named preset
   caps `gt_gpu`'s `QualityCeiling` and `Auto` lifts it.
