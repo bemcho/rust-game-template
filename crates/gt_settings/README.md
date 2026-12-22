@@ -44,19 +44,26 @@ a condition is always normal.
   tooltips.
 - The condition reads what the screen shows for the other row, applied or not:
   its default when the file holds nothing or nonsense.
-- The grey row's stored value is neither changed nor removed. A graphics preset
-  that sets it still sets it.
+- Going grey neither changes nor removes the row's value, but it is not frozen.
+  A graphics preset that carries it still sets it, and changing another row of
+  that preset moves to `Custom`, so that Apply stores all the preset's values
+  over the player's own, this one too. A choice made while the row was normal is
+  still saved by Apply, even if the row has gone grey since.
 - The cursor rests on a grey row, so that a keyboard player can read it: an
   outline (`ScreenStyle::focus_outline`, else a `selected` line inside the row)
   and no fill, material or lift. Its tooltip shows as usual.
 - The grey is `ScreenStyle::dim` (5.5:1 on the default panel; normal text is
   13.9:1). The reason is at 0.8 of `font_size`, on one line between the label and
-  the value, cut off where the row ends: keep it short.
+  the value, cut off where the value begins, with no ellipsis or warning: keep
+  it short. With the default style and Bevy's default font, the reason's
+  characters plus 1.25 times those of the label and the shown value may come to
+  48 (29 beside "Sun shadows" and "High"). When label and value fill the row,
+  from about 39 characters together, no reason shows at all.
 - There are no chains: a row that others depend on cannot have a condition, nor
   can a row depend on one that has. `enable_when` returns an `Err` for that, for
   a second condition on a row, a row that depends on itself or on a row without
-  choices, no values, a blank reason, and a mode or switch value that does not
-  exist.
+  choices, no values, a blank reason or one with a line break, and a mode or
+  switch value that does not exist.
 - A row key or choice that no screen offers is warned of once when Settings
   opens, and `RowConditions::problems::<A>(world)` returns the same lines, for a
   game's test to keep empty. Such a condition greys nothing.
