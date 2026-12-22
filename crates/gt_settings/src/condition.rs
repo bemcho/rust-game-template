@@ -11,7 +11,7 @@ pub struct RowCondition {
     pub row: RowId,
     /// Its stored values under which the conditional row can be changed.
     pub values: Vec<String>,
-    /// The line the grey row shows, such as "Only with Golden light off".
+    /// The one line the grey row shows, such as "Only with Golden light off".
     pub reason: String,
 }
 
@@ -85,6 +85,12 @@ fn check(key: &str, condition: &RowCondition) -> Result<(), String> {
             "the condition of game row {key:?} has a blank reason"
         ));
     }
+    // It would make the row taller: unwrapped text still breaks at these.
+    if condition.reason.contains(is_line_break) {
+        return Err(format!(
+            "the condition of game row {key:?} has a line break in its reason"
+        ));
+    }
     if *row == RowId::GameRow(key.to_owned()) {
         return Err(format!("game row {key:?} cannot depend on itself"));
     }
@@ -98,6 +104,13 @@ fn check(key: &str, condition: &RowCondition) -> Result<(), String> {
         Some(value) => Err(format!("{row:?} never offers the choice {value:?}")),
         None => Ok(()),
     }
+}
+
+fn is_line_break(character: char) -> bool {
+    matches!(
+        character,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
 /// What only the screen can tell of one condition: whether it has both rows,
@@ -165,6 +178,19 @@ mod tests {
         let mut blank = when(game("light"), &["off"]);
         blank.reason = "  ".into();
         assert!(refused("shadows", blank).contains("blank"));
+    }
+
+    #[test]
+    fn a_reason_with_a_line_break_is_refused() {
+        let breaks = [
+            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ];
+        for line_break in breaks {
+            let mut broken = when(game("light"), &["off"]);
+            broken.reason = format!("Only with{line_break}Golden light off");
+            let error = refused("shadows", broken);
+            assert!(error.contains("line break"), "{line_break:?}: {error}");
+        }
     }
 
     #[test]

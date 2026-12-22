@@ -20,11 +20,11 @@ impl RowConditions {
     /// while `condition.row` shows one of `condition.values`, applied or not.
     ///
     /// # Errors
-    /// Refuses no values, a blank reason, a row that depends on itself or on a
-    /// row without choices (volumes, keys, the resolution), a mode or switch
-    /// value that does not exist, a second condition for `key`, and a chain: a
-    /// condition on a row that another condition depends on, or that depends on
-    /// a row with one.
+    /// Refuses no values, a blank reason or one with a line break, a row that
+    /// depends on itself or on a row without choices (volumes, keys, the
+    /// resolution), a mode or switch value that does not exist, a second
+    /// condition for `key`, and a chain: a condition on a row that another
+    /// condition depends on, or that depends on a row with one.
     ///
     /// An unknown row key or choice may only be known once every row is
     /// registered: [`Self::problems`] tells those, the screen warns of each
