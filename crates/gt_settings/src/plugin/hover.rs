@@ -131,7 +131,8 @@ pub(super) struct WidgetHover<'w, 's> {
 }
 
 impl WidgetHover<'_, '_> {
-    fn at(&self, entity: Entity) -> Option<(Entity, Hoverable)> {
+    /// The nearest live widget at or above `entity`, a cursor row included.
+    pub(super) fn at(&self, entity: Entity) -> Option<(Entity, Hoverable)> {
         std::iter::once(entity)
             .chain(self.parents.iter_ancestors(entity))
             .find_map(|node| {

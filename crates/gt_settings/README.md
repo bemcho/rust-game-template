@@ -14,6 +14,56 @@ with the same checks and the same `game.<key>` line. Keys are unique across both
 kinds. Graphics presets can carry the values of such rows: see "Presets that
 carry row values" in the repository's `arch-readme.md`.
 
+## Tooltips
+
+Describe a row and the built-in screen shows a box for it: beside the pointer
+once it has rested on the row, or beside the row the keys selected. A row
+without a description shows none. Register in a startup system, with
+`gt_settings::{RowHelp, RowHelps, RowId}` in scope:
+
+```rust
+fn describe(mut helps: ResMut<RowHelps>) {
+    let clouds = RowHelp {
+        about: "Clouds round the town.".into(),
+        choices: vec![
+            ("off".into(), "a clear sky.".into()),
+            ("high".into(), "thick clouds, more work for the graphics card.".into()),
+        ],
+    };
+    helps
+        .describe(RowId::GameRow("clouds".into()), clouds)
+        .expect("a good description");
+}
+```
+
+- `RowId` names the built-in rows (`Mode`, `Resolution`, `VSync`,
+  `ReduceMotion`, `Master`, `Preset`), a volume channel by its name, a game row
+  by its key and an action by its name in the settings file.
+- `choices` pair a stored value with its text; the box writes
+  `<shown choice>: <text>`, so leave the choice's name out of the text. The
+  stored values are `windowed`, `borderless` and `fullscreen` for `Mode`, `on`
+  and `off` for the switches, the preset's label (`Auto`, `Custom` included) for
+  `Preset`, and `GameChoice::value` for a game row. Volumes, actions and the
+  resolution have no choices.
+- `describe` returns an `Err` for what it can see alone. A row or choice the
+  screen does not offer is warned of once when Settings opens;
+  `RowHelps::problems::<A>(world)` returns the same lines.
+- `rows_without_help::<A>(world)` lists the rows, and the Preset, Mode and game
+  row choices, that still lack a text. It needs no window, so a game's test can
+  keep it empty:
+
+```rust
+app.update(); // the startup systems register and describe the rows
+assert_eq!(rows_without_help::<Action>(app.world()), []);
+assert_eq!(RowHelps::problems::<Action>(app.world()), Vec::<String>::new());
+```
+
+The look is `ScreenStyle`'s: `tooltip_delay` (0.4 s), `tooltip_width` (420 px),
+`tooltip_background`, `tooltip_border`, `tooltip_text` and `tooltip_font_size`,
+which fall back to the panel's colours and the note's text size. The box wears
+the panel's border width and corner radius, not its shadows or gradients. It
+fades in unless `ReduceMotion` is on.
+
 ## GameTabs
 
 Call `GameTabs::register_game_tab` for content the game draws and manages.

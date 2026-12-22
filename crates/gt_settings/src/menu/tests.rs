@@ -1218,3 +1218,29 @@ fn game_tab_focus_stays_on_apply_and_back() {
     menu.input(MenuInput::NextTab);
     assert_eq!(menu.tab(), Tab::Display);
 }
+
+#[test]
+fn a_row_says_which_setting_it_is_and_buttons_are_none() {
+    let mut menu = open_with_rows(&values(), &table(), &[], &two_game_rows());
+    menu.input(MenuInput::Tab(Tab::Audio));
+    let ids: Vec<_> = (0..4).map(|row| menu.row_id(row)).collect();
+    let music = RowId::Volume("music".into());
+    assert_eq!(ids, [Some(RowId::Master), Some(music), None, None]);
+    menu.input(MenuInput::Tab(Tab::Controls));
+    assert_eq!(menu.row_id(0), Some(RowId::Action("jump".into())));
+}
+
+#[test]
+fn a_renamed_auto_preset_is_still_stored_as_auto() {
+    let presets = strings(&["Automatic", "Low"]);
+    let rows = MenuRows {
+        game_rows: &[],
+        graphics_rows: &[],
+        presets: &presets,
+        preset_values: &Presets::default(),
+    };
+    let mut menu = open_menu(&values(), &table(), rows);
+    menu.input(MenuInput::Tab(Tab::Graphics));
+    let shown = Some(("Auto".to_owned(), "Automatic".to_owned()));
+    assert_eq!(menu.shown_choice_at(0), shown);
+}

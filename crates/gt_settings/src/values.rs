@@ -360,7 +360,7 @@ fn parse_switch(text: &str) -> Result<bool, &'static str> {
     }
 }
 
-fn switch_text(on: bool) -> String {
+pub(crate) fn switch_text(on: bool) -> String {
     if on { "on" } else { "off" }.into()
 }
 

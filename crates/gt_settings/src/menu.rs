@@ -3,12 +3,13 @@
 
 use crate::bindings::BindingTable;
 use crate::dialog::{MenuMove, step};
-use crate::presets::{KeyValue, Presets};
-use crate::values::{DisplayMode, DisplaySettings, PixelSize, Values, entry_value};
+use crate::help::{Offered, RowId, fixed_values};
+use crate::presets::{AUTO, KeyValue, Presets};
+use crate::values::{DisplayMode, DisplaySettings, PixelSize, Values, entry_value, switch_text};
 
 const VOLUME_STEP: f32 = 0.05;
 /// In the order of the enum, which indexes it.
-const MODES: [DisplayMode; 3] = [
+pub(crate) const MODES: [DisplayMode; 3] = [
     DisplayMode::Windowed,
     DisplayMode::Borderless,
     DisplayMode::Fullscreen,
@@ -179,6 +180,7 @@ pub(crate) struct Row {
 }
 
 /// The sizes offered in each mode that has a choice.
+#[derive(Default)]
 pub(crate) struct DisplayChoices {
     pub fullscreen: Vec<PixelSize>,
     pub windowed: Vec<PixelSize>,
@@ -507,11 +509,100 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         }
     }
 
+    /// Which setting the row at `index` is; headers and buttons are none.
+    pub(crate) fn row_id(&self, index: usize) -> Option<RowId> {
+        self.id_of(self.items().get(index)?)
+    }
+
+    /// The stored value and the shown text of the choice on the row at
+    /// `index`, for a row with choices.
+    pub(crate) fn shown_choice_at(&self, index: usize) -> Option<(String, String)> {
+        let item = self.items().into_iter().nth(index)?;
+        let value = self.stored_value(&item)?;
+        Some((value, self.draw(&item).value))
+    }
+
+    /// Every setting on every tab, with the values it can store.
+    pub(crate) fn offered(&self) -> Vec<Offered> {
+        let tabs = self.tabs().into_iter();
+        let items = tabs.flat_map(|tab| self.tab_items(tab));
+        items
+            .filter_map(|item| {
+                let row = self.id_of(&item)?;
+                let values = self.values_of(&item, &row);
+                Some(Offered { row, values })
+            })
+            .collect()
+    }
+
+    fn id_of(&self, item: &Item) -> Option<RowId> {
+        match item {
+            Item::Mode => Some(RowId::Mode),
+            Item::Resolution => Some(RowId::Resolution),
+            Item::VSync => Some(RowId::VSync),
+            Item::ReduceMotion => Some(RowId::ReduceMotion),
+            Item::Volume(0) => Some(RowId::Master),
+            Item::Volume(channel) => Some(RowId::Volume(self.channels[*channel].0.clone())),
+            Item::Preset => Some(RowId::Preset),
+            Item::GameChoice(index) => Some(RowId::GameRow(self.game_rows[*index].1.key.clone())),
+            Item::Action(index) => {
+                let def = &self.staged.table.defs()[*index];
+                Some(RowId::Action(def.name.clone()))
+            }
+            Item::Header(_)
+            | Item::ResetAll
+            | Item::Apply
+            | Item::Back
+            | Item::Keep
+            | Item::Revert => None,
+        }
+    }
+
+    fn stored_value(&self, item: &Item) -> Option<String> {
+        match item {
+            Item::Mode => Some(self.staged.display.mode.to_string()),
+            Item::VSync => Some(switch_text(self.staged.display.vsync)),
+            Item::ReduceMotion => Some(switch_text(self.staged.reduce_motion)),
+            Item::Preset => Some(self.stored_preset(self.staged.preset)),
+            Item::GameChoice(index) => {
+                let (_, row) = &self.game_rows[*index];
+                Some(row.choices[self.shown_choice(*index)].value.clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn values_of(&self, item: &Item, row: &RowId) -> Vec<String> {
+        match item {
+            Item::Preset => (0..self.presets.len())
+                .map(|preset| self.stored_preset(preset))
+                .collect(),
+            Item::GameChoice(index) => {
+                let (_, game_row) = &self.game_rows[*index];
+                let choices = game_row.choices.iter();
+                choices.map(|choice| choice.value.clone()).collect()
+            }
+            _ => fixed_values(row).unwrap_or_default(),
+        }
+    }
+
+    /// The preset's label as the file holds it: the screen may name Auto anew.
+    fn stored_preset(&self, preset: usize) -> String {
+        match preset {
+            0 => AUTO.to_owned(),
+            _ => self.presets[preset].clone(),
+        }
+    }
+
     fn items(&self) -> Vec<Item> {
         if self.confirm.is_some() {
             return vec![Item::Keep, Item::Revert];
         }
-        let mut items = match self.tab {
+        self.tab_items(self.tab)
+    }
+
+    fn tab_items(&self, tab: Tab) -> Vec<Item> {
+        let mut items = match tab {
             Tab::Display => vec![Item::Mode, Item::Resolution, Item::VSync],
             Tab::Audio => (0..self.channels.len()).map(Item::Volume).collect(),
             Tab::Graphics => std::iter::once(Item::Preset)
@@ -521,7 +612,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             Tab::Game => self.game_items(Tab::Game).collect(),
             Tab::Custom(_) => Vec::new(),
         };
-        if self.tab == Tab::Display && self.reduce_motion_row {
+        if tab == Tab::Display && self.reduce_motion_row {
             items.push(Item::ReduceMotion);
         }
         items.extend([Item::Apply, Item::Back]);
