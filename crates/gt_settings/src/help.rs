@@ -164,7 +164,7 @@ fn check_choices(row: &RowId, help: &RowHelp) -> Result<(), String> {
     Ok(())
 }
 
-fn has_choices(row: &RowId) -> bool {
+pub(crate) fn has_choices(row: &RowId) -> bool {
     matches!(
         row,
         RowId::Mode | RowId::VSync | RowId::ReduceMotion | RowId::Preset | RowId::GameRow(_)

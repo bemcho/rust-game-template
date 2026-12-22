@@ -14,6 +14,60 @@ with the same checks and the same `game.<key>` line. Keys are unique across both
 kinds. Graphics presets can carry the values of such rows: see "Presets that
 carry row values" in the repository's `arch-readme.md`.
 
+## Rows that need another row
+
+A game row can have an effect only under another row's value. Say so apart from
+the row, in a startup system, with
+`gt_settings::{RowCondition, RowConditions, RowId}` in scope:
+
+```rust
+fn condition(mut conditions: ResMut<RowConditions>) {
+    let only_in_the_dark = RowCondition {
+        row: RowId::GameRow("golden_light".into()),
+        values: vec!["off".into()],
+        reason: "Only with Golden light off".into(),
+    };
+    conditions
+        .enable_when("sun_shadows", only_in_the_dark)
+        .expect("a good condition");
+}
+```
+
+While `golden_light` shows `on`, the `sun_shadows` row stays in its place, grey:
+it shows its stored value and the reason, its arrows are gone, and the
+player cannot change it there. Turn golden light off and it is a normal row at once. A row without
+a condition is always normal.
+
+- `enable_when` takes the key of a game row, on the Game or the Graphics tab.
+  `RowCondition::row` is any row with choices: `Mode`, `VSync`, `ReduceMotion`,
+  `Preset` or a game row, on any tab. `values` are stored values, as for
+  tooltips.
+- The condition reads what the screen shows for the other row, applied or not:
+  its default when the file holds nothing or nonsense.
+- Going grey neither changes nor removes the row's value, but it is not frozen.
+  A graphics preset that carries it still sets it, and changing another row of
+  that preset moves to `Custom`, so that Apply stores all the preset's values
+  over the player's own, this one too. A choice made while the row was normal is
+  still saved by Apply, even if the row has gone grey since.
+- The cursor rests on a grey row, so that a keyboard player can read it: an
+  outline (`ScreenStyle::focus_outline`, else a `selected` line inside the row)
+  and no fill, material or lift. Its tooltip shows as usual.
+- The grey is `ScreenStyle::dim` (5.5:1 on the default panel; normal text is
+  13.9:1). The reason is at 0.8 of `font_size`, on one line between the label and
+  the value, cut off where the value begins, with no ellipsis or warning: keep
+  it short. With the default style and Bevy's default font, the reason's
+  characters plus 1.25 times those of the label and the shown value may come to
+  48 (29 beside "Sun shadows" and "High"). When label and value fill the row,
+  from about 39 characters together, no reason shows at all.
+- There are no chains: a row that others depend on cannot have a condition, nor
+  can a row depend on one that has. `enable_when` returns an `Err` for that, for
+  a second condition on a row, a row that depends on itself or on a row without
+  choices, no values, a blank reason or one with a line break, and a mode or
+  switch value that does not exist.
+- A row key or choice that no screen offers is warned of once when Settings
+  opens, and `RowConditions::problems::<A>(world)` returns the same lines, for a
+  game's test to keep empty. Such a condition greys nothing.
+
 ## Tooltips
 
 Describe a row and the built-in screen shows a box for it: beside the pointer

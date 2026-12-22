@@ -1,5 +1,6 @@
 use super::*;
 use crate::bindings::{ActionDef, Reservation};
+use crate::condition::RowCondition;
 
 const JUMP: u8 = 0;
 const CROUCH: u8 = 1;
@@ -67,6 +68,7 @@ fn open_with_rows(
         graphics_rows,
         presets: &labels,
         preset_values: &Presets::default(),
+        conditions: &ConditionBook::default(),
     };
     open_menu(values, table, choices)
 }
@@ -77,6 +79,7 @@ struct MenuRows<'a> {
     graphics_rows: &'a [GameRow],
     presets: &'a [String],
     preset_values: &'a Presets,
+    conditions: &'a ConditionBook,
 }
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -101,6 +104,7 @@ fn open_menu(
         table,
         MenuChoices {
             reduce_motion_row: false,
+            conditions: rows.conditions,
             channels: &channels,
             presets: rows.presets,
             preset_values: rows.preset_values,
@@ -283,6 +287,7 @@ fn open_with_preset_values(
         graphics_rows: &two_game_rows(),
         presets: &labels,
         preset_values: &preset_values,
+        conditions: &ConditionBook::default(),
     };
     let mut menu = open_menu(&values, &table(), rows);
     menu.input(MenuInput::Tab(Tab::Graphics));
@@ -1183,6 +1188,7 @@ fn the_texts_can_be_replaced() {
         &table(),
         MenuChoices {
             reduce_motion_row: false,
+            conditions: &ConditionBook::default(),
             channels: &channels,
             presets: &["Auto".to_owned()],
             preset_values: &Presets::default(),
@@ -1238,9 +1244,177 @@ fn a_renamed_auto_preset_is_still_stored_as_auto() {
         graphics_rows: &[],
         presets: &presets,
         preset_values: &Presets::default(),
+        conditions: &ConditionBook::default(),
     };
     let mut menu = open_menu(&values(), &table(), rows);
     menu.input(MenuInput::Tab(Tab::Graphics));
     let shown = Some(("Auto".to_owned(), "Automatic".to_owned()));
     assert_eq!(menu.shown_choice_at(0), shown);
+}
+
+const ONLY_LIGHT_OFF: &str = "Only with Golden light off";
+
+/// Golden light (On by default), Sun shadows and Haze.
+fn light_rows() -> [GameRow; 3] {
+    let row = |key: &str, label: &str, choices: [(&str, &str); 2]| GameRow {
+        key: key.into(),
+        label: label.into(),
+        choices: choices
+            .into_iter()
+            .map(|(value, label)| GameChoice {
+                value: value.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: choices[0].0.into(),
+    };
+    [
+        row("light", "Golden light", [("on", "On"), ("off", "Off")]),
+        row("shadows", "Sun shadows", [("low", "Low"), ("high", "High")]),
+        row("haze", "Haze", [("thin", "Thin"), ("thick", "Thick")]),
+    ]
+}
+
+/// Each of `keys` can be changed only while `row` shows `value`.
+fn only_when(keys: &[&str], row: &RowId, value: &str) -> ConditionBook {
+    let mut book = ConditionBook::default();
+    for key in keys {
+        let condition = RowCondition {
+            row: row.clone(),
+            values: vec![value.into()],
+            reason: ONLY_LIGHT_OFF.into(),
+        };
+        book.add(key, condition).expect("a good condition");
+    }
+    book
+}
+
+fn shadows_need_light_off() -> ConditionBook {
+    only_when(&["shadows"], &RowId::GameRow("light".into()), "off")
+}
+
+/// The Game tab of `light_rows`, under these conditions.
+fn lit_menu(values: &Values, conditions: &ConditionBook) -> Menu<u8, char> {
+    let labels = strings(&["Auto", "Low", "High"]);
+    let rows = MenuRows {
+        game_rows: &light_rows(),
+        graphics_rows: &[],
+        presets: &labels,
+        preset_values: &Presets::default(),
+        conditions,
+    };
+    let mut menu = open_menu(values, &table(), rows);
+    menu.input(MenuInput::Tab(Tab::Game));
+    menu
+}
+
+fn stored(game: &[(&str, &str)]) -> Values {
+    let mut values = values();
+    values.game = game
+        .iter()
+        .map(|&(key, value)| (key.into(), value.into()))
+        .collect();
+    values
+}
+
+fn reason_of(menu: &Menu<u8, char>, label: &str) -> Option<String> {
+    let row = menu.rows().into_iter().find(|row| row.label == label);
+    row.unwrap_or_else(|| panic!("no row {label}")).blocked
+}
+
+#[test]
+fn only_the_row_with_an_unmet_condition_has_a_reason() {
+    let menu = lit_menu(&values(), &shadows_need_light_off());
+    let reasons = ["Golden light", "Sun shadows", "Haze", "Apply"].map(|row| reason_of(&menu, row));
+    assert_eq!(reasons, [None, Some(ONLY_LIGHT_OFF.into()), None, None]);
+}
+
+#[test]
+fn first_middle_and_last_grey_rows_take_the_cursor_and_no_change() {
+    let book = only_when(&["light", "shadows", "haze"], &RowId::VSync, "off");
+    let mut menu = lit_menu(&values(), &book);
+    for (label, value) in [
+        ("Golden light", "On"),
+        ("Sun shadows", "Low"),
+        ("Haze", "Thin"),
+    ] {
+        select(&mut menu, label);
+        let inputs = [
+            MenuInput::Left,
+            MenuInput::Right,
+            MenuInput::Enter,
+            MenuInput::Delete,
+        ];
+        assert_eq!(press(&mut menu, &inputs), [], "{label}");
+        let revision = menu.row_revision();
+        menu.input(MenuInput::Row(menu.selected()));
+        menu.input(MenuInput::Right);
+        assert_eq!(menu.row_revision(), revision, "{label}");
+        assert_eq!(value_of(&menu, label), value);
+    }
+    go(&mut menu, Tab::Display, "VSync");
+    menu.input(MenuInput::Right);
+    go(&mut menu, Tab::Game, "Haze");
+    menu.input(MenuInput::Right);
+    assert_eq!(value_of(&menu, "Haze"), "Thick");
+    assert_eq!(reason_of(&menu, "Golden light"), None);
+}
+
+#[test]
+fn the_other_rows_shown_value_decides_before_it_is_applied() {
+    let mut menu = lit_menu(&stored(&[("shadows", "high")]), &shadows_need_light_off());
+    select(&mut menu, "Golden light");
+    menu.input(MenuInput::Right);
+    assert_eq!(reason_of(&menu, "Sun shadows"), None);
+    assert_eq!(value_of(&menu, "Sun shadows"), "High");
+    menu.input(MenuInput::Left);
+    assert!(reason_of(&menu, "Sun shadows").is_some());
+    assert_eq!(value_of(&menu, "Sun shadows"), "High");
+}
+
+#[test]
+fn an_unknown_stored_value_counts_as_the_default() {
+    let book = shadows_need_light_off();
+    let nonsense = lit_menu(&stored(&[("light", "banana")]), &book);
+    assert!(reason_of(&nonsense, "Sun shadows").is_some());
+    let off = lit_menu(&stored(&[("light", "off")]), &book);
+    assert_eq!(reason_of(&off, "Sun shadows"), None);
+}
+
+#[test]
+fn apply_stores_nothing_for_a_grey_row() {
+    let mut menu = lit_menu(&stored(&[("shadows", "high")]), &shadows_need_light_off());
+    select(&mut menu, "Sun shadows");
+    menu.input(MenuInput::Right);
+    select(&mut menu, "Haze");
+    menu.input(MenuInput::Right);
+    let haze = Effect::SetGameValue {
+        key: "haze".into(),
+        value: "thick".into(),
+    };
+    assert_eq!(apply(&mut menu), [haze]);
+    assert_eq!(value_of(&menu, "Sun shadows"), "High");
+}
+
+#[test]
+fn a_display_that_was_not_kept_is_judged_as_it_was_before() {
+    let book = only_when(&["shadows"], &RowId::Mode, "windowed");
+    let mut menu = lit_menu(&values(), &book);
+    go(&mut menu, Tab::Display, "Mode");
+    menu.input(MenuInput::Right);
+    menu.input(MenuInput::Tab(Tab::Game));
+    assert!(reason_of(&menu, "Sun shadows").is_some());
+    menu.input(MenuInput::Tab(Tab::Display));
+    apply(&mut menu);
+    menu.confirming(true);
+    menu.confirming(false);
+    menu.input(MenuInput::Tab(Tab::Game));
+    assert_eq!(reason_of(&menu, "Sun shadows"), None);
+}
+
+#[test]
+fn a_condition_the_rows_cannot_meet_greys_nothing() {
+    let book = only_when(&["shadows"], &RowId::GameRow("light".into()), "dim");
+    let menu = lit_menu(&values(), &book);
+    assert_eq!(reason_of(&menu, "Sun shadows"), None);
 }

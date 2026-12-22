@@ -443,6 +443,12 @@ faster per query, and the two can differ in the last bit on the same function
   text for every row. The look is `ScreenStyle`'s `tooltip_*`. See the crate's
   [README](crates/gt_settings/README.md#tooltips). `help.rs`, `placement.rs` and
   `dwell.rs` hold the logic, `plugin/tooltip.rs` draws.
+- **Rows that need another row.** `RowConditions::enable_when(key, RowCondition
+  { row, values, reason })` in a startup system greys the game row `key`, with
+  the reason in it, while `row` shows none of `values`; its stored value stays.
+  See the crate's
+  [README](crates/gt_settings/README.md#rows-that-need-another-row).
+  `condition.rs` holds the rules, `menu.rs` refuses the change.
 - **What a preset means.** The crate stores the choice (by its label; `Auto` is
   always first, at index 0) and sends `PresetChanged`. In dataviz a named preset
   caps `gt_gpu`'s `QualityCeiling` and `Auto` lifts it.

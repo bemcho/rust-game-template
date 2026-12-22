@@ -2,6 +2,8 @@
 
 mod args;
 mod bindings;
+#[cfg(any(test, feature = "screen"))]
+mod condition;
 mod countdown;
 mod dialog;
 #[cfg(any(test, feature = "screen"))]
@@ -19,6 +21,8 @@ mod presets;
 mod resolution;
 mod values;
 
+#[cfg(feature = "screen")]
+pub use condition::RowCondition;
 pub use countdown::CONFIRM_SECONDS;
 pub use dialog::{
     AnswerOrder, Asked, DialogChoice, DialogDirection, DialogInput, DialogRow, DialogState,
@@ -45,9 +49,9 @@ pub use plugin::{
     DialogTitle, DialogViewport, GameRows, GameTab, GameTabArea, GameTabs, HoverItem, HoverPlugin,
     HoverSystems, Hoverable, ListRow, ListRowPressed, ListRowSpec, ListRowToggled, Motion,
     PauseAction, PauseMenu, PauseMenuAction, PauseMenuPlugin, PausePage, PauseStyles, PauseSystems,
-    PauseTexts, Raised, RowHelps, ScreenStyle, ScreenTexts, SelectionLook, TextFieldSpec,
-    TextFieldSubmitted, TextLook, clear_text_field, rows_without_help, spawn_list_row,
-    spawn_text_field, text_field_value,
+    PauseTexts, Raised, RowConditions, RowHelps, ScreenStyle, ScreenTexts, SelectionLook,
+    TextFieldSpec, TextFieldSubmitted, TextLook, clear_text_field, rows_without_help,
+    spawn_list_row, spawn_text_field, text_field_value,
 };
 pub use resolution::{WINDOWED_SIZES, resolution_choices, windowed_size_choices};
 pub use values::{Defaults, DisplayMode, DisplaySettings, PixelSize};

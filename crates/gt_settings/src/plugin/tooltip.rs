@@ -10,6 +10,7 @@ use bevy::picking::pointer::{PointerAction, PointerInput};
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 
+use super::conditions::RowConditions;
 use super::hover::WidgetHover;
 use super::screen::{
     Screen, ScreenStyle, ScreenTexts, ShowReduceMotion, Target, settings_menu, text_font,
@@ -79,12 +80,15 @@ pub fn rows_without_help<A: Copy + Eq + Send + Sync + 'static>(world: &World) ->
         .missing(&offered_rows::<A>(world))
 }
 
-fn offered_rows<A: Copy + Eq + Send + Sync + 'static>(world: &World) -> Vec<Offered> {
+pub(super) fn offered_rows<A: Copy + Eq + Send + Sync + 'static>(world: &World) -> Vec<Offered> {
     let reduce_motion_row = world.get_resource::<ShowReduceMotion>();
     settings_menu(
         world.resource::<Settings>(),
         world.resource::<Bindings<A>>(),
-        world.resource::<GameRows>(),
+        (
+            world.resource::<GameRows>(),
+            world.resource::<RowConditions>(),
+        ),
         world.resource::<GameTabs>().0.len(),
         reduce_motion_row.is_some_and(|row| row.0),
         DisplayChoices::default(),
