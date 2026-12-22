@@ -225,6 +225,19 @@ fn a_resting_pointer_never_takes_the_box_back_from_the_keys() {
 }
 
 #[test]
+fn a_moved_pointer_takes_the_box_to_itself_from_the_keys() {
+    let scratch = Scratch::new("tooltip_pointer_over_keys");
+    let mut app = help_app(&scratch);
+    tap(&mut app, KeyCode::ArrowDown);
+    wait(&mut app, SETTLE);
+    let at = rest_pointer_on(&mut app, Target::Row(0));
+    wait(&mut app, SETTLE);
+    let frame = shown_box(&mut app).expect("a box");
+    let area = bounds(&app, frame);
+    assert!((area.min.x - (at.x + 12.0)).abs() < 1.5, "{area:?} {at}");
+}
+
+#[test]
 fn clicking_an_arrow_keeps_one_box_and_changes_its_second_line() {
     let scratch = Scratch::new("tooltip_arrows");
     let mut app = help_app(&scratch);
