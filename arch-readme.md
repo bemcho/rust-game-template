@@ -52,6 +52,7 @@ The doc comments there are the reference; this is the map.
 | Hooks | `CheckMessages` (your texts); `ladder` of `Rung`s, `start`, `ceiling`, `pin`, `target_fps`, `run_in`, `size_shadow_maps`, `log_noun`, `log_noun_plural`; `QualityStart { start, ceiling }`, `QualityCeiling`, `QualityPin`, `QualityStepped { from, to }`; the `GovernorSystems` set |
 | Read | `GpuQuality { level, name }`, `GpuFrameTime { ms, fresh }`, `PipelineBacklog::pending()` |
 | Settings | `gt_gpu::recommended_wgpu_settings()` |
+| At the end of `main` | `finish_pipeline_builds(limit)` |
 | Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER`; `WarmUp`, `WarmUpRules` |
 | Flags | `--allow-slow-gpu`, `--target-fps N`, `--gpu-quality N` (pins the level) |
 
@@ -102,6 +103,14 @@ The doc comments there are the reference; this is the map.
   it when `step` returns true (quiet for `settle_s`, or `max_s` in all). The
   crate draws nothing. Add `PipelineBacklogPlugin` after `DefaultPlugins`;
   without a renderer the count stays 0.
+- **Quit.** Dropping the app does not stop a pipeline build that is inside the
+  driver, and Bevy never joins that thread. If `main` returns first, the driver
+  can crash (seen with NVIDIA 620.73.04: exit 139 after a clean quit). So keep
+  what `App::run` returns, call `finish_pipeline_builds(limit)`, then return it.
+  The window is closed by then, so a limit of 10 s costs a player little. It
+  waits for every task that runs on `AsyncComputeTaskPool`, and logs
+  `Pipeline builds finished N ms after the app`, or a warning when the limit
+  passed.
 
 ### `gt_save`: save slots
 
@@ -2491,7 +2500,8 @@ A game is three things:
 3. **A thin binary**: `main` builds the `App` and adds `DefaultPlugins` and
    that one plugin. Only settings `DefaultPlugins` itself takes (window,
    renderer) live there too; the window goes through
-   `gt_settings::startup_window`.
+   `gt_settings::startup_window`. It ends with `gt_gpu::finish_pipeline_builds`
+   and returns what `App::run` returned.
 
 A small game keeps 2 and 3 in one package (`lib.rs` and `main.rs`), as
 [starters/dataviz](starters/dataviz) does; a bigger one splits them.
