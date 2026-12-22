@@ -1,6 +1,6 @@
 //! GPU checks for native games, a governor that steps quality with the GPU
-//! time each frame takes, and the pipelines still compiling with a warm-up
-//! rule for a loading screen.
+//! time each frame takes, and the pipelines still compiling, with a warm-up
+//! rule for a loading screen and a wait for them at the end of `main`.
 
 mod args;
 mod check;
@@ -16,6 +16,6 @@ pub use governor::{DEFAULT_LADDER, DEFAULT_START, Governor, Rung, Step, frame_bu
 pub use plugin::{
     GovernorSystems, GpuCheckPlugin, GpuFrameTime, GpuGovernorPlugin, GpuQuality, PipelineBacklog,
     PipelineBacklogPlugin, QualityCeiling, QualityPin, QualityStart, QualityStepped,
-    recommended_wgpu_settings,
+    finish_pipeline_builds, recommended_wgpu_settings,
 };
 pub use warm_up::{WarmUp, WarmUpRules};

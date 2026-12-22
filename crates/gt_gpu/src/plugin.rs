@@ -9,10 +9,12 @@ use crate::args::has_flag;
 use crate::{Adapter, CheckMessages, Kind, PciGpu, Verdict, machine_gpus, verdict};
 
 mod backlog;
+mod finish;
 mod gpu_time;
 mod quality;
 
 pub use backlog::{PipelineBacklog, PipelineBacklogPlugin};
+pub use finish::finish_pipeline_builds;
 pub use gpu_time::GpuFrameTime;
 pub use quality::{
     GovernorSystems, GpuGovernorPlugin, GpuQuality, QualityCeiling, QualityPin, QualityStart,
