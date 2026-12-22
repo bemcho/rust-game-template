@@ -370,3 +370,15 @@ independence of the two plugins.
   `SetPreset` itself.
 - **Suggested fix:** once presets carry values, send the staged preset with any game value, or refresh the open menu on
   `PresetChanged`.
+
+## gt_settings: two small gaps in the Settings tooltips
+
+- **What:** (1) the tooltip systems run only while `RowHelps` holds a description, so a box on screen stays when a game empties
+  `RowHelps` while Settings is open. (2) The box is placed in the window; a UI camera whose viewport does not begin at the
+  window's corner would shift it from its row.
+- **Shows:** by reading the code (second reader of `41b6ce8`). No game here empties the descriptions or draws Settings into such a
+  viewport.
+- **Where:** `crates/gt_settings/src/plugin/tooltip.rs` (the run condition on `RowHelps`; the placement's window size),
+  `crates/gt_settings/src/placement.rs`.
+- **Found:** 2026-12-22, the review of `task/settings-tooltips`.
+- **Suggested fix:** (1) let the condition also hold while a box is shown. (2) Place the box in the UI camera's logical viewport.
