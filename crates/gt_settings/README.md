@@ -34,8 +34,8 @@ fn condition(mut conditions: ResMut<RowConditions>) {
 ```
 
 While `golden_light` shows `on`, the `sun_shadows` row stays in its place, grey:
-it shows its stored value and the reason, its arrows are gone, and nothing
-changes it. Turn golden light off and it is a normal row at once. A row without
+it shows its stored value and the reason, its arrows are gone, and the
+player cannot change it there. Turn golden light off and it is a normal row at once. A row without
 a condition is always normal.
 
 - `enable_when` takes the key of a game row, on the Game or the Graphics tab.
