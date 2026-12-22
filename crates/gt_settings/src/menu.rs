@@ -2,6 +2,7 @@
 //! The screen draws `rows()`, feeds `input` and carries out the effects.
 
 use crate::bindings::BindingTable;
+use crate::condition::ConditionBook;
 use crate::dialog::{MenuMove, step};
 use crate::help::{Offered, RowId, fixed_values};
 use crate::presets::{AUTO, KeyValue, Presets};
@@ -177,6 +178,8 @@ pub(crate) struct Row {
     pub label: String,
     pub value: String,
     pub kind: RowKind,
+    /// Why the row has no effect now. Such a row is grey and cannot be changed.
+    pub blocked: Option<String>,
 }
 
 /// The sizes offered in each mode that has a choice.
@@ -196,6 +199,8 @@ pub(crate) struct MenuChoices<'a> {
     pub graphics_rows: &'a [GameRow],
     pub game_tab_count: usize,
     pub reduce_motion_row: bool,
+    /// When the game's rows have an effect.
+    pub conditions: &'a ConditionBook,
 }
 
 /// The texts of the rows and the note.
@@ -294,6 +299,8 @@ pub(crate) struct Menu<A, K> {
     game_rows: Vec<(Tab, GameRow)>,
     game_tab_count: usize,
     reduce_motion_row: bool,
+    /// Only those the offered rows can meet.
+    conditions: ConditionBook,
     key_text: fn(&K) -> String,
     texts: MenuTexts,
     /// What the screen shows.
@@ -345,7 +352,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             taken_over: Vec::new(),
             table: table.clone(),
         };
-        Self {
+        let mut menu = Self {
             channels,
             presets: choices.presets.to_vec(),
             preset_values: choices.preset_values.clone(),
@@ -353,6 +360,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             game_rows,
             game_tab_count: choices.game_tab_count,
             reduce_motion_row: choices.reduce_motion_row,
+            conditions: ConditionBook::default(),
             key_text,
             texts,
             staged: draft.clone(),
@@ -366,7 +374,9 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             row_revision: 0,
             #[cfg(test)]
             row_builds: Default::default(),
-        }
+        };
+        menu.conditions = choices.conditions.applicable(&menu.offered());
+        menu
     }
 
     pub(crate) fn tab(&self) -> Tab {
@@ -520,6 +530,30 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
         let item = self.items().into_iter().nth(index)?;
         let value = self.stored_value(&item)?;
         Some((value, self.draw(&item).value))
+    }
+
+    /// Why the row at `index` cannot be changed now, if it cannot.
+    pub(crate) fn blocked_at(&self, index: usize) -> Option<String> {
+        let item = self.items().into_iter().nth(index)?;
+        self.blocked(&item).map(str::to_owned)
+    }
+
+    /// The reason of an unmet condition, judged by what the other row shows,
+    /// applied or not.
+    fn blocked(&self, item: &Item) -> Option<&str> {
+        let Item::GameChoice(index) = item else {
+            return None;
+        };
+        let condition = self.conditions.get(&self.game_rows[*index].1.key)?;
+        let shown = self.stored_value(&self.item_of(&condition.row)?)?;
+        (!condition.values.contains(&shown)).then_some(condition.reason.as_str())
+    }
+
+    /// The item of the setting `row`, on whichever tab it stands.
+    fn item_of(&self, row: &RowId) -> Option<Item> {
+        let tabs = self.tabs().into_iter();
+        let mut items = tabs.flat_map(|tab| self.tab_items(tab));
+        items.find(|item| self.id_of(item).as_ref() == Some(row))
     }
 
     /// Every setting on every tab, with the values it can store.
@@ -693,6 +727,7 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
             label: label.clone(),
             value,
             kind,
+            blocked: self.blocked(item).map(str::to_owned),
         }
     }
 
@@ -818,7 +853,11 @@ impl<A: Copy + Eq, K: Copy + Eq> Menu<A, K> {
 
     /// Left or right on a value. Only a volume takes effect at once.
     fn change(&mut self, forward: bool) -> Vec<Effect<A, K>> {
-        let changed = match self.selected_item() {
+        let item = self.selected_item();
+        if self.blocked(&item).is_some() {
+            return Vec::new();
+        }
+        let changed = match item {
             Item::Mode => {
                 let mode = &mut self.staged.display.mode;
                 *mode = MODES[step(*mode as usize, MODES.len(), forward)];

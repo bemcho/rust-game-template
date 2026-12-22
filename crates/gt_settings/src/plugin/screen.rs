@@ -18,6 +18,7 @@ use bevy::prelude::*;
 use bevy::ui::{FocusPolicy, InteractionDisabled, Pressed, UiGlobalTransform, UiSystems};
 use bevy::window::{Monitor, OnMonitor, PrimaryMonitor, PrimaryWindow};
 
+use super::conditions::RowConditions;
 use super::dialog::DialogSystems;
 use super::display::window_monitor;
 use super::hover::{self, CursorHover, HoverSystems, WidgetHover};
@@ -48,6 +49,8 @@ const SCREEN_Z: i32 = 1000;
 const BAND_ALPHA: f32 = 0.06;
 /// The shown tab's underline, in logical pixels.
 const TAB_UNDERLINE: f32 = 3.0;
+/// The size of a grey row's reason, against the screen's text.
+const REASON_SCALE: f32 = 0.8;
 
 /// Every text the built-in screen shows. The defaults are neutral English.
 #[derive(Clone, Debug, PartialEq)]
@@ -554,7 +557,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         Res<ShowReduceMotion>,
     ),
     (bindings, style): (Res<Bindings<A>>, Res<ScreenStyle>),
-    (game_rows, game_tabs): (Res<GameRows>, Res<GameTabs>),
+    (game_rows, conditions, game_tabs): (Res<GameRows>, Res<RowConditions>, Res<GameTabs>),
     (helps, mut warned): (Res<RowHelps>, ResMut<WarnedProblems>),
     monitor: WindowMonitor,
     mut focus: Option<ResMut<InputFocus>>,
@@ -571,13 +574,14 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     let mut menu = settings_menu(
         &settings,
         &bindings,
-        &game_rows,
+        (&game_rows, &conditions),
         game_tabs.0.len(),
         reduce_motion.0,
         monitor.choices(settings.display().size),
         &style.texts,
     );
-    for problem in warned.take_new(helps.problems_of(&menu)) {
+    let problems = [helps.problems_of(&menu), conditions.problems_of(&menu)].concat();
+    for problem in warned.take_new(problems) {
         warn!("{problem}");
     }
     if let Some(pending) = pending {
@@ -622,7 +626,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
 pub(super) fn settings_menu<A: Copy + Eq + Send + Sync + 'static>(
     settings: &Settings,
     bindings: &Bindings<A>,
-    game_rows: &GameRows,
+    (game_rows, conditions): (&GameRows, &RowConditions),
     game_tab_count: usize,
     reduce_motion_row: bool,
     display: DisplayChoices,
@@ -643,6 +647,7 @@ pub(super) fn settings_menu<A: Copy + Eq + Send + Sync + 'static>(
             graphics_rows: &game_rows.graphics,
             game_tab_count,
             reduce_motion_row,
+            conditions: conditions.book(),
         },
         |binding: &Binding| display_name(*binding),
         texts.menu_texts(),
@@ -665,8 +670,8 @@ fn warn_preset_problems(
     }
 }
 
-/// The problems of presets and tooltips logged so far, each once however often
-/// the screen opens.
+/// The problems of presets, tooltips and row conditions logged so far, each
+/// once however often the screen opens.
 #[derive(Resource, Default)]
 struct WarnedProblems(HashSet<String>);
 
@@ -895,7 +900,12 @@ fn run_screen<A: Copy + Eq + Send + Sync + 'static>(
             }
             ScreenInput::Click(target, live) => {
                 let (first, next) = target.inputs();
-                (first, next, live, live.then_some(MenuMove::Confirm))
+                // A grey row accepts nothing, so it has nothing to confirm.
+                let grey = target
+                    .row()
+                    .is_some_and(|row| screen.menu.blocked_at(row).is_some());
+                let cue = (live && !grey).then_some(MenuMove::Confirm);
+                (first, next, live, cue)
             }
             ScreenInput::Key(input) => {
                 let cue = match input {
@@ -1516,6 +1526,7 @@ struct ScreenWidget {
     item: Option<&'static Hoverable>,
     pressed: Has<Pressed>,
     disabled: Has<InteractionDisabled>,
+    grey: Has<GreyRow>,
     painted: Option<&'static mut PaintedWidget>,
 }
 
@@ -1625,6 +1636,11 @@ fn apply_pressed_look<A: Copy + Eq + Send + Sync + 'static>(
         return;
     }
     for widget in &mut widgets {
+        if widget.grey {
+            let selected = widget.state(selection, &hover).selected;
+            looks.paint_grey_cursor(&mut commands, widget.entity, selected, &style);
+            continue;
+        }
         let row = matches!(widget.target, Target::Row(_));
         if widget.painted.is_none() && (!opted_in || !row) {
             continue;
@@ -1697,6 +1713,20 @@ impl ScreenLooks<'_, '_> {
                     );
                 }
             }
+        }
+    }
+
+    /// All a grey row wears of the selection: no fill, material or lift.
+    fn paint_grey_cursor(
+        &self,
+        commands: &mut Commands,
+        row: Entity,
+        selected: bool,
+        style: &ScreenStyle,
+    ) {
+        if let Ok((outline, base)) = self.outlines.get(row) {
+            let next = selected.then(|| grey_cursor(style));
+            paint_outline(commands.entity(row), outline, base, next.as_ref());
         }
     }
 
@@ -2066,6 +2096,10 @@ fn spawn_row(
         ));
         return;
     }
+    if let Some(reason) = &row.blocked {
+        spawn_grey_row(body, index, &row, reason, selected, style, hover);
+        return;
+    }
     let button = matches!(row.kind, RowKind::Button | RowKind::PrimaryButton);
     let (color, band) = row_colors(row.kind == RowKind::PrimaryButton, selected, style);
     let line = row_layout(style, button);
@@ -2074,23 +2108,13 @@ fn spawn_row(
         ..default()
     };
     let step = |right: &mut ChildSpawnerCommands, forward| {
-        let arrow = if forward { ">" } else { "<" };
         let target = Target::Step {
             row: index,
             forward,
         };
-        spawn_click_target(right, target, arrow, style, hover)
+        spawn_click_target(right, target, arrow_text(forward), style, hover);
     };
-    let target = Target::Row(index);
-    // The row at the same index on another tab or on the confirmation page
-    // is a different widget. Small buttons keep their stock slots.
-    let page = if hover.confirming {
-        hover.tab_count
-    } else {
-        tab_index(hover.tab)
-    };
-    let item = CursorHover(hover.item(Target::Row(index * (hover.tab_count + 1) + page)));
-    let mut node = body.spawn((target, item));
+    let mut node = body.spawn((Target::Row(index), row_item(index, hover)));
     if style.paints_widgets() {
         node.insert(PaintedWidget::default());
     } else if selected && row.kind == RowKind::PrimaryButton && style.button_background.is_some() {
@@ -2186,14 +2210,126 @@ fn spawn_row(
     }
 }
 
-/// A small button beside a value.
-fn spawn_click_target(
+/// The cursor's item for the row at `index`.
+fn row_item(index: usize, hover: Hovering) -> CursorHover {
+    // The row at the same index on another tab or on the confirmation page
+    // is a different widget. Small buttons keep their stock slots.
+    let page = if hover.confirming {
+        hover.tab_count
+    } else {
+        tab_index(hover.tab)
+    };
+    CursorHover(hover.item(Target::Row(index * (hover.tab_count + 1) + page)))
+}
+
+/// A row that has no effect now. The painter gives it the cursor's outline and
+/// nothing else.
+#[derive(Component)]
+#[require(InteractionDisabled)]
+struct GreyRow;
+
+/// What shows the cursor on a grey row: the game's focus outline, else a line
+/// inside the row, which a scrolling list cannot clip.
+fn grey_cursor(style: &ScreenStyle) -> Outline {
+    style
+        .focus_outline
+        .unwrap_or_else(|| Outline::new(px(1), px(-1), style.selected))
+}
+
+/// A value row that has no effect now: dim, its arrows gone but for the room
+/// they take, and the reason between the label and the value. Its height and
+/// the places of its label and value are those of the normal row.
+fn spawn_grey_row(
+    body: &mut ChildSpawnerCommands,
+    index: usize,
+    row: &Row,
+    reason: &str,
+    selected: bool,
+    style: &ScreenStyle,
+    hover: Hovering,
+) {
+    let mut node = body.spawn((
+        Target::Row(index),
+        row_item(index, hover),
+        GreyRow,
+        row_layout(style, false),
+        BackgroundColor(Color::NONE),
+    ));
+    if selected {
+        node.insert((grey_cursor(style), OutlineBase::default()));
+    }
+    node.with_children(|line| {
+        line.spawn(label(&row.label, style.dim, style, None));
+        spawn_reason(line, reason, style);
+        spawn_dead_value(line, index, &row.value, style, hover);
+    });
+}
+
+/// The reason, in the room the row leaves free: cut off rather than wrapped, so
+/// it never makes the row taller or moves the value.
+fn spawn_reason(line: &mut ChildSpawnerCommands, reason: &str, style: &ScreenStyle) {
+    let room = Node {
+        flex_basis: px(0),
+        flex_grow: 1.0,
+        min_width: px(0),
+        overflow: Overflow::clip_x(),
+        align_self: AlignSelf::Center,
+        ..default()
+    };
+    let apart = Node {
+        margin: UiRect::horizontal(px(style.font_size / 2.0)),
+        ..default()
+    };
+    let (text, font, color) = label(reason, style.dim, style, None);
+    let font = font.with_font_size(style.font_size * REASON_SCALE);
+    line.spawn(room).with_children(|room| {
+        room.spawn((text, font, color, TextLayout::no_wrap(), apart));
+    });
+}
+
+/// The value between the room of its arrows, which are not drawn or picked.
+fn spawn_dead_value(
     line: &mut ChildSpawnerCommands,
+    index: usize,
+    value: &str,
+    style: &ScreenStyle,
+    hover: Hovering,
+) {
+    let side = Node {
+        column_gap: px(style.font_size / 2.0),
+        ..default()
+    };
+    let hover = Hovering {
+        live: false,
+        ..hover
+    };
+    let gone = |side: &mut ChildSpawnerCommands, forward| {
+        let target = Target::Step {
+            row: index,
+            forward,
+        };
+        spawn_click_target(side, target, arrow_text(forward), style, hover)
+            .insert((Visibility::Hidden, InteractionDisabled));
+    };
+    line.spawn((side, ValueSide)).with_children(|side| {
+        gone(side, false);
+        side.spawn(label(value, style.dim, style, None));
+        gone(side, true);
+    });
+}
+
+fn arrow_text(forward: bool) -> &'static str {
+    if forward { ">" } else { "<" }
+}
+
+/// A small button beside a value.
+fn spawn_click_target<'a>(
+    line: &'a mut ChildSpawnerCommands,
     target: Target,
     text: &str,
     style: &ScreenStyle,
     hover: Hovering,
-) {
+) -> EntityCommands<'a> {
     let mut button = line.spawn((target, hover.item(target), ActionLook::Secondary));
     if style.secondary_chrome() || style.motion.moves_widgets() {
         button.insert(PaintedWidget::default());
@@ -2222,6 +2358,7 @@ fn spawn_click_target(
         }
         button.with_child(label);
     }
+    button
 }
 
 pub(super) fn label(
@@ -2247,6 +2384,7 @@ pub(super) fn text_font(style: &ScreenStyle, role_font: Option<&Handle<Font>>) -
 
 #[cfg(test)]
 pub(super) mod tests {
+    mod conditions;
     mod pause_menu;
     mod tooltip;
 

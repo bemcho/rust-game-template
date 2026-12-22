@@ -1,7 +1,10 @@
 use super::*;
 use crate::plugin::tooltip::{TooltipBox, TooltipLine, ValueSide};
 use crate::values::Defaults;
-use crate::{MissingHelp, ReduceMotion, RowHelp, RowHelps, RowId, rows_without_help};
+use crate::{
+    MissingHelp, ReduceMotion, RowCondition, RowConditions, RowHelp, RowHelps, RowId,
+    rows_without_help,
+};
 
 const STEP: Duration = Duration::from_millis(100);
 /// Frames after the pointer or a key came to a row with the box not yet due.
@@ -688,4 +691,32 @@ fn a_description_of_no_row_is_a_problem_warned_of_once() {
     }
     let warned = &app.world().resource::<WarnedProblems>().0;
     assert_eq!(warned.iter().collect::<Vec<_>>(), [&problems[0]]);
+}
+
+#[test]
+fn a_grey_row_shows_its_tooltip_to_the_keys_and_the_pointer() {
+    let scratch = Scratch::new("tooltip_grey_row");
+    let mut app = timed_app(&scratch, uvec2(1280, 720));
+    register_graphics_rows(&mut app, 2);
+    let condition = RowCondition {
+        row: RowId::GameRow("gfx.0".into()),
+        values: vec!["europe".into()],
+        reason: "Only in Europe".into(),
+    };
+    app.world_mut()
+        .resource_mut::<RowConditions>()
+        .enable_when("gfx.1", condition)
+        .expect("a good condition");
+    describe(&mut app, RowId::GameRow("gfx.1".into()), "About 1.", &[]);
+    open(&mut app);
+    app.update();
+    show_tab(&mut app, Tab::Graphics);
+    tap(&mut app, KeyCode::ArrowDown);
+    tap(&mut app, KeyCode::ArrowDown);
+    wait(&mut app, SETTLE);
+    assert_eq!(says(&mut app), ["About 1."]);
+    move_to(&mut app, vec2(5.0, 5.0));
+    rest_pointer_on(&mut app, Target::Row(2));
+    wait(&mut app, SETTLE);
+    assert_eq!(says(&mut app), ["About 1."]);
 }

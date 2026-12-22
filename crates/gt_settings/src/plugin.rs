@@ -4,6 +4,8 @@
 mod actions;
 mod audio;
 #[cfg(feature = "screen")]
+mod conditions;
+#[cfg(feature = "screen")]
 mod dialog;
 mod display;
 #[cfg(feature = "screen")]
@@ -50,6 +52,8 @@ use actions::read_actions;
 pub use actions::{Actions, SettingsOpen, settings_closed};
 pub use audio::{BaseVolume, ManualVolume, VolumeChannel};
 use audio::{apply_volumes, set_pending_volumes};
+#[cfg(feature = "screen")]
+pub use conditions::RowConditions;
 #[cfg(feature = "screen")]
 pub use dialog::{
     DeletePlace, Dialog, DialogAnswer, DialogBack, DialogChosen, DialogCursor, DialogDefaults,
@@ -926,7 +930,8 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
         {
             app.init_resource::<GameRows>()
                 .init_resource::<GameTabs>()
-                .init_resource::<RowHelps>();
+                .init_resource::<RowHelps>()
+                .init_resource::<RowConditions>();
             if let Some(style) = &self.screen {
                 // Headless settings users can run without UI, picking or focus.
                 if app.is_plugin_added::<bevy::ui::UiPlugin>()
