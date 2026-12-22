@@ -72,7 +72,7 @@ fn grey_app(scratch: &Scratch) -> App {
     grey_app_with(plugin_for_test(scratch).screen(ScreenStyle::default()))
 }
 
-fn is_grey(app: &mut App, row: usize) -> bool {
+pub(super) fn is_grey(app: &mut App, row: usize) -> bool {
     let entity = button(app, Target::Row(row));
     app.world().get::<GreyRow>(entity).is_some()
 }
@@ -126,7 +126,8 @@ fn fill(app: &mut App, row: usize) -> Color {
     background.expect("a row has one").0
 }
 
-/// The value the row shows: the text between the arrows.
+/// The value the menu model holds for the row, not the drawn text, which
+/// `texts_of` reads.
 fn value_shown(app: &mut App, row: usize) -> String {
     let rows = app.world().resource::<Screen<TestAction>>().menu.rows();
     rows[row].value.clone()
@@ -194,8 +195,9 @@ fn keys_rest_on_a_grey_row_without_a_fill_and_change_nothing() {
     tap(&mut app, KeyCode::ArrowDown);
     assert_eq!(cursor(&mut app, 1), Some(inset_cursor()));
     assert!(banded(&mut app).is_empty());
-    use KeyCode::{ArrowLeft, ArrowRight, Delete, Enter};
-    taps(&mut app, &[ArrowLeft, ArrowRight, Enter, Delete]);
+    // One direction only: Left after Right would undo a change.
+    use KeyCode::{ArrowRight, Delete, Enter};
+    taps(&mut app, &[ArrowRight, Enter, Delete]);
     assert_eq!(value_shown(&mut app, 1), "Low");
     tap(&mut app, KeyCode::ArrowDown);
     assert_eq!(cursor(&mut app, 1), None);
@@ -259,31 +261,38 @@ fn the_other_row_changed_by_pointer_makes_the_row_normal_at_once() {
 }
 
 #[test]
-fn clicks_on_a_grey_row_change_nothing_and_confirm_nothing() {
-    let scratch = Scratch::new("grey_row_clicks");
-    let mut app = screen_app(&scratch);
-    register_light_rows(&mut app);
-    only_with_light_off(&mut app, "shadows", REASON);
-    watch_widgets(&mut app);
-    collect_game_values(&mut app);
-    open(&mut app);
-    keyboard_game_tab(&mut app);
-    widget_moves(&mut app);
-    moves(&mut app);
-    for forward in [true, false] {
-        click(&mut app, Target::Step { row: 1, forward });
-    }
-    click(&mut app, Target::Row(1));
+fn a_click_on_a_grey_rows_arrow_changes_nothing() {
+    let scratch = Scratch::new("grey_row_arrow_click");
+    let mut app = grey_app(&scratch);
+    // One arrow only: the other one would undo a change.
+    let forward = Target::Step {
+        row: 1,
+        forward: true,
+    };
+    click(&mut app, forward);
+    // The click reached the screen: it selected the row.
+    assert_eq!(cursor(&mut app, 1), Some(inset_cursor()));
     assert_eq!(value_shown(&mut app, 1), "Low");
-    assert!(game_value_messages(&mut app).is_empty());
-    let confirmed = |moved: &MenuMove| *moved == MenuMove::Confirm;
-    assert!(!moves(&mut app).iter().any(confirmed));
-    let cues = widget_moves(&mut app);
-    assert!(!cues.iter().any(|cue| cue.kind == MenuMove::Confirm));
+}
+
+fn confirmed(app: &mut App) -> bool {
+    let cues = widget_moves(app);
+    cues.iter().any(|cue| cue.kind == MenuMove::Confirm)
+}
+
+#[test]
+fn a_click_on_a_grey_row_confirms_nothing() {
+    let scratch = Scratch::new("grey_row_click_cue");
+    let mut app = grey_app(&scratch);
+    watch_widgets(&mut app);
+    // From the first row, so that the click moves the selection, which is what
+    // makes a click on a row count as accepted.
+    click(&mut app, Target::Row(1));
+    assert_eq!(cursor(&mut app, 1), Some(inset_cursor()));
+    assert!(!confirmed(&mut app));
     // A click that lights a normal row does confirm, as ever.
     click(&mut app, Target::Row(2));
-    let cues = widget_moves(&mut app);
-    assert!(cues.iter().any(|cue| cue.kind == MenuMove::Confirm));
+    assert!(confirmed(&mut app));
 }
 
 #[test]

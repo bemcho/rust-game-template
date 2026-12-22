@@ -1,3 +1,4 @@
+use super::conditions::is_grey;
 use super::*;
 use crate::plugin::tooltip::{TooltipBox, TooltipLine, ValueSide};
 use crate::values::Defaults;
@@ -711,6 +712,8 @@ fn a_grey_row_shows_its_tooltip_to_the_keys_and_the_pointer() {
     open(&mut app);
     app.update();
     show_tab(&mut app, Tab::Graphics);
+    // Preset is above the two features.
+    assert!(is_grey(&mut app, 2));
     tap(&mut app, KeyCode::ArrowDown);
     tap(&mut app, KeyCode::ArrowDown);
     wait(&mut app, SETTLE);
