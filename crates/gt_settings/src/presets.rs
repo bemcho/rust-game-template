@@ -5,6 +5,9 @@ use std::collections::HashSet;
 
 use crate::values::{Values, check_game_value, entry_value, is_file_key, is_file_value};
 
+/// The preset the game picks itself, always the first.
+pub(crate) const AUTO: &str = "Auto";
+
 /// The preset that keeps the player's own values, after the game's.
 pub(crate) const CUSTOM: &str = "Custom";
 

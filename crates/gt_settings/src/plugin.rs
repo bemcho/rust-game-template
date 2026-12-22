@@ -22,6 +22,8 @@ mod raised;
 mod row_scroll;
 #[cfg(feature = "screen")]
 mod screen;
+#[cfg(feature = "screen")]
+mod tooltip;
 
 use std::hash::Hash;
 use std::io;
@@ -39,7 +41,7 @@ use crate::file;
 use crate::folder::data_folder;
 #[cfg(feature = "screen")]
 use crate::menu::{GameRow, shown_value};
-use crate::presets::{CUSTOM, Declared, GameValueChange, Presets};
+use crate::presets::{AUTO, CUSTOM, Declared, GameValueChange, Presets};
 #[cfg(feature = "screen")]
 use crate::values::is_file_value;
 use crate::values::{Defaults, DisplaySettings, MASTER, Schema, Values, is_file_key};
@@ -82,12 +84,13 @@ pub use pause::{
 pub use raised::{Raised, SelectionLook};
 #[cfg(feature = "screen")]
 pub use screen::{ScreenStyle, ScreenTexts};
+#[cfg(feature = "screen")]
+pub use tooltip::{RowHelps, rows_without_help};
 
 /// `key = value` pairs of the file.
 type Entries = Vec<(String, String)>;
 
 const MASTER_LABEL: &str = "Master";
-const AUTO: &str = "Auto";
 /// The settings file in the game's data folder.
 const FILE_NAME: &str = "settings.txt";
 /// The agent playtest's quit key: never an action's.
@@ -921,7 +924,9 @@ impl<A: Copy + Eq + Hash + Send + Sync + 'static> Plugin for SettingsPlugin<A> {
             );
         #[cfg(feature = "screen")]
         {
-            app.init_resource::<GameRows>().init_resource::<GameTabs>();
+            app.init_resource::<GameRows>()
+                .init_resource::<GameTabs>()
+                .init_resource::<RowHelps>();
             if let Some(style) = &self.screen {
                 // Headless settings users can run without UI, picking or focus.
                 if app.is_plugin_added::<bevy::ui::UiPlugin>()

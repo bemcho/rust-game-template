@@ -3,6 +3,7 @@
 //! It covers the window, so it takes the input focus while it is open.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use bevy::ecs::entity::Entities;
 use bevy::ecs::entity_disabling::Disabled;
@@ -12,6 +13,7 @@ use bevy::input::keyboard::KeyboardInput;
 use bevy::input::mouse::MouseScrollPixelsPerLine;
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus, InputFocusSystems};
+use bevy::picking::pointer::PointerInput;
 use bevy::prelude::*;
 use bevy::ui::{FocusPolicy, InteractionDisabled, Pressed, UiGlobalTransform, UiSystems};
 use bevy::window::{Monitor, OnMonitor, PrimaryMonitor, PrimaryWindow};
@@ -26,6 +28,7 @@ use super::raised::{
     paint_outline, surface,
 };
 use super::row_scroll::{RowScroll, scroll_limit};
+use super::tooltip::{self, RowHelps, Tooltip, ValueSide};
 use super::{
     ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, GameTabArea, GameTabs,
     HoverItem, Hoverable, KeepDisplay, MenuMoved, OpenSettings, PendingDisplay, Rebind,
@@ -217,6 +220,19 @@ pub struct ScreenStyle {
     pub selected: Color,
     /// Group headers, the other tabs and the click targets beside a value.
     pub dim: Color,
+    /// How long the pointer or the selection rests on a row before the row's
+    /// tooltip shows (see [`RowHelps`]).
+    pub tooltip_delay: Duration,
+    /// In logical pixels; never wider than the window.
+    pub tooltip_width: f32,
+    /// `None` is `panel`.
+    pub tooltip_background: Option<Color>,
+    /// `None` is `panel_border`. The width is `panel_border_width`.
+    pub tooltip_border: Option<Color>,
+    /// `None` is `text`.
+    pub tooltip_text: Option<Color>,
+    /// `None` is `font_size`, the size of the note under the rows.
+    pub tooltip_font_size: Option<f32>,
     pub texts: ScreenTexts,
 }
 
@@ -254,6 +270,12 @@ impl Default for ScreenStyle {
             text: Color::srgb(0.88, 0.88, 0.88),
             selected: Color::srgb(1.0, 0.8, 0.35),
             dim: Color::srgb(0.55, 0.55, 0.6),
+            tooltip_delay: Duration::from_millis(400),
+            tooltip_width: 420.0,
+            tooltip_background: None,
+            tooltip_border: None,
+            tooltip_text: None,
+            tooltip_font_size: None,
             texts: ScreenTexts::default(),
         }
     }
@@ -303,7 +325,18 @@ impl ScreenStyle {
         old.button_pressed.clone_from(&new.button_pressed);
         old.button_primary_pressed
             .clone_from(&new.button_primary_pressed);
+        old.take_tooltip_look(new);
         old == *new
+    }
+
+    /// The tooltip follows these by itself: no row is drawn with them.
+    fn take_tooltip_look(&mut self, new: &Self) {
+        self.tooltip_delay = new.tooltip_delay;
+        self.tooltip_width = new.tooltip_width;
+        self.tooltip_background = new.tooltip_background;
+        self.tooltip_border = new.tooltip_border;
+        self.tooltip_text = new.tooltip_text;
+        self.tooltip_font_size = new.tooltip_font_size;
     }
 }
 
@@ -344,9 +377,9 @@ struct TabArea {
 
 /// The open screen.
 #[derive(Resource)]
-struct Screen<A: Send + Sync + 'static> {
-    menu: Menu<A, Binding>,
-    root: Entity,
+pub(super) struct Screen<A: Send + Sync + 'static> {
+    pub(super) menu: Menu<A, Binding>,
+    pub(super) root: Entity,
     panel: Entity,
     /// Holds the tabs and the rows, drawn again when the menu changed.
     body: Entity,
@@ -359,14 +392,15 @@ struct Screen<A: Send + Sync + 'static> {
     drawn_rows: Option<DrawnRows>,
     drawn_style: ScreenStyle,
     /// The active tab's scrolling viewport, whose offset survives redraws.
-    viewport: Option<(Tab, Entity)>,
+    pub(super) viewport: Option<(Tab, Entity)>,
     scroll: RowScroll,
+    pub(super) tooltip: Tooltip,
     /// Skip the opening press for direct requests. Pause already consumed it last frame.
     just_opened: bool,
     /// False while a layer over the screen holds the input focus.
-    has_keys: bool,
+    pub(super) has_keys: bool,
     focus_visible: bool,
-    capture: Option<CaptureStart>,
+    pub(super) capture: Option<CaptureStart>,
     /// Pointer inputs in the order the observers received them.
     pointer: Vec<ScreenInput>,
     /// Whether the menu shows Keep and Revert.
@@ -450,7 +484,7 @@ impl<A: Copy + Send + Sync + 'static> Outbox<'_, A> {
 }
 
 #[derive(Resource)]
-struct ShowReduceMotion(bool);
+pub(super) struct ShowReduceMotion(pub(super) bool);
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct OpenScreen;
@@ -470,6 +504,10 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
         .add_observer(close_screen::<A>)
         .init_resource::<WarnedProblems>()
         .add_observer(warn_preset_problems)
+        // Also picking's and `UiPlugin`'s to add: a screen without them hears
+        // no pointer and has no scale.
+        .add_message::<PointerInput>()
+        .init_resource::<UiScale>()
         .add_systems(
             PreUpdate,
             hold_keys::<A>
@@ -488,6 +526,10 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
                     .before(DialogSystems::Input),
                 (
                     run_screen::<A>.in_set(WidgetSystems::Moved),
+                    // Before the draw, while the rows picking saw still stand.
+                    (tooltip::hear_input::<A>, tooltip::show_box::<A>)
+                        .chain()
+                        .run_if(tooltip::any_row_described),
                     draw_screen::<A>,
                     light_hover::<A>,
                     apply_pressed_look::<A>,
@@ -513,6 +555,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     ),
     (bindings, style): (Res<Bindings<A>>, Res<ScreenStyle>),
     (game_rows, game_tabs): (Res<GameRows>, Res<GameTabs>),
+    (helps, mut warned): (Res<RowHelps>, ResMut<WarnedProblems>),
     monitor: WindowMonitor,
     mut focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
@@ -525,27 +568,18 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
     if !requested || screen.is_some() {
         return;
     }
-    let choices = monitor.choices(settings.display().size);
-    let texts = &style.texts;
-    // Auto is always the first preset.
-    let mut presets = settings.preset_labels().to_vec();
-    presets[0].clone_from(&texts.auto);
-    let mut menu = Menu::open(
-        &settings.values,
-        &bindings.table,
-        MenuChoices {
-            channels: settings.channels(),
-            presets: &presets,
-            preset_values: &settings.preset_values,
-            display: choices,
-            game_rows: &game_rows.game,
-            graphics_rows: &game_rows.graphics,
-            game_tab_count: game_tabs.0.len(),
-            reduce_motion_row: reduce_motion.0,
-        },
-        |binding: &Binding| display_name(*binding),
-        texts.menu_texts(),
+    let mut menu = settings_menu(
+        &settings,
+        &bindings,
+        &game_rows,
+        game_tabs.0.len(),
+        reduce_motion.0,
+        monitor.choices(settings.display().size),
+        &style.texts,
     );
+    for problem in warned.take_new(helps.problems_of(&menu)) {
+        warn!("{problem}");
+    }
     if let Some(pending) = pending {
         menu.not_kept(pending.previous());
     }
@@ -570,6 +604,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         drawn_style: (*style).clone(),
         viewport: None,
         scroll: RowScroll::default(),
+        tooltip: Tooltip::default(),
         // Pause chose Settings last update. This update's keys already
         // belong to Settings, before any later pointer movement.
         just_opened: !from_pause,
@@ -581,6 +616,37 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         redraw: true,
     });
     commands.insert_resource(SettingsOpen);
+}
+
+/// The menu as the screen opens it.
+pub(super) fn settings_menu<A: Copy + Eq + Send + Sync + 'static>(
+    settings: &Settings,
+    bindings: &Bindings<A>,
+    game_rows: &GameRows,
+    game_tab_count: usize,
+    reduce_motion_row: bool,
+    display: DisplayChoices,
+    texts: &ScreenTexts,
+) -> Menu<A, Binding> {
+    // Auto is always the first preset.
+    let mut presets = settings.preset_labels().to_vec();
+    presets[0].clone_from(&texts.auto);
+    Menu::open(
+        &settings.values,
+        &bindings.table,
+        MenuChoices {
+            channels: settings.channels(),
+            presets: &presets,
+            preset_values: &settings.preset_values,
+            display,
+            game_rows: &game_rows.game,
+            graphics_rows: &game_rows.graphics,
+            game_tab_count,
+            reduce_motion_row,
+        },
+        |binding: &Binding| display_name(*binding),
+        texts.menu_texts(),
+    )
 }
 
 /// Says once what a preset sets that no row can show. Rows are registered after
@@ -599,7 +665,8 @@ fn warn_preset_problems(
     }
 }
 
-/// The preset problems logged so far, each once however often the screen opens.
+/// The problems of presets and tooltips logged so far, each once however often
+/// the screen opens.
 #[derive(Resource, Default)]
 struct WarnedProblems(HashSet<String>);
 
@@ -891,7 +958,7 @@ fn key_inputs(keys: &ButtonInput<KeyCode>) -> Vec<MenuInput> {
 
 impl Target {
     /// The row a button belongs to; a tab belongs to none.
-    fn row(self) -> Option<usize> {
+    pub(super) fn row(self) -> Option<usize> {
         match self {
             Target::Tab(_) => None,
             Target::Row(row) | Target::Step { row, .. } | Target::Reset(row) => Some(row),
@@ -2061,7 +2128,7 @@ fn spawn_row(
                     None
                 };
                 let value = label(row.value, color, style, font);
-                line.spawn(right).with_children(|right| {
+                line.spawn((right, ValueSide)).with_children(|right| {
                     step(right, false);
                     let mut ink = right.spawn((RowInk, value));
                     if style.motion.moves_widgets() {
@@ -2072,7 +2139,7 @@ fn spawn_row(
             }
             RowKind::Action => {
                 let binding = label(row.value, color, style, style.mono_font.as_ref());
-                line.spawn(right).with_children(|right| {
+                line.spawn((right, ValueSide)).with_children(|right| {
                     let mut ink = right.spawn((RowInk, binding));
                     if style.motion.moves_widgets() {
                         ink.insert(LiftVisual);
@@ -2181,6 +2248,7 @@ pub(super) fn text_font(style: &ScreenStyle, role_font: Option<&Handle<Font>>) -
 #[cfg(test)]
 pub(super) mod tests {
     mod pause_menu;
+    mod tooltip;
 
     use std::time::Duration;
 
