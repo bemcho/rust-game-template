@@ -61,7 +61,10 @@ fn grey_app_with(plugin: SettingsPlugin<TestAction>) -> App {
     register_light_rows(&mut app);
     only_with_light_off(&mut app, "shadows", REASON);
     open(&mut app);
-    keyboard_game_tab(&mut app);
+    // Display, Audio, Graphics, Controls, Game. `keyboard_game_tab` reads the
+    // tab labels, which a selection look draws one node deeper.
+    taps(&mut app, &[KeyCode::Tab; 4]);
+    assert_eq!(selected_tab(&app), Tab::Game);
     app
 }
 
