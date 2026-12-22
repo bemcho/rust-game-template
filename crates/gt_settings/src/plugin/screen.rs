@@ -504,8 +504,10 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
         .add_observer(close_screen::<A>)
         .init_resource::<WarnedProblems>()
         .add_observer(warn_preset_problems)
-        // Also picking's to add; a screen without picking hears no pointer.
+        // Also picking's and `UiPlugin`'s to add: a screen without them hears
+        // no pointer and has no scale.
         .add_message::<PointerInput>()
+        .init_resource::<UiScale>()
         .add_systems(
             PreUpdate,
             hold_keys::<A>
@@ -525,7 +527,9 @@ pub(super) fn add<A: Copy + Eq + Send + Sync + 'static>(
                 (
                     run_screen::<A>.in_set(WidgetSystems::Moved),
                     // Before the draw, while the rows picking saw still stand.
-                    tooltip::follow_rows::<A>,
+                    (tooltip::hear_input::<A>, tooltip::show_box::<A>)
+                        .chain()
+                        .run_if(tooltip::any_row_described),
                     draw_screen::<A>,
                     light_hover::<A>,
                     apply_pressed_look::<A>,
@@ -661,7 +665,8 @@ fn warn_preset_problems(
     }
 }
 
-/// The preset problems logged so far, each once however often the screen opens.
+/// The problems of presets and tooltips logged so far, each once however often
+/// the screen opens.
 #[derive(Resource, Default)]
 struct WarnedProblems(HashSet<String>);
 

@@ -78,6 +78,10 @@ impl HelpBook {
         Ok(())
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(crate) fn get(&self, row: &RowId) -> Option<&RowHelp> {
         let mut entries = self.0.iter();
         entries

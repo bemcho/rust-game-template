@@ -13,6 +13,15 @@ pub(crate) struct Area {
 }
 
 impl Area {
+    fn grown(self, by: f32) -> Area {
+        Area {
+            left: self.left - by,
+            top: self.top - by,
+            right: self.right + by,
+            bottom: self.bottom + by,
+        }
+    }
+
     pub(crate) fn contains_middle_of(&self, other: Area) -> bool {
         let x = (other.left + other.right) / 2.0;
         let y = (other.top + other.bottom) / 2.0;
@@ -31,9 +40,10 @@ pub(crate) fn beside_row(row: Area) -> (f32, f32) {
 }
 
 /// The top left corner of a box of `box_size` by `anchor`: below and right of
-/// it, flipped to the other side where it would leave the `window`, and moved
-/// off `keep_clear`. Where no place in the window is clear of `keep_clear`,
-/// that wins: the box goes to its roomier side and runs out of the window.
+/// it, flipped to the other side where it would leave the `window`, and kept
+/// [`GAP`] off `keep_clear` where there is room for that. Where no place in
+/// the window is clear of `keep_clear`, that wins: the box goes to its roomier
+/// side and runs out of the window.
 pub(crate) fn place(
     anchor: (f32, f32),
     box_size: (f32, f32),
@@ -44,7 +54,9 @@ pub(crate) fn place(
         by_anchor(anchor.0, box_size.0, window.0),
         by_anchor(anchor.1, box_size.1, window.1),
     );
-    if keep_clear.overlaps(at, box_size) {
+    // The gap counts as covered: else the box would hop by it while the anchor
+    // moves across a row.
+    if keep_clear.grown(GAP).overlaps(at, box_size) {
         clear_of(keep_clear, at, box_size, window)
     } else {
         at
@@ -80,6 +92,9 @@ fn clear_of(
         (right, y)
     } else if left >= 0.0 {
         (left, y)
+    } else if !keep.overlaps((x, y), (width, height)) {
+        // No side has room for the gap, but the value is clear where it is.
+        (x, y)
     } else if window.1 - keep.bottom >= keep.top {
         (x, keep.bottom)
     } else {
@@ -167,6 +182,14 @@ mod tests {
                 (468.0, 0.0),
             ),
             (
+                "no room for the whole gap on any side: stays where it is clear",
+                (295.0, 100.0),
+                (420.0, 150.0),
+                area(100.0, 40.0, 300.0, 170.0),
+                (730.0, 200.0),
+                (307.0, 0.0),
+            ),
+            (
                 "no room anywhere: the value wins",
                 (200.0, 75.0),
                 (420.0, 150.0),
@@ -187,6 +210,36 @@ mod tests {
             let at = place(anchor, size, keep, window);
             assert_eq!(at, expected, "{name}");
             assert!(!keep.overlaps(at, size), "{name}: covers the value");
+        }
+    }
+
+    #[test]
+    fn a_pointer_walking_down_a_row_moves_the_box_only_with_it_or_to_the_other_side() {
+        let cases = [
+            ("on the value", 700.0, 300.0, 0),
+            ("beside the value", 100.0, 300.0, 0),
+            ("on the value at the bottom", 700.0, 660.0, 0),
+            ("beside the value, out of room below", 100.0, 590.0, 1),
+        ];
+        for (name, x, row_top, side_changes) in cases {
+            let value = area(640.0, row_top, 800.0, row_top + 40.0);
+            let walk: Vec<(f32, f32)> = (0..=40u8)
+                .map(|step| row_top + f32::from(step))
+                .map(|y| (y, place((x, y), BOX, value, WINDOW).1))
+                .collect();
+            let mut changed = 0;
+            for pair in walk.windows(2) {
+                let ((from_y, from), (to_y, to)) = (pair[0], pair[1]);
+                if (to - from).abs() > 1.0 {
+                    changed += 1;
+                    assert_ne!(
+                        from > from_y,
+                        to > to_y,
+                        "{name}: hops from {from} to {to} at {to_y}"
+                    );
+                }
+            }
+            assert_eq!(changed, side_changes, "{name}: {walk:?}");
         }
     }
 

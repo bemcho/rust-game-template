@@ -8,7 +8,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::{PointerAction, PointerInput};
 use bevy::prelude::*;
-use bevy::ui::{ComputedUiRenderTargetInfo, UiGlobalTransform};
+use bevy::ui::UiGlobalTransform;
 
 use super::hover::WidgetHover;
 use super::screen::{
@@ -56,6 +56,9 @@ impl RowHelps {
     }
 
     pub(super) fn problems_of<A: Copy + Eq>(&self, menu: &Menu<A, Binding>) -> Vec<String> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
         self.0.problems(&menu.offered())
     }
 }
@@ -63,6 +66,9 @@ impl RowHelps {
 /// Every setting the screen would offer on any tab that has no description,
 /// and the undescribed choices of the Preset, Mode and game rows. It needs no
 /// window: call it after the startup systems that register and describe rows.
+///
+/// Tabs a game fills itself ([`GameTabs`]) have no rows here: what they hold
+/// is not listed.
 ///
 /// # Panics
 /// If the world has no `SettingsPlugin<A>`.
@@ -97,10 +103,12 @@ pub(super) struct TooltipBox;
 #[derive(Component)]
 pub(super) struct TooltipLine;
 
-/// Which input was used last: it decides which row speaks.
-#[derive(Clone, Copy)]
+/// Which input was used last: it decides which row speaks. Opening the screen
+/// counts as the keys, so the selected row speaks until the pointer moves.
+#[derive(Clone, Copy, Default)]
 enum Source {
     Pointer,
+    #[default]
     Keys,
 }
 
@@ -109,7 +117,9 @@ enum Source {
 pub(super) struct Tooltip {
     /// False on the screen's first frame, whose input opened it.
     listening: bool,
-    source: Option<Source>,
+    source: Source,
+    /// Whether the last frame ended with a key awaited.
+    capturing: bool,
     /// In the window's logical pixels.
     pointer: Vec2,
     scrolled: f32,
@@ -125,7 +135,7 @@ impl Tooltip {
             PointerAction::Release(_) | PointerAction::Cancel => false,
         };
         if used {
-            self.source = Some(Source::Pointer);
+            self.source = Source::Pointer;
             self.pointer = input.location.position;
         }
     }
@@ -189,7 +199,7 @@ pub(super) struct Rows<'w, 's> {
     widgets: WidgetHover<'w, 's>,
     targets: Query<'w, 's, (Entity, &'static Target)>,
     nodes: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
-    render_targets: Query<'w, 's, &'static ComputedUiRenderTargetInfo>,
+    ui_scale: Res<'w, UiScale>,
     children: Query<'w, 's, &'static Children>,
     value_sides: Query<'w, 's, (), With<ValueSide>>,
     scrolls: Query<'w, 's, &'static ScrollPosition>,
@@ -223,7 +233,7 @@ impl Rows<'_, '_> {
         Some((entity, self.area(entity)?))
     }
 
-    /// The width of the row's value side, over the row's whole height.
+    /// The row from where its value's side begins.
     fn value_side(&self, row: Entity, area: Area) -> Area {
         let mut parts = self.children.iter_descendants(row);
         let value = parts.find(|&part| self.value_sides.contains(part));
@@ -231,7 +241,6 @@ impl Rows<'_, '_> {
             .and_then(|value| self.area(value))
             .map_or(area, |value| Area {
                 left: value.left,
-                right: value.right,
                 ..area
             })
     }
@@ -248,13 +257,9 @@ impl Rows<'_, '_> {
         scroll.map_or(0.0, |scroll| scroll.y)
     }
 
-    /// Logical UI pixels for each logical pixel of the window.
-    fn ui_per_window_pixel(&self, root: Entity) -> f32 {
-        let target = self.render_targets.get(root).ok();
-        let node = self.nodes.get(root).ok();
-        target.zip(node).map_or(1.0, |(target, (node, _))| {
-            target.scale_factor() * node.inverse_scale_factor
-        })
+    /// `UiScale` scales the nodes but not the window's positions.
+    fn in_ui_pixels(&self, window_position: Vec2) -> Vec2 {
+        window_position / self.ui_scale.0
     }
 }
 
@@ -453,8 +458,8 @@ impl Boxes<'_, '_> {
     }
 }
 
-/// The row that speaks: none while a key is awaited, under another layer, or
-/// for a row without a description or scrolled out of sight.
+/// The row that speaks: none while a key is awaited, under another layer, for
+/// a row without a description, or for the keys' row scrolled out of sight.
 fn speaking<A: Copy + Eq + Send + Sync + 'static>(
     screen: &Screen<A>,
     rows: &Rows,
@@ -463,13 +468,18 @@ fn speaking<A: Copy + Eq + Send + Sync + 'static>(
     if screen.capture.is_some() || !screen.has_keys {
         return None;
     }
-    let index = match screen.tooltip.source? {
+    let source = screen.tooltip.source;
+    let index = match source {
         Source::Pointer => rows.pointed()?,
         Source::Keys => screen.menu.selected(),
     };
     let words = Words::of(&screen.menu, &helps.0, index)?;
     let (entity, row) = rows.row(index)?;
-    rows.is_in_view(screen.viewport, row).then(|| Speaking {
+    // Picking leaves out what the list clips; only the keys' row can be unseen.
+    if matches!(source, Source::Keys) && !rows.is_in_view(screen.viewport, row) {
+        return None;
+    }
+    Some(Speaking {
         key: (screen.menu.tab(), index),
         words,
         row,
@@ -477,25 +487,26 @@ fn speaking<A: Copy + Eq + Send + Sync + 'static>(
     })
 }
 
-/// Hears which row the player is on, and shows, updates or removes the box.
-/// It runs before the screen redraws, while the rows picking saw still stand.
-pub(super) fn follow_rows<A: Copy + Eq + Send + Sync + 'static>(
+/// Whether there is anything for [`hear_input`] and [`show_box`] to do.
+pub(super) fn any_row_described(helps: Res<RowHelps>) -> bool {
+    !helps.0.is_empty()
+}
+
+/// Notes which input was used last. The input of the screen's first frame
+/// opened it, and the keys of a frame that began with a key awaited were the
+/// capture's.
+pub(super) fn hear_input<A: Copy + Eq + Send + Sync + 'static>(
     screen: Option<ResMut<Screen<A>>>,
-    (helps, style, reduce_motion): (Res<RowHelps>, Res<ScreenStyle>, Res<ReduceMotion>),
-    (time, keys, mut pointer): (
-        Res<Time<Real>>,
-        Res<ButtonInput<KeyCode>>,
-        MessageReader<PointerInput>,
-    ),
-    rows: Rows,
-    mut boxes: Boxes,
-    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut pointer: MessageReader<PointerInput>,
 ) {
     let Some(mut screen) = screen else {
         pointer.clear();
         return;
     };
     let screen = &mut *screen;
+    let began_in_capture =
+        std::mem::replace(&mut screen.tooltip.capturing, screen.capture.is_some());
     if !std::mem::replace(&mut screen.tooltip.listening, true) {
         pointer.clear();
         return;
@@ -503,9 +514,29 @@ pub(super) fn follow_rows<A: Copy + Eq + Send + Sync + 'static>(
     for input in pointer.read() {
         screen.tooltip.hear_pointer(input);
     }
-    if screen.has_keys && !menu_keys(&keys).is_empty() {
-        screen.tooltip.source = Some(Source::Keys);
+    if screen.has_keys && !began_in_capture && !menu_keys(&keys).is_empty() {
+        screen.tooltip.source = Source::Keys;
     }
+}
+
+/// Shows, updates or removes the box of the row that speaks. It runs before the
+/// screen redraws, while the rows picking saw still stand.
+pub(super) fn show_box<A: Copy + Eq + Send + Sync + 'static>(
+    screen: Option<ResMut<Screen<A>>>,
+    (helps, style, reduce_motion, time): (
+        Res<RowHelps>,
+        Res<ScreenStyle>,
+        Res<ReduceMotion>,
+        Res<Time<Real>>,
+    ),
+    rows: Rows,
+    mut boxes: Boxes,
+    mut commands: Commands,
+) {
+    let Some(mut screen) = screen else {
+        return;
+    };
+    let screen = &mut *screen;
     screen.tooltip.note_scroll(rows.scrolled(screen.viewport));
     let speaking = speaking(screen, &rows, &helps);
     let key = speaking.as_ref().map(|speaking| speaking.key);
@@ -525,11 +556,10 @@ pub(super) fn follow_rows<A: Copy + Eq + Send + Sync + 'static>(
     let Some(window) = rows.area(screen.root) else {
         return;
     };
-    let pointer_at = screen.tooltip.pointer * rows.ui_per_window_pixel(screen.root);
     let spot = Spot {
         anchor: match screen.tooltip.source {
-            Some(Source::Keys) => beside_row(speaking.row),
-            _ => pointer_at.into(),
+            Source::Keys => beside_row(speaking.row),
+            Source::Pointer => rows.in_ui_pixels(screen.tooltip.pointer).into(),
         },
         keep_clear: speaking.value,
         window: (window.right, window.bottom),

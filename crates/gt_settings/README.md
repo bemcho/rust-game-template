@@ -18,7 +18,9 @@ carry row values" in the repository's `arch-readme.md`.
 
 Describe a row and the built-in screen shows a box for it: beside the pointer
 once it has rested on the row, or beside the row the keys selected. A row
-without a description shows none. Register in a startup system, with
+without a description shows none. When Settings opens, the selected row counts
+as chosen by the keys, so its box comes after the delay, until the pointer
+moves. Register in a startup system, with
 `gt_settings::{RowHelp, RowHelps, RowId}` in scope:
 
 ```rust
@@ -50,7 +52,7 @@ fn describe(mut helps: ResMut<RowHelps>) {
   `RowHelps::problems::<A>(world)` returns the same lines.
 - `rows_without_help::<A>(world)` lists the rows, and the Preset, Mode and game
   row choices, that still lack a text. It needs no window, so a game's test can
-  keep it empty:
+  keep it empty. Tabs a game fills itself (`GameTabs`) are not listed:
 
 ```rust
 app.update(); // the startup systems register and describe the rows
