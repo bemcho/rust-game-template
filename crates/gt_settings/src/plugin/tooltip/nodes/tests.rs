@@ -6,7 +6,6 @@ use bevy::input::ButtonState;
 use bevy::input::touch::{TouchInput, TouchPhase};
 use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::PointerId;
-use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::ui::{CalculatedClip, ComputedStackIndex, ComputedUiTargetCamera};
 use bevy::window::WindowEvent;
