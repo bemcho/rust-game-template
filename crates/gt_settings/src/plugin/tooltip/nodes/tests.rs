@@ -529,17 +529,22 @@ fn a_selection_written_again_each_frame_does_not_take_over_from_the_pointer() {
 
 #[test]
 fn a_click_that_selects_its_node_leaves_the_box_with_the_pointer() {
-    let mut app = node_app();
-    let (first, second) = two_nodes(&mut app);
-    select(&mut app, Some(second));
-    rest_on(&mut app, first);
-    let pointer = middle(&app, first);
-    select(&mut app, Some(first));
-    mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
-    mouse(&mut app, MouseButton::Left, ButtonState::Released);
-    wait(&mut app, SETTLE);
-    assert_eq!(says(&mut app), ["First."]);
-    assert_box_by_pointer(&mut app, first, pointer);
+    for selects_on in [ButtonState::Pressed, ButtonState::Released] {
+        let mut app = node_app();
+        let (first, second) = two_nodes(&mut app);
+        select(&mut app, Some(second));
+        rest_on(&mut app, first);
+        let pointer = middle(&app, first);
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            if state == selects_on {
+                select(&mut app, Some(first));
+            }
+            mouse(&mut app, MouseButton::Left, state);
+        }
+        wait(&mut app, SETTLE);
+        assert_eq!(says(&mut app), ["First."], "{selects_on:?}");
+        assert_box_by_pointer(&mut app, first, pointer);
+    }
 }
 
 fn leave_window(app: &mut App) {

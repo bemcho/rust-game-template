@@ -5,7 +5,9 @@ use bevy::camera::Camera;
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::system::SystemParam;
 use bevy::picking::hover::HoverMap;
-use bevy::picking::pointer::{PointerId, PointerInput, PointerLocation, PointerPressState};
+use bevy::picking::pointer::{
+    PointerAction, PointerId, PointerInput, PointerLocation, PointerPressState,
+};
 use bevy::prelude::*;
 use bevy::ui::{
     CalculatedClip, ComputedStackIndex, ComputedUiRenderTargetInfo, ComputedUiTargetCamera,
@@ -363,9 +365,14 @@ fn note_input(
     mut inputs: MessageReader<PointerInput>,
     mut departures: MessageReader<CursorLeft>,
 ) {
-    let mut pointer_used = false;
-    for input in inputs.read().filter(|input| uses_pointer(&input.action)) {
-        pointer_used = true;
+    let mut may_select = false;
+    for input in inputs.read() {
+        // A click selects when its button is let go.
+        may_select |= matches!(input.action, PointerAction::Release(_));
+        if !uses_pointer(&input.action) {
+            continue;
+        }
+        may_select = true;
         state.source = Source::Pointer;
         state.pointer = input.pointer_id;
         state.mouse_is_outside &= !input.pointer_id.is_mouse();
@@ -375,7 +382,7 @@ fn note_input(
         state.mouse_is_outside = true;
     }
     let another = std::mem::replace(&mut state.selected, selection.0) != selection.0;
-    let selected_by_keys = (another && !pointer_used) || !menu_keys(&keys).is_empty();
+    let selected_by_keys = (another && !may_select) || !menu_keys(&keys).is_empty();
     if selection.0.is_some() && selected_by_keys {
         state.source = Source::Keys;
     }
