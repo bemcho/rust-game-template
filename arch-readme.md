@@ -325,9 +325,9 @@ faster per query, and the two can differ in the last bit on the same function
 
 | | |
 |---|---|
-| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `graphics_preset_values`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); optional `PauseMenuPlugin` alongside it; `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
+| Plugin | `SettingsPlugin<A>` (`A` is your actions enum, `()` for none): `new(game_id)`, `from_args(args, game_id)`; builders `file`, `action`, `action_in`, `also_conflicts_with`, `reserve`, `reserve_except`, `label`, `volume_channel`, `graphics_presets`, `graphics_preset_values`, `defaults`, `screen(ScreenStyle)`, `reduce_motion_row(bool)`, `no_screen`; `DialogPlugin` (feature `screen`, added only by a game that has dialogs); optional `PauseMenuPlugin` alongside it; `TooltipPlugin` (feature `screen`, added only by a game that puts `Tooltip` on its own UI nodes); `MenuSoundPlugin` (`on_channel`, added only by a game that wants a sound on every `MenuMoved`) |
 | Before the app | `startup_window(game_id, base)`: the window as the stored settings have it |
-| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` (Game and Graphics tab rows) and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle` (with `DeletePlace`), `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogBack`, `DialogDelete`, `DialogViewport`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the resource `MenuSounds` and the set `MenuSoundSystems` |
+| Hooks | Your actions and default bindings, volume channels, preset labels, `Defaults`; the `GameRows` (Game and Graphics tab rows) and `ScreenStyle` resources, and `ScreenTexts`; the components `VolumeChannel`, `BaseVolume`, `ManualVolume`; `settings_closed()` for your input systems; the `SettingsSystems::{Apply, Actions}` sets (`PreUpdate`); the `DialogDefaults` resource, the components `Dialog`, `DialogStyle` (with `DeletePlace`), `DialogCursor` and the markers `DialogPanel`, `DialogTitle`, `DialogHint`, `DialogRowNode`, `DialogAnswer`, `DialogBack`, `DialogDelete`, `DialogViewport`; the sets `DialogSystems::{Keys, Input, Draw}` (`Update`, chained); the component `Tooltip` and the resources `TooltipSelection` and `TooltipsEnabled`, with `TOOLTIP_Z`; the resource `MenuSounds` and the set `MenuSoundSystems` |
 | Read | `Actions<A>` (`pressed`, `just_pressed`, `just_released`; `consume` on a `ResMut`), `Settings` (`display`, `volume`, `gain`, `preset`, `preset_labels`, `channels`, `game_value`), `Bindings<A>` (`binding`, `iter`), `PendingDisplay`, `SettingsOpen` |
 | Send | `OpenSettings`, `SetDisplay`, `KeepDisplay`, `RevertDisplay`, `SetVolume`, `SetPreset`, `SetGameValue`, `Rebind<A>`, `ResetBindings<A>` |
 | Receive | `PresetChanged` (also once at startup), `SettingsChanged`, `Rebound<A>`, `SettingsClosed`, `DialogChosen`, `PauseMenuAction`, `MenuMoved`, `WidgetMoved` |
@@ -442,7 +442,14 @@ faster per query, and the two can differ in the last bit on the same function
   none. `rows_without_help` and `RowHelps::problems` let a game's test demand a
   text for every row. The look is `ScreenStyle`'s `tooltip_*`. See the crate's
   [README](crates/gt_settings/README.md#tooltips). `help.rs`, `placement.rs` and
-  `dwell.rs` hold the logic, `plugin/tooltip.rs` draws.
+  `dwell.rs` hold the logic, `plugin/tooltip/` draws: `tip_box.rs` the one box,
+  `screen_rows.rs` the screen's rows and `nodes.rs` any node.
+- **Tooltips on the game's own UI.** With `TooltipPlugin`, a `Tooltip { about,
+  detail }` on any UI node gets the same box, for the pointer or for the node
+  the game names in `TooltipSelection`; `TooltipsEnabled` switches these boxes
+  off (the Settings screen's own stay). The crate has no text and registers no
+  row for the switch. See the crate's
+  [README](crates/gt_settings/README.md#tooltips-on-any-ui-node).
 - **Rows that need another row.** `RowConditions::enable_when(key, RowCondition
   { row, values, reason })` in a startup system greys the game row `key`, with
   the reason in it, while `row` shows none of `values`; its stored value stays.

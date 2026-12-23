@@ -89,7 +89,10 @@ pub use raised::{Raised, SelectionLook};
 #[cfg(feature = "screen")]
 pub use screen::{ScreenStyle, ScreenTexts};
 #[cfg(feature = "screen")]
-pub use tooltip::{RowHelps, rows_without_help};
+pub use tooltip::{
+    RowHelps, TOOLTIP_Z, Tooltip, TooltipPlugin, TooltipSelection, TooltipsEnabled,
+    rows_without_help,
+};
 
 /// `key = value` pairs of the file.
 type Entries = Vec<(String, String)>;
