@@ -382,3 +382,15 @@ independence of the two plugins.
   `crates/gt_settings/src/placement.rs`.
 - **Found:** 2026-12-22, the review of `task/settings-tooltips`.
 - **Suggested fix:** (1) let the condition also hold while a box is shown. (2) Place the box in the UI camera's logical viewport.
+
+## gt_settings: a tooltip's box is always `tooltip_width` wide, also round a short line
+
+- **What:** the box should be as wide as its longest line, `ScreenStyle::tooltip_width` at most.
+- **Shows:** Aetherfall's city at 1280x720: "Picks this job for the Bench." stands in a box of 420 px, half of it empty, and covers
+  more of the window under it than it needs.
+- **Where:** `crates/gt_settings/src/plugin/tooltip/tip_box.rs`, `frame_node`: `width` is fixed on purpose, so that where the box
+  stands never changes how its words wrap.
+- **Found:** 2026-12-23, pictures of Aetherfall's `tooltips-city`; the game's lead asked for it.
+- **Suggested fix:** `width: auto` with `max_width: px(tooltip_width)`. An absolute box shrinks to the room right of its `left`, so
+  the wrap would then depend on the place: measure once at `left: 0`, keep that width, then place. Test a short and a wrapping line
+  near the window's right edge.
