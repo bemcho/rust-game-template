@@ -172,8 +172,13 @@ fn build(app: &mut App) {
   to `TooltipSelection`, and `None` when there is none. Its box stands beside it
   until the pointer is used. The keys take over again when another node is
   selected, or one of the menu keys (`menu_keys`) is pressed while one is
-  selected. Writing the same node again does nothing, so a system may copy a
-  focus there each frame.
+  selected. Writing the same node again does nothing, and neither does a node
+  selected in a frame in which the pointer is used, so a system may copy a focus
+  there each frame. Write `None` while a dialog, a menu or a cutscene covers the
+  node: the box would stand above it.
+- **The pointer.** A mouse that leaves the window takes its box with it. Touch
+  opens no box, as a finger is always held. A `Pickable::IGNORE` node has a box
+  for the keys only.
 - **The switch.** `TooltipsEnabled(false)` takes these boxes away. The Settings
   screen's own boxes ignore it, so that a player can read what the switch does.
   Store the choice as a game row, say `tooltips`, and write the resource from

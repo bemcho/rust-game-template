@@ -528,6 +528,54 @@ fn a_selection_written_again_each_frame_does_not_take_over_from_the_pointer() {
 }
 
 #[test]
+fn a_click_that_selects_its_node_leaves_the_box_with_the_pointer() {
+    let mut app = node_app();
+    let (first, second) = two_nodes(&mut app);
+    select(&mut app, Some(second));
+    rest_on(&mut app, first);
+    let pointer = middle(&app, first);
+    select(&mut app, Some(first));
+    mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+    mouse(&mut app, MouseButton::Left, ButtonState::Released);
+    wait(&mut app, SETTLE);
+    assert_eq!(says(&mut app), ["First."]);
+    assert_box_by_pointer(&mut app, first, pointer);
+}
+
+fn leave_window(app: &mut App) {
+    let window = primary_window(app);
+    app.world_mut().write_message(CursorLeft { window });
+    app.update();
+}
+
+#[test]
+fn a_mouse_that_leaves_the_window_takes_its_box_along_until_it_is_back() {
+    let mut app = node_app();
+    let (first, second) = two_nodes(&mut app);
+    rest_on(&mut app, first);
+    leave_window(&mut app);
+    assert_eq!(the_box(&mut app), None, "out at once");
+
+    let pointer = middle(&app, second);
+    move_to(&mut app, pointer);
+    leave_window(&mut app);
+    wait(&mut app, SETTLE);
+    assert_eq!(the_box(&mut app), None, "none comes late");
+
+    rest_on(&mut app, first);
+    assert_eq!(says(&mut app), ["First."]);
+}
+
+#[test]
+fn a_selected_node_wholly_outside_the_window_has_no_box() {
+    let mut app = node_app();
+    let node = tipped(&mut app, at(-200.0, 100.0, 120.0, 40.0), "Slid away.");
+    select(&mut app, Some(node));
+    wait(&mut app, SETTLE);
+    assert_eq!(the_box(&mut app), None);
+}
+
+#[test]
 fn with_nothing_selected_the_node_under_the_pointer_speaks() {
     let mut app = node_app();
     let (first, second) = two_nodes(&mut app);
@@ -768,15 +816,17 @@ fn a_selected_node_that_does_not_exist_has_no_box() {
 }
 
 fn touch(app: &mut App, phase: TouchPhase, position: Vec2) {
-    let window = primary_window(app);
+    let input = TouchInput {
+        phase,
+        position,
+        window: primary_window(app),
+        force: None,
+        id: 7,
+    };
+    // Picking moves the finger by the one and lifts it by the other.
     app.world_mut()
-        .write_message(WindowEvent::TouchInput(TouchInput {
-            phase,
-            position,
-            window,
-            force: None,
-            id: 7,
-        }));
+        .write_message(WindowEvent::TouchInput(input));
+    app.world_mut().write_message(input);
     app.update();
 }
 
@@ -795,7 +845,7 @@ fn several_pointers_leave_one_box_and_the_one_used_last_speaks() {
     );
     touch(&mut app, TouchPhase::Ended, finger);
     wait(&mut app, SETTLE);
-    assert!(boxes(&mut app).len() <= 1);
+    assert_eq!(the_box(&mut app), None, "a lifted finger points at nothing");
     press_and_release(&mut app, NOWHERE);
     rest_on(&mut app, first);
     assert_eq!(says(&mut app), ["First."]);

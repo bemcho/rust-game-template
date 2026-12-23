@@ -11,6 +11,7 @@ use bevy::ui::{
     CalculatedClip, ComputedStackIndex, ComputedUiRenderTargetInfo, ComputedUiTargetCamera,
     UiGlobalTransform, UiSystems,
 };
+use bevy::window::CursorLeft;
 
 use super::tip_box::{
     Boxes, Fade, ShownBox, Spot, TooltipBox, TooltipLine, Words, area_of, spawn_box,
@@ -85,7 +86,11 @@ impl Default for TooltipsEnabled {
 /// knows no game's focus. Its box, or that of the nearest node above it with a
 /// [`Tooltip`], stands beside it until the pointer is used. The keys take over
 /// again when another node is selected, or one of [`menu_keys`](crate::menu_keys)
-/// is pressed while one is selected; writing the same node again does nothing.
+/// is pressed while one is selected; writing the same node again does nothing,
+/// nor does a node that a click or a hover selects.
+///
+/// The box does not know what covers a selected node: write `None` while a
+/// dialog, a menu or a cutscene stands over it.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TooltipSelection(pub Option<Entity>);
 
@@ -131,6 +136,7 @@ impl Plugin for TooltipPlugin {
             .init_resource::<HoverMap>()
             .init_resource::<UiScale>()
             .add_message::<PointerInput>()
+            .add_message::<CursorLeft>()
             .add_observer(drop_box_of_gone_node)
             // Before the layout, so that new words are drawn in their frame,
             // and before visibility, so that the box is seen in it. Each UI
@@ -155,6 +161,8 @@ struct NodeTooltips {
     source: Source,
     /// The pointer used last.
     pointer: PointerId,
+    /// Picking keeps a mouse that left the window over the node it left by.
+    mouse_is_outside: bool,
     /// The selection as last seen.
     selected: Option<Entity>,
     dwell: Dwell<Entity>,
@@ -205,6 +213,7 @@ impl NodeTooltips {
             Some(node) => nodes
                 .owner_of(node)
                 .filter(|&owner| nodes.is_in_view(owner)),
+            None if self.mouse_is_outside && self.pointer.is_mouse() => None,
             None => nodes.pointed(&pointers.hovered, self.pointer),
         };
         nodes.speaker(owner?)
@@ -292,11 +301,15 @@ impl Nodes<'_, '_> {
         undisplayed || said == Some(&Visibility::Hidden)
     }
 
-    /// Whether the node's middle is not scrolled or cut away.
+    /// Whether some of the node is in the window and its middle is not scrolled
+    /// or cut away.
     fn is_in_view(&self, node: Entity) -> bool {
-        self.placed.get(node).is_ok_and(|(_, transform, .., clip)| {
-            clip.is_none_or(|clip| clip.contains_point(transform.translation))
-        })
+        let Ok((computed, transform, _, target, _, clip)) = self.placed.get(node) else {
+            return false;
+        };
+        area_of(computed, transform)
+            .is_some_and(|area| area.overlaps((0.0, 0.0), target.logical_size().into()))
+            && clip.is_none_or(|clip| clip.contains_point(transform.translation))
     }
 
     /// What `owner` says and where it stands: nothing while its text is blank,
@@ -341,19 +354,29 @@ impl Pointers<'_, '_> {
 }
 
 /// Notes which input was used last, as the Settings screen does: the pointer,
-/// or the keys, which select another node or press a menu key on one.
+/// or the keys, which select another node or press a menu key on one. A node
+/// selected in a frame of the pointer's was selected by it.
 fn note_input(
     mut state: ResMut<NodeTooltips>,
     selection: Res<TooltipSelection>,
     keys: Res<ButtonInput<KeyCode>>,
     mut inputs: MessageReader<PointerInput>,
+    mut departures: MessageReader<CursorLeft>,
 ) {
+    let mut pointer_used = false;
     for input in inputs.read().filter(|input| uses_pointer(&input.action)) {
+        pointer_used = true;
         state.source = Source::Pointer;
         state.pointer = input.pointer_id;
+        state.mouse_is_outside &= !input.pointer_id.is_mouse();
+    }
+    // After the inputs: a mouse often moves in the frame it leaves in.
+    if departures.read().count() > 0 {
+        state.mouse_is_outside = true;
     }
     let another = std::mem::replace(&mut state.selected, selection.0) != selection.0;
-    if selection.0.is_some() && (another || !menu_keys(&keys).is_empty()) {
+    let selected_by_keys = (another && !pointer_used) || !menu_keys(&keys).is_empty();
+    if selection.0.is_some() && selected_by_keys {
         state.source = Source::Keys;
     }
 }

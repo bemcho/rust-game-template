@@ -28,7 +28,7 @@ impl Area {
         (self.left..=self.right).contains(&x) && (self.top..=self.bottom).contains(&y)
     }
 
-    fn overlaps(&self, (x, y): (f32, f32), (width, height): (f32, f32)) -> bool {
+    pub(crate) fn overlaps(&self, (x, y): (f32, f32), (width, height): (f32, f32)) -> bool {
         x < self.right && x + width > self.left && y < self.bottom && y + height > self.top
     }
 }
