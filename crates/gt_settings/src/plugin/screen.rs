@@ -29,7 +29,7 @@ use super::raised::{
     paint_outline, surface,
 };
 use super::row_scroll::{RowScroll, scroll_limit};
-use super::tooltip::{self, RowHelps, Tooltip, ValueSide};
+use super::tooltip::{self, RowHelps, ScreenTooltip, ValueSide};
 use super::{
     ApplyBindings, Binding, Bindings, Capture, CaptureStart, GameRows, GameTabArea, GameTabs,
     HoverItem, Hoverable, KeepDisplay, MenuMoved, OpenSettings, PendingDisplay, Rebind,
@@ -223,8 +223,8 @@ pub struct ScreenStyle {
     pub selected: Color,
     /// Group headers, the other tabs and the click targets beside a value.
     pub dim: Color,
-    /// How long the pointer or the selection rests on a row before the row's
-    /// tooltip shows (see [`RowHelps`]).
+    /// How long the pointer or the selection rests on a row, or on a node with
+    /// a [`Tooltip`](crate::Tooltip), before its box shows (see [`RowHelps`]).
     pub tooltip_delay: Duration,
     /// In logical pixels; never wider than the window.
     pub tooltip_width: f32,
@@ -345,7 +345,7 @@ impl ScreenStyle {
 
 /// The screen's root node. Despawning it closes the screen.
 #[derive(Component)]
-struct SettingsScreen {
+pub(super) struct SettingsScreen {
     /// Who had the input focus before the screen took it.
     previous_focus: Option<Entity>,
 }
@@ -397,7 +397,7 @@ pub(super) struct Screen<A: Send + Sync + 'static> {
     /// The active tab's scrolling viewport, whose offset survives redraws.
     pub(super) viewport: Option<(Tab, Entity)>,
     scroll: RowScroll,
-    pub(super) tooltip: Tooltip,
+    pub(super) tooltip: ScreenTooltip,
     /// Skip the opening press for direct requests. Pause already consumed it last frame.
     just_opened: bool,
     /// False while a layer over the screen holds the input focus.
@@ -608,7 +608,7 @@ fn open_screen<A: Copy + Eq + Send + Sync + 'static>(
         drawn_style: (*style).clone(),
         viewport: None,
         scroll: RowScroll::default(),
-        tooltip: Tooltip::default(),
+        tooltip: ScreenTooltip::default(),
         // Pause chose Settings last update. This update's keys already
         // belong to Settings, before any later pointer movement.
         just_opened: !from_pause,

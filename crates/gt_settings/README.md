@@ -120,6 +120,75 @@ which fall back to the panel's colours and the note's text size. The box wears
 the panel's border width and corner radius, not its shadows or gradients. It
 fades in unless `ReduceMotion` is on.
 
+## Tooltips on any UI node
+
+Add `TooltipPlugin` and put `Tooltip` on a UI node: once the pointer has rested
+on it, the box that Settings shows appears by it. A game without Settings can
+add the plugin alone. The crate brings no text, and `ScreenStyle`'s `tooltip_*`
+is the look and the delay.
+
+A button whose key the player can rebind, with
+`gt_settings::{Bindings, Tooltip, TooltipPlugin, display_name}` in scope and
+`Action` the game's own actions:
+
+```rust
+#[derive(Component)]
+struct SaveButton;
+
+fn spawn(mut commands: Commands) {
+    let node = Node { width: px(40), height: px(40), ..default() };
+    commands.spawn((node, SaveButton, Tooltip::new("Saves the game.")));
+}
+
+fn name_the_key(
+    bindings: Res<Bindings<Action>>,
+    mut buttons: Query<&mut Tooltip, With<SaveButton>>,
+) {
+    let key = format!("Key: {}", display_name(bindings.binding(Action::Save)));
+    for mut tooltip in &mut buttons {
+        if tooltip.detail.as_ref() != Some(&key) {
+            tooltip.detail = Some(key.clone());
+        }
+    }
+}
+
+fn build(app: &mut App) {
+    app.add_plugins(TooltipPlugin)
+        .add_systems(Startup, spawn)
+        .add_systems(Update, name_the_key);
+}
+```
+
+- `about` says what the node is and does; `detail` is an optional second line.
+  Change them at any time: an open box follows, in the same frame for a change
+  made in `Update` or before. A blank `about` shows no box.
+- A node without a `Tooltip` has that of the nearest node above it; a child with
+  its own wins, and a blank one mutes what is above.
+- The box comes after `tooltip_delay` (in real time, so also while the game is
+  paused) and goes in the frame its node is despawned, hidden or loses its
+  `Tooltip`. Another node starts the delay again. A press leaves an open box
+  where it is, and no new box opens while a pointer button is held.
+- **Keys.** The template knows no game's focus: write the node the keys selected
+  to `TooltipSelection`, and `None` when there is none. Its box stands beside it
+  until the pointer is used. The keys take over again when another node is
+  selected, or one of the menu keys (`menu_keys`) is pressed while one is
+  selected. Writing the same node again does nothing, so a system may copy a
+  focus there each frame.
+- **The switch.** `TooltipsEnabled(false)` takes these boxes away. The Settings
+  screen's own boxes ignore it, so that a player can read what the switch does.
+  Store the choice as a game row, say `tooltips`, and write the resource from
+  `Settings::game_value`.
+- While the Settings screen is open only its rows have a box, also for nodes in
+  a `GameTabArea`.
+- A box never takes the pointer and never covers its node. It stands at
+  `GlobalZIndex(TOOLTIP_Z)`, above every stock layer, as a root of its own, so no
+  scrolling parent clips it. A node drawn by another camera (`UiTargetCamera`)
+  gets its box from that camera, inside its viewport; a camera of a higher
+  order that covers the viewport covers the box too.
+- A node so large that no place in the window is clear of it pushes its box out
+  of the window: keep `Tooltip` on buttons, values and signs, not on a panel
+  that fills the screen.
+
 ## GameTabs
 
 Call `GameTabs::register_game_tab` for content the game draws and manages.
