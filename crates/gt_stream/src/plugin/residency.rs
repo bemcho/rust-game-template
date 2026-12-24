@@ -64,6 +64,33 @@ pub fn model_bytes(
     Some(bytes)
 }
 
+/// The model each image counts for: the first one measured with it. A map that many models wear is
+/// on the GPU once.
+#[derive(Default)]
+pub struct ImageOwners(HashMap<AssetId<Image>, &'static str>);
+
+impl ImageOwners {
+    /// The bytes that `path` adds to the GPU: its `model_bytes` without the images that count for
+    /// another model. Makes it the owner of the others, unless they cannot be measured.
+    pub fn measure(
+        &mut self,
+        path: &'static str,
+        parts: &ModelParts,
+        meshes: &Assets<Mesh>,
+        images: &Assets<Image>,
+    ) -> Option<u64> {
+        self.0.retain(|&id, _| images.contains(id));
+        let counts_here = |id: &AssetId<Image>| self.0.get(id).is_none_or(|&owner| owner == path);
+        let own = ModelParts {
+            meshes: parts.meshes.clone(),
+            images: parts.images.iter().copied().filter(counts_here).collect(),
+        };
+        let bytes = model_bytes(&own, meshes, images)?;
+        self.0.extend(own.images.into_iter().map(|id| (id, path)));
+        Some(bytes)
+    }
+}
+
 /// Moves each waiting model whose meshes and images are all ready into `ready`.
 pub fn settle(
     residency: &mut Residency,
@@ -152,6 +179,79 @@ mod tests {
         let parts = parts(&[meshes.add(mesh).id()], &[images.add(image).id()]);
 
         assert_eq!(model_bytes(&parts, &meshes, &images), Some(expected as u64));
+    }
+
+    /// 64 bytes of texels.
+    fn small_map() -> Image {
+        Image::new_fill(
+            Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0; 4],
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+    }
+
+    #[test]
+    fn a_map_two_models_share_counts_for_the_first_alone() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut images = Assets::<Image>::default();
+        let cube = Mesh::from(Cuboid::default());
+        let cube_bytes = RenderMesh::byte_len(&cube).unwrap_or(0) as u64;
+        let shared = images.add(small_map());
+        let (one, two) = (meshes.add(cube.clone()), meshes.add(cube));
+        let mut owners = ImageOwners::default();
+
+        let first = parts(&[one.id()], &[shared.id()]);
+        let second = parts(&[two.id()], &[shared.id()]);
+
+        assert_eq!(
+            owners.measure("first", &first, &meshes, &images),
+            Some(cube_bytes + 64)
+        );
+        assert_eq!(
+            owners.measure("second", &second, &meshes, &images),
+            Some(cube_bytes)
+        );
+    }
+
+    #[test]
+    fn a_model_measured_again_keeps_the_maps_it_owned() {
+        let meshes = Assets::<Mesh>::default();
+        let mut images = Assets::<Image>::default();
+        let shared = images.add(small_map());
+        let worn = parts(&[], &[shared.id()]);
+        let mut owners = ImageOwners::default();
+
+        owners.measure("first", &worn, &meshes, &images);
+        owners.measure("second", &worn, &meshes, &images);
+
+        assert_eq!(owners.measure("first", &worn, &meshes, &images), Some(64));
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_measured_owns_nothing() {
+        let meshes = Assets::<Mesh>::default();
+        let mut images = Assets::<Image>::default();
+        let shared = images.add(small_map());
+        let moved = images.add(Image {
+            data: None,
+            ..default()
+        });
+        let mut owners = ImageOwners::default();
+
+        let first = parts(&[], &[shared.id(), moved.id()]);
+        assert_eq!(owners.measure("first", &first, &meshes, &images), None);
+
+        let second = parts(&[], &[shared.id()]);
+        assert_eq!(
+            owners.measure("second", &second, &meshes, &images),
+            Some(64)
+        );
     }
 
     #[test]

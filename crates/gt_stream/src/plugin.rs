@@ -26,7 +26,7 @@ pub use ram::{RAM_SOURCE, RamFiles, from_ram};
 #[cfg(not(target_arch = "wasm32"))]
 pub use ram::{RamDir, RamFill, RamFillPlugin};
 pub use recovery::recover_from_out_of_memory;
-use residency::{ModelParts, ModelResidency, model_bytes, publish_residency};
+use residency::{ImageOwners, ModelParts, ModelResidency, publish_residency};
 use upload::{UploadQueue, release_parts};
 pub use vram::read_vram;
 use vram::track_vram;
@@ -295,6 +295,7 @@ fn measure_models(
     settings: Res<StreamSettings>,
     mut models: ResMut<StreamedModels>,
     (residency, mut uploads): (Res<ModelResidency>, ResMut<UploadQueue>),
+    mut image_owners: Local<ImageOwners>,
 ) {
     let noun = settings.noun;
     for event in loads.read() {
@@ -314,7 +315,7 @@ fn measure_models(
             continue;
         };
         let parts = assets.parts(gltf);
-        let bytes = model_bytes(&parts, &assets.meshes, &assets.images);
+        let bytes = image_owners.measure(path, &parts, &assets.meshes, &assets.images);
         if bytes.is_none() {
             warn!(
                 "{noun} {path} left for the GPU before it was measured; it counts at its estimate"
