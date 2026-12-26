@@ -407,3 +407,13 @@ independence of the two plugins.
 - **Where:** `crates/gt_stream/src/plugin/residency.rs`, `ledger.rs` (`drop_model`, `make_room`).
 - **Found:** 26/12/2026, by the review of `shared-maps-count-once`.
 - **Suggested fix:** keep the byte size beside the owner, and pass both to a wearer that stays when the owner leaves.
+
+## gt_collision: stairs along an overhanging wall stop a walker who presses into it
+
+- **What:** `SolidMesh::step` lifts the body straight up before it goes over a step. Beside a wall whose top leans
+  over the stairs (5 degrees was enough) the head meets the wall on the way up, so the riser is not cleared.
+- **Shows:** the walker stops on the stairs until the person steers away from the wall. Walls that lean away are fine.
+- **Where:** `crates/gt_collision/src/sweep.rs` (`raise`, `piece_raised_by`).
+- **Found:** 26/12/2026 while mending the second review of `task/collision-sweep`, by a test at -5 degrees.
+- **Suggested fix:** let `raise` give way aside from a wall it meets, as `slide` does; add -5 degrees to
+  `stairs_are_climbed_along_a_leaning_side_wall`.

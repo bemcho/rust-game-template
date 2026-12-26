@@ -1,5 +1,6 @@
 //! A standing capsule and a camera ball against a static, two-sided triangle mesh.
 
+use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
 
 use parry3d::math::{Pose, Vec2, Vec3};
@@ -16,14 +17,15 @@ const LIFT_M: f32 = 0.0025;
 /// It may come to rest this far over the floor on the foot of a leaning wall.
 const SKIN_M: f32 = 2.0 * LIFT_M;
 /// A ball of this radius finds the floor over the cracks between triangles.
-const CRACK_M: f32 = 0.005;
-/// Where a body rests on an edge, walkable floor lies this far behind the edge: the tread of a
-/// step, and not the face of a wall.
-const TREAD_M: [f32; 2] = [0.02, 0.05];
+const CRACK_BALL_RADIUS_M: f32 = 0.005;
+/// Where a body rests on an edge, walkable floor lies this far behind the edge: the top of a thin
+/// kerb or the tread of a step, and not the face of a wall.
+const TREAD_M: [f32; 3] = [0.002, 0.02, 0.05];
 /// That floor lies no farther above or below the edge than a walkable slope climbs on the way.
 const TREAD_RISE_M: f32 = 0.06;
-/// The way to the raised, unmoving and struck places is a cast that ignores what is touched
-/// already and left behind.
+/// The upward part of the normal of the steepest slope a foot is lifted for: 60 degrees.
+const STEEPEST_RESTED_ON: f32 = 0.5;
+/// Ignores what is touched already and being moved away from.
 const LEAVING: ShapeCastOptions = ShapeCastOptions {
     max_time_of_impact: 1.0,
     target_distance: 0.0,
@@ -103,6 +105,13 @@ pub struct Stepped {
     pub blocked: bool,
 }
 
+/// Where a body comes down, and the slope of the floor there.
+#[derive(Clone, Copy)]
+struct Landing {
+    feet: Vec3,
+    ground_normal: Vec3,
+}
+
 impl SolidMesh {
     pub fn new(triangles: &[[Vec3; 3]]) -> Result<Self, SolidMeshError> {
         let mut indices = Vec::with_capacity(triangles.len());
@@ -136,7 +145,7 @@ impl SolidMesh {
     }
 
     fn floor_over_a_crack(&self, from: Vec3, reach: f32) -> Option<(f32, Vec3)> {
-        let ball = Ball::new(CRACK_M);
+        let ball = Ball::new(CRACK_BALL_RADIUS_M);
         let hit = self.cast(&ball, from, Vec3::NEG_Y * reach, LEAVING)?;
         Some((hit.witness1.y, hit.normal1))
     }
@@ -224,7 +233,8 @@ impl SolidMesh {
         result
     }
 
-    /// One short piece of a step: over what can be stepped on, else along the foot of it.
+    /// One short piece of a step: over what can be stepped on, or lower where the head has no
+    /// room for that, or along the floor. The way that leads farthest is taken.
     fn piece(
         &self,
         feet: Vec3,
@@ -232,23 +242,54 @@ impl SolidMesh {
         body: BodySize,
         limits: StepLimits,
     ) -> Option<Stepped> {
+        let off_the_floor = self.rise_off_the_floor(feet, body, limits);
+        let mut farthest: Option<(f32, Stepped)> = None;
+        for up in [limits.up_m, 0.5 * limits.up_m, off_the_floor] {
+            let Some(tried) = self.piece_raised_by(up, feet, motion, body, limits) else {
+                continue;
+            };
+            let gained = (tried.feet - feet).dot(motion);
+            if farthest.is_none_or(|(most, _)| gained > most) {
+                farthest = Some((gained, tried));
+            }
+            if !tried.blocked {
+                break;
+            }
+        }
+        farthest
+            .filter(|(gained, _)| *gained >= 0.0)
+            .map(|(_, stepped)| stepped)
+    }
+
+    fn piece_raised_by(
+        &self,
+        up: f32,
+        feet: Vec3,
+        motion: Vec3,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Stepped> {
         let capsule = body.capsule();
-        [limits.up_m, self.lift(feet, body, limits)]
-            .into_iter()
-            .find_map(|up| {
-                let raised = self.raise(feet, &capsule, up);
-                let (across, blocked) = self.slide(raised, motion, &capsule);
-                let (feet, ground_normal) = self.land(across, feet.y, &capsule, limits)?;
-                Some(Stepped {
-                    feet,
-                    ground_normal,
-                    blocked,
-                })
-            })
+        let raised = self.raise(feet, &capsule, up);
+        let (across, blocked) = self.slide(raised, motion, &capsule);
+        let (landing, pushed) = match self.land(across, feet.y, &capsule, limits) {
+            Ok(landing) => (landing, false),
+            Err(refused) => {
+                // A wall that leans away is met again on the way down: stand beside its foot.
+                let aside = refused?;
+                let (beside, _) = self.slide(across, aside, &capsule);
+                (self.land(beside, feet.y, &capsule, limits).ok()?, true)
+            }
+        };
+        Some(Stepped {
+            feet: landing.feet,
+            ground_normal: landing.ground_normal,
+            blocked: blocked || pushed,
+        })
     }
 
     /// How far to raise the feet so that they are just off the floor, and never higher each time.
-    fn lift(&self, feet: Vec3, body: BodySize, limits: StepLimits) -> f32 {
+    fn rise_off_the_floor(&self, feet: Vec3, body: BodySize, limits: StepLimits) -> f32 {
         self.floor(feet, SKIN_M, limits.down_m)
             .map_or(LIFT_M, |(floor, normal)| {
                 floor + rest_on_slope(normal, body) + LIFT_M - feet.y
@@ -264,23 +305,35 @@ impl SolidMesh {
         feet + Vec3::Y * rise
     }
 
+    /// Moves a raised body level by `motion`, along the walls it meets and half a millimetre
+    /// off them.
     fn slide(&self, mut at: Vec3, mut motion: Vec3, capsule: &Capsule) -> (Vec3, bool) {
         let mut blocked = false;
         for _ in 0..4 {
-            let Some(hit) = self.cast(capsule, at, motion, LEAVING) else {
+            let Some(way) = motion.try_normalize() else {
+                break;
+            };
+            // Looks past the end, so that the body never ends in exact touch with a wall: from
+            // there the side of the wall it stands on is not known.
+            let ahead = motion + way * 2.0 * GAP;
+            let Some(hit) = self.cast(capsule, at, ahead, LEAVING) else {
                 return (at + motion, blocked);
             };
             blocked = true;
-            // The gap lies along the wall's normal, however flat the way meets the wall.
-            let approach = motion.dot(hit.normal1).abs().max(f32::MIN_POSITIVE);
-            let fraction = (hit.time_of_impact - GAP / approach).max(0.0);
-            at += motion * fraction;
-            let wall = Vec3::new(hit.normal1.x, 0.0, hit.normal1.z);
-            let Some(normal) = wall.try_normalize() else {
+            // What faces down more than aside is a lintel: it leads down and under. A wall only
+            // leads aside.
+            let lintel = hit.normal1.y < -FRAC_1_SQRT_2;
+            let face = if lintel {
+                hit.normal1
+            } else {
+                hit.normal1.with_y(0.0)
+            };
+            let Some(out) = face.try_normalize() else {
                 break;
             };
-            motion *= 1.0 - fraction;
-            motion -= normal * motion.dot(normal);
+            at += ahead * hit.time_of_impact + out * GAP;
+            motion = ahead * (1.0 - hit.time_of_impact);
+            motion -= out * motion.dot(out);
             if motion.length_squared() < GAP * GAP {
                 break;
             }
@@ -288,30 +341,44 @@ impl SolidMesh {
         (at, blocked)
     }
 
+    /// Lowers a body from `at` onto walkable floor. Where the face of a wall holds it up, the
+    /// error is the level way out from that wall to where the body can come down beside it.
     fn land(
         &self,
-        mut at: Vec3,
+        at: Vec3,
         start_y: f32,
         capsule: &Capsule,
         limits: StepLimits,
-    ) -> Option<(Vec3, Vec3)> {
+    ) -> Result<Landing, Option<Vec3>> {
         // The rim of the capsule can still touch a ledge when its centre is over empty air.
-        let (floor, normal) = self.floor(at, 0.0, at.y - start_y + limits.down_m)?;
-        if !limits.is_walkable(normal) {
-            return None;
-        }
+        let (floor, ground_normal) = self
+            .floor(at, 0.0, at.y - start_y + limits.down_m)
+            .filter(|(_, normal)| limits.is_walkable(*normal))
+            .ok_or(None)?;
         let down = Vec3::Y * (floor - at.y);
         let Some(hit) = self.cast(capsule, at, down, LEAVING) else {
-            return Some((at.with_y(floor), normal));
+            return Ok(Landing {
+                feet: at.with_y(floor),
+                ground_normal,
+            });
         };
-        at += down * hit.time_of_impact;
-        let over_floor = at.y - floor;
+        let feet = at + down * hit.time_of_impact;
+        let over_floor = feet.y - floor;
+        if over_floor > SKIN_M && !self.is_tread(hit.witness1, feet, limits) {
+            return Err(way_out_from(hit.normal1, over_floor));
+        }
         // From higher up the next step would not find this floor again.
         let returns = over_floor <= limits.down_m;
         // A rounded toe must not ratchet up the edge of a step higher than the limit.
         let in_reach = hit.witness1.y <= start_y + limits.up_m + GAP;
-        let carried = over_floor <= SKIN_M || self.is_tread(hit.witness1, at, limits);
-        (returns && in_reach && carried).then_some((at, normal))
+        if returns && in_reach {
+            Ok(Landing {
+                feet,
+                ground_normal,
+            })
+        } else {
+            Err(None)
+        }
     }
 
     /// Whether what a body at `at` touches at `contact` is the edge of something to stand on.
@@ -328,8 +395,15 @@ impl SolidMesh {
 
 /// How far over the floor under its middle a round foot rests on a slope.
 fn rest_on_slope(normal: Vec3, body: BodySize) -> f32 {
-    let steepest_stood_on = 0.5;
-    body.radius_m * (1.0 / normal.y.max(steepest_stood_on) - 1.0)
+    body.radius_m * (1.0 / normal.y.max(STEEPEST_RESTED_ON) - 1.0)
+}
+
+/// The level way that a body leaves a leaning wall by, to come down by `drop` beside it.
+fn way_out_from(wall_normal: Vec3, drop: f32) -> Option<Vec3> {
+    let level = wall_normal.with_y(0.0);
+    let steepness = level.length();
+    let out = level.try_normalize()?;
+    (wall_normal.y > 0.0).then(|| out * (drop * wall_normal.y / steepness + GAP))
 }
 
 #[cfg(test)]
@@ -482,7 +556,10 @@ mod tests {
     #[test]
     fn a_drop_beyond_the_limit_is_refused() {
         let moved = stair(0.41).step(Vec3::new(2.0, 0.41, 0.0), -Vec2::X * 2.0, BODY, LIMITS);
-        assert!(moved.blocked && moved.feet.x >= 1.0 - CRACK_M, "{moved:?}");
+        assert!(
+            moved.blocked && moved.feet.x >= 1.0 - CRACK_BALL_RADIUS_M,
+            "{moved:?}"
+        );
         assert!((moved.feet.y - 0.41).abs() < 0.001);
     }
 
@@ -538,7 +615,8 @@ mod tests {
             let foot = strip(1.0, 0.0, 1.0 + 3.0 * lean_deg.to_radians().tan(), 3.0);
             let mesh = SolidMesh::new(&[level(), foot].concat()).unwrap();
             for way in [Vec2::X, Vec2::new(1.0, 5.0), Vec2::new(5.0, 1.0)] {
-                let at_wall = walk(&mesh, Vec3::Z * -3.0, way, 3.0);
+                let at_wall = walk(&mesh, Vec3::new(0.5, 0.0, -3.0), way, 3.0);
+                assert!(at_wall.blocked, "{lean_deg} {way} {at_wall:?}");
                 assert!(at_wall.feet.y <= SKIN_M, "{lean_deg} {way} {at_wall:?}");
                 let back = walk(&mesh, at_wall.feet, -Vec2::X, 0.5);
                 let left = at_wall.feet.x - back.feet.x;
@@ -555,6 +633,54 @@ mod tests {
         assert!(moved.feet.z >= 0.95 && moved.feet.x < 0.8, "{moved:?}");
         let walked = walk(&mesh, Vec3::Z * -3.0, Vec2::ONE, 5.0);
         assert!(walked.feet.z > 0.4, "{walked:?}");
+    }
+
+    #[test]
+    fn a_doorway_a_little_higher_than_the_body_is_entered() {
+        for (sill, lintel) in [(0.0, 1.76), (0.0, 1.9), (0.0, 2.05), (0.12, 2.0)] {
+            let mut triangles = [level(), strip(1.0, lintel, 1.3, lintel)].concat();
+            triangles.extend(strip(1.0, lintel, 1.0, 3.0));
+            triangles.extend(strip(1.0, 0.0, 1.0, sill));
+            triangles.extend(strip(1.0, sill, 1.3, sill));
+            triangles.extend(strip(1.3, 0.0, 1.3, sill));
+            let mesh = SolidMesh::new(&triangles).unwrap();
+            for (from, way) in [(0.0, Vec2::X), (2.5, -Vec2::X)] {
+                let through = walk(&mesh, Vec3::X * from, way, 2.5);
+                let gone = (through.feet.x - from).abs();
+                assert!(gone > 2.4, "{sill} {lintel} {way} {through:?}");
+                assert!(through.feet.y.abs() < 0.001, "{through:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn stairs_are_climbed_along_a_leaning_side_wall() {
+        for lean_deg in [2.0f32, 5.0, 10.0] {
+            let lean = 6.0 * lean_deg.to_radians().tan();
+            let side = quad(
+                Vec3::new(-3.0, 0.0, 1.0),
+                Vec3::new(9.0, 0.0, 1.0),
+                Vec3::new(9.0, 6.0, 1.0 + lean),
+                Vec3::new(-3.0, 6.0, 1.0 + lean),
+            );
+            let mesh = SolidMesh::new(&[flight(0.17, 0.28), side.to_vec()].concat()).unwrap();
+            for way in [Vec2::new(1.0, 0.1), Vec2::new(1.0, 0.5)] {
+                let up = walk(&mesh, Vec3::X * -1.0, way, 7.0);
+                assert!((up.feet.y - 2.04).abs() < SKIN_M, "{lean_deg} {way} {up:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_kerb_is_stepped_over() {
+        for thick in [0.0, 0.004, 0.01, 0.03] {
+            let mut triangles = [level(), strip(1.0, 0.0, 1.0, 0.2)].concat();
+            triangles.extend(strip(1.0 + thick, 0.0, 1.0 + thick, 0.2));
+            triangles.extend(strip(1.0, 0.2, 1.0 + thick, 0.2));
+            let mesh = SolidMesh::new(&triangles).unwrap();
+            let over = walk(&mesh, Vec3::ZERO, Vec2::X, 2.5);
+            assert!(over.feet.distance(Vec3::X * 2.5) < 0.03, "{thick} {over:?}");
+        }
     }
 
     #[test]
@@ -628,8 +754,9 @@ mod tests {
                 let down = walk(&mesh, up.feet, -way, 3.0 * run);
                 assert!(down.feet.y.abs() < 0.001, "{way} {down:?}");
             }
-            let edge = walk(&mesh, Vec3::new(-0.31, 0.0, -1.5), Vec2::Y, 2.0);
-            assert!(edge.feet.z > 0.4 && edge.feet.y.abs() < 0.001, "{edge:?}");
+            let open_side = Vec3::new(-1.0, 0.0, 4.9);
+            let edge = walk(&mesh, open_side, Vec2::X, 2.0 * run);
+            assert!((edge.feet.y - 12.0 * riser).abs() < 0.001, "{edge:?}");
         }
     }
 
@@ -652,8 +779,9 @@ mod tests {
         ]
         .concat();
         let mesh = SolidMesh::new(&turned).unwrap();
-        let held = walk(&mesh, Vec3::ZERO, Vec2::ONE, 6.0);
-        let still = walk(&mesh, held.feet, Vec2::ONE, 1.0);
+        let into_the_corner = Vec2::new(1.0, 0.6);
+        let held = walk(&mesh, Vec3::ZERO, into_the_corner, 6.0);
+        let still = walk(&mesh, held.feet, into_the_corner, 1.0);
         assert!(held.feet.distance(still.feet) < 0.02, "{held:?} {still:?}");
         assert!(mesh.is_clear(still.feet, BODY), "{still:?}");
         let back = walk(&mesh, still.feet, -Vec2::ONE, 1.0);
