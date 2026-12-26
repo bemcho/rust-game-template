@@ -1,6 +1,12 @@
 //! The Bevy side: mouse and key input move the orbit, and the orbit places
 //! the camera.
 
+mod eye;
+mod roof;
+
+pub use eye::{Eye, EyeError, EyeRules};
+pub use roof::{Crown, RoofError, RoofMap, RoofRules};
+
 use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel};
 use bevy::input::mouse::{
     AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine,

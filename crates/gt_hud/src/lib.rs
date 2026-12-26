@@ -16,6 +16,7 @@ mod notice;
 mod plugin;
 mod stack;
 
+pub use plugin::{FanArea, FanError, FanLabel, FanRules, Placed, fan, leader_end};
 pub use plugin::{
     Floating, FrameRateCorner, FrameRatePlugin, FrameRateReadout, HudPlugin, HudSystems, KeepClear,
     KeepClearPlugin, KeepClearSystems, Notice, NoticeMotion, NoticeStyle, NoticeSystems,
