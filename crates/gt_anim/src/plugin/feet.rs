@@ -13,7 +13,8 @@ use std::f32::consts::PI;
 const PROBES: i32 = 12;
 /// The clearance, in metres, that makes the ground at a foot fully uneven.
 const UNEVEN: f32 = 0.05;
-/// So many times `max_stray` away, a foot no longer waits for the other to come down.
+/// So many times `max_stray` away, a foot of a body under way no longer waits for the other
+/// to come down.
 const LEFT_BEHIND: f32 = 1.4;
 /// A foot still down so late in the clip's swing waits for the next one.
 const TOO_LATE: f32 = 2.0 / 3.0;
@@ -22,6 +23,14 @@ const TOO_LATE: f32 = 2.0 / 3.0;
 pub(super) struct Footing {
     pub(super) ankle: Vec3,
     pub(super) aim: Quat,
+}
+
+impl Footing {
+    /// The angle about the vertical between this foot and one that stands as `flat`.
+    fn turned_from(&self, flat: Quat) -> f32 {
+        let turn = self.aim * flat.inverse();
+        2.0 * turn.y.abs().atan2(turn.w.abs())
+    }
 }
 
 /// What the clip shows of one foot this frame, in the world.
@@ -287,8 +296,9 @@ impl Foot {
         Ok(self)
     }
 
-    /// The walk lifts a foot at the start of the clip's swing. A foot far from the clip's
-    /// steps over to it, one at a time unless it is about to be left behind.
+    /// The walk lifts a foot at the start of the clip's swing. A foot far from the clip's,
+    /// or turned far from it, steps over to it, one at a time unless the body is about to
+    /// leave it behind.
     fn start_step<F: Fn(Vec2) -> Option<Ground>>(
         &mut self,
         clip: &ClipFoot,
@@ -300,8 +310,11 @@ impl Foot {
         }
         let walks = clip.swing.is_some_and(|swing| swing.at < TOO_LATE);
         let stray = self.shown.ankle.xz().distance(clip.at);
-        let most = terrain.pace.world(terrain.pace.rules.max_stray);
-        if walks || stray > most * LEFT_BEHIND || (stray > most && other_is_down) {
+        let rules = terrain.pace.rules;
+        let most = terrain.pace.world(rules.max_stray);
+        let out_of_place = stray > most || self.shown.turned_from(clip.flat) > rules.max_turn;
+        let left_behind = terrain.pace.moving() && stray > most * LEFT_BEHIND;
+        if walks || left_behind || (out_of_place && other_is_down) {
             self.step = Some(Step::begin(self.shown, walks, terrain)?);
         }
         Ok(())

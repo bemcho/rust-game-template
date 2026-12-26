@@ -1,7 +1,7 @@
 use super::*;
 use crate::{FootCycle, Stance, WalkState};
 use bevy::ecs::system::SystemState;
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
 const SPEED: f32 = 0.37;
 const CYCLE: f32 = 0.74;
@@ -126,6 +126,19 @@ impl Walker {
             .unwrap();
         self.play_clip(&frame);
         self.correct(&frame, ground)
+    }
+
+    /// The body stands where it is and faces `yaw`, on a clip that stands.
+    fn face(&mut self, yaw: f32) -> Picture {
+        let mut model = self.world.get_mut::<Transform>(self.rig.model).unwrap();
+        model.rotation = Quat::from_rotation_y(yaw);
+        let forward = [yaw.sin(), yaw.cos()];
+        let frame = self
+            .walk
+            .advance(&self.rules, FootCycle::Planted, [0.0; 2], forward, self.dt)
+            .unwrap();
+        self.play_clip(&frame);
+        self.correct(&frame, level)
     }
 
     fn play_clip(&mut self, frame: &WalkFrame) {
@@ -383,6 +396,42 @@ fn the_knees_bend_forward_and_never_flip() {
                     "the knee bends to {bend}"
                 );
                 assert!(bend.dot(last.replace(bend).unwrap_or(bend)) > 0.98);
+            }
+        }
+    }
+}
+
+fn assert_holds_still(walker: &Walker, last: &Picture, now: &Picture) {
+    for side in [0, 1] {
+        if last.planted[side] && now.planted[side] {
+            let [from, to] = [last, now].map(|picture| picture.legs[side].foot);
+            let slid = walker.metres(from.translation.distance(to.translation));
+            assert!(slid < 0.001, "foot {side} slid {slid} m");
+            let swivelled = from.rotation.angle_between(to.rotation);
+            assert!(swivelled < 0.01, "foot {side} swivelled {swivelled} rad");
+        }
+    }
+}
+
+#[test]
+fn a_standing_body_that_turns_steps_round_one_foot_at_a_time() {
+    for (scale, hz) in RUNS {
+        for yaw in [FRAC_PI_4, PI] {
+            let mut walker = Walker::new(scale, hz);
+            let mut last = walker.face(0.0);
+            for _ in 0..2 * hz {
+                let now = walker.face(yaw);
+                assert!(now.planted[0] || now.planted[1], "both feet are up");
+                assert_holds_still(&walker, &last, &now);
+                last = now;
+            }
+            assert_eq!(last.planted, [true; 2]);
+            for (leg, clip) in last.legs.iter().zip(last.clip) {
+                let ahead = (leg.foot.rotation * Vec3::Z).xz();
+                let off = ahead.angle_to(Vec2::new(yaw.sin(), yaw.cos())).abs();
+                assert!(off <= walker.rules.max_turn, "{off} rad off {yaw}");
+                let stray = walker.metres(leg.foot.translation.xz().distance(clip.xz()));
+                assert!(stray <= walker.rules.max_stray, "{stray} m from the clip");
             }
         }
     }

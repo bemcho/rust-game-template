@@ -33,6 +33,8 @@ pub struct WalkRules {
     pub step_reach: f32,
     /// A planted foot further than this from where the clip has it steps over to it.
     pub max_stray: f32,
+    /// A planted foot turned further than this from where the clip has it steps round.
+    pub max_turn: f32,
     /// How long such a step takes. A step of the walk itself follows the distance walked.
     pub step_seconds: f32,
     pub pelvis_speed: f32,
@@ -60,6 +62,7 @@ impl Default for WalkRules {
             max_step: 0.40,
             step_reach: 0.50,
             max_stray: 0.15,
+            max_turn: 0.44,
             step_seconds: 0.40,
             pelvis_speed: 0.60,
             bob: 0.012,
@@ -91,6 +94,7 @@ impl WalkRules {
             self.max_sink,
             self.max_step,
             self.max_stray,
+            self.max_turn,
             self.max_lean,
             self.bob,
             self.sway,
