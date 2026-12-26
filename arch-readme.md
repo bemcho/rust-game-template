@@ -183,9 +183,12 @@ The doc comments there are the reference; this is the map.
   clear first-person eye is lifted onto the roof. For the walking camera pass
   `|at| if under_cover(at) { None } else { map.height(at) }` to `Eye::position`.
   For the orbit rig set `view.clearance = Some(0.0)` (the default `None` never
-  lifts) and, in `OrbitCameraFloor`, write `view.floor` from
-  `map.height(view.eye().into()).unwrap_or(ground)`. The height includes the
-  map's clearance, so avoid adding it twice. Sampling and interpolation make this
+  lifts) and, in `OrbitCameraFloor`, set `view.floor` to
+  `map.height(view.eye().into()).map_or(low, |roof| roof.max(low))`, where `low`
+  is the ground there plus a small gap for the near plane: beside a house the
+  map falls far below the ground. The walking `floor` needs the same when the
+  swept geometry holds no ground. The height includes the map's clearance, so
+  avoid adding it twice. Sampling and interpolation make this
   an approximate overhead floor. Use a sphere sweep for close walls.
 - By default left-drag rotates, middle or Shift+left drag pans, the wheel
   zooms. With `turn_keys` (off by default, so a game can keep WASD) A and D

@@ -44,7 +44,7 @@ impl std::fmt::Display for FanError {
             Self::Rules => f.write_str(
                 "label distances must be finite and nonnegative, with a step of at least one pixel",
             ),
-            Self::Area => f.write_str("label area needs finite bounds and a nonempty view"),
+            Self::Area => f.write_str("label area needs finite bounds"),
             Self::Label(index) => write!(
                 f,
                 "label {index} needs a finite anchor and positive finite size"
@@ -87,7 +87,7 @@ impl Placed {
 }
 
 /// Places every label, one entry per label in input order. `None` when the anchor lies outside
-/// `area.view`, or when no sampled spot fits. The labels nearest
+/// `area.view` (all of them in an empty view), or when no sampled spot fits. The labels nearest
 /// the mean visible anchor go first. Ties keep input order. Feed each result
 /// back as `last` on the next frame to avoid jumping during small camera moves.
 pub fn fan(
@@ -109,7 +109,7 @@ pub fn fan(
         return Err(FanError::Rules);
     }
     let finite = |rect: &Rect| rect.min.is_finite() && rect.max.is_finite();
-    if area.view.is_empty() || !finite(&area.view) || !area.blocked.iter().all(finite) {
+    if !finite(&area.view) || !area.blocked.iter().all(finite) {
         return Err(FanError::Area);
     }
     if let Some(i) = labels
@@ -117,6 +117,10 @@ pub fn fan(
         .position(|l| !l.anchor.is_finite() || !l.size.is_finite() || l.size.min_element() <= 0.0)
     {
         return Err(FanError::Label(i));
+    }
+    // A minimised window has an empty view.
+    if area.view.is_empty() {
+        return Ok(vec![None; labels.len()]);
     }
     let free = shrink(area.view, rules.edge_margin_px);
     let middle = middle_of(labels, area.view);
@@ -349,6 +353,23 @@ mod tests {
             );
             assert!((label.anchor + spots[i].offset).distance(chip.center()) < 1e-3);
         }
+    }
+
+    #[test]
+    fn a_minimised_window_shows_no_label_and_is_no_error() {
+        let label = FanLabel {
+            anchor: Vec2::ZERO,
+            size: Vec2::new(80.0, 20.0),
+            last: None,
+        };
+        let minimised = FanArea {
+            view: Rect::from_corners(Vec2::ZERO, Vec2::ZERO),
+            blocked: Vec::new(),
+        };
+        assert_eq!(
+            fan(&[label], &minimised, FanRules::default()),
+            Ok(vec![None])
+        );
     }
 
     #[test]
