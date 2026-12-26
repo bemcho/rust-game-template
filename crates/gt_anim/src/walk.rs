@@ -292,6 +292,12 @@ fn swing(stance: Stance, rules: &WalkRules, lifted: f32, walked: f32, backward: 
     }
 }
 
+/// The distance from the thigh to the ankle, squared, of a leg of two `lengths` whose knee
+/// is flexed by `flexion`.
+pub(crate) fn span_sq([a, b]: [f32; 2], flexion: f32) -> f32 {
+    a * a + b * b + 2.0 * a * b * flexion.cos()
+}
+
 /// The vertical interval for the common pelvis offset, given the foot's
 /// horizontal distance squared and height relative to its thigh.
 pub(crate) fn hip_interval(
@@ -301,7 +307,7 @@ pub(crate) fn hip_interval(
     range: [f32; 2],
 ) -> Result<[f32; 2], WalkError> {
     let [a, b] = lengths;
-    let vertical_sq = |angle: f32| a * a + b * b + 2.0 * a * b * angle.cos() - horizontal_sq;
+    let vertical_sq = |angle: f32| span_sq(lengths, angle) - horizontal_sq;
     let top = vertical_sq(range[0]);
     if !top.is_finite() || top < 0.0 || a <= 0.0 || b <= 0.0 {
         return Err(WalkError::Unreachable);

@@ -6,7 +6,8 @@ use super::{
 };
 use crate::{
     BoneRole, LegBones, RoleNames, WalkError, WalkFrame, WalkRules, aim_end, bind_legs, posed_bone,
-    turn_joints, walk::hip_interval,
+    turn_joints,
+    walk::{hip_interval, span_sq},
 };
 use bevy::prelude::*;
 
@@ -101,10 +102,22 @@ impl Chain {
         shift: Vec3,
         knee: [f32; 2],
     ) -> Result<[f32; 2], WalkError> {
+        let reach = ankle - self.thigh.translation - shift;
+        hip_interval(self.lengths(), reach.xz().length_squared(), reach.y, knee)
+    }
+
+    fn lengths(&self) -> [f32; 2] {
         let [thigh, shin, foot] = self.joints();
-        let reach = ankle - thigh - shift;
-        let lengths = [thigh.distance(shin), shin.distance(foot)];
-        hip_interval(lengths, reach.xz().length_squared(), reach.y, knee)
+        [thigh.distance(shin), shin.distance(foot)]
+    }
+
+    /// `target` with its ankle where the leg reaches it from the moved hips with the knee
+    /// in its range.
+    fn within_reach(&self, target: Footing, shift: Vec3, knee: [f32; 2]) -> Footing {
+        let [farthest, nearest] = knee.map(|flexion| span_sq(self.lengths(), flexion).sqrt());
+        let hip = self.thigh.translation + shift;
+        let ankle = hip + (target.ankle - hip).clamp_length(nearest, farthest);
+        Footing { ankle, ..target }
     }
 }
 
@@ -205,7 +218,7 @@ impl WalkRig {
             let bones = pose_leg(
                 self.legs[i],
                 chain,
-                foot.shown,
+                chain.within_reach(foot.shown, shift, rules.knee_range),
                 shift,
                 placement.forward,
                 locals,
@@ -246,7 +259,7 @@ impl WalkRig {
     }
 
     /// The common move of the hips and both thighs. The hips come down with the lower
-    /// foothold and ease back, but never leave the interval both legs can reach.
+    /// foothold and ease back, but never leave the heights the legs allow.
     fn hip_shift(
         &self,
         pace: &Pace,
@@ -258,18 +271,12 @@ impl WalkRig {
         let Pace { rules, frame, .. } = pace;
         let scale = rules.units_per_metre;
         let sway = placement.left * (frame.sway * scale);
-        let mut low = -rules.max_sink * scale;
-        let mut high = rules.max_step * scale;
-        let mut lowest = 0.0_f32;
-        for ((chain, foot), leg) in chains.iter().zip(feet).zip(&self.legs) {
-            let [bottom, top] = chain.hip_interval(foot.shown.ankle, sway, rules.knee_range)?;
-            low = low.max(bottom);
-            high = high.min(top);
-            lowest = lowest.min(foot.foothold() - leg.sole - placement.origin.y);
-        }
-        if low > high {
-            return Err(WalkError::Unreachable);
-        }
+        let [low, high] = hip_limits(rules, sway, chains, feet)?;
+        let lowest = feet
+            .iter()
+            .zip(&self.legs)
+            .map(|(foot, leg)| foot.foothold() - leg.sole - placement.origin.y)
+            .fold(0.0, f32::min);
         let wanted = frame.bob * scale + lowest.max(-rules.max_sink * scale);
         let step = rules.pelvis_speed * scale * frame.dt;
         let eased = self.height.map_or(wanted, |y| {
@@ -302,6 +309,39 @@ impl WalkRig {
             turned(arm_right, arm.inverse())?,
         ])
     }
+}
+
+/// The heights, over the clip's, that the hips can have. The standing feet set them. A
+/// stepping foot narrows them as far as that allows, and falls short of its target rather
+/// than move a standing one.
+fn hip_limits(
+    rules: &WalkRules,
+    sway: Vec3,
+    chains: &[Chain; 2],
+    feet: &[Foot; 2],
+) -> Result<[f32; 2], WalkError> {
+    let scale = rules.units_per_metre;
+    let interval = |(chain, foot): (&Chain, &Foot)| {
+        chain.hip_interval(foot.shown.ankle, sway, rules.knee_range)
+    };
+    let legs = move || chains.iter().zip(feet);
+    let mut low = -rules.max_sink * scale;
+    let mut high = rules.max_step * scale;
+    for standing in legs().filter(|(_, foot)| foot.is_down()) {
+        let [bottom, top] = interval(standing)?;
+        low = low.max(bottom);
+        high = high.min(top);
+    }
+    if low > high {
+        return Err(WalkError::Unreachable);
+    }
+    // A stepping foot that no height reaches has nothing to add.
+    let stepping = legs().filter(|(_, foot)| !foot.is_down());
+    for [bottom, top] in stepping.filter_map(|leg| interval(leg).ok()) {
+        high = top.clamp(low, high);
+        low = bottom.clamp(low, high);
+    }
+    Ok([low, high])
 }
 
 fn pose_leg(

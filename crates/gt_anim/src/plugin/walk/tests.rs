@@ -142,7 +142,7 @@ impl Walker {
     }
 
     fn play_clip(&mut self, frame: &WalkFrame) {
-        let most = (CYCLE / 4.0 / LEG).asin() * frame.weight;
+        let most = (self.rules.cycle_metres / 4.0 / LEG).asin() * frame.weight;
         let angle = (TAU * frame.phase).sin() * most;
         for (leg, angle) in self.rig.legs.into_iter().zip([-angle, angle]) {
             let mut thigh = self.world.get_mut::<Transform>(leg.thigh).unwrap();
@@ -324,8 +324,7 @@ fn hold_still(scale: f32, ground: impl Fn(Vec2) -> Ground) {
             let sole = walker.sole(side, leg.foot);
             assert!(walker.metres((sole.y - ground(sole.xz()).height).abs()) < 0.005);
             assert!(walker.metres(ankle.distance(*anchors[side].get_or_insert(ankle))) < 0.001);
-            let [thigh, knee, _] = leg.joints();
-            let angle = (knee - thigh).angle_between(ankle - knee);
+            let angle = flexion(*leg);
             let [min, max] = walker.rules.knee_range;
             assert!(angle >= min - 0.001 && angle <= max + 0.001);
         }
@@ -435,4 +434,58 @@ fn a_standing_body_that_turns_steps_round_one_foot_at_a_time() {
             }
         }
     }
+}
+
+/// Flexion from a straight knee.
+fn flexion(leg: Chain) -> f32 {
+    let [thigh, knee, ankle] = leg.joints();
+    (knee - thigh).angle_between(ankle - knee)
+}
+
+/// The default stride at walking speeds. A pose that the rig cannot reach panics.
+#[test]
+fn a_walk_at_the_default_stride_keeps_its_standing_feet_on_stairs_and_slopes() {
+    let steep = 30.0_f32.to_radians().tan();
+    for (scale, hz) in RUNS {
+        for speed in [0.9, 1.15, 1.4] {
+            let grounds: [Box<dyn Fn(Vec2) -> Ground>; 4] = [
+                Box::new(stairs(0.17, scale)),
+                Box::new(stairs(-0.17, scale)),
+                Box::new(slope(Vec2::Y * steep)),
+                Box::new(slope(Vec2::NEG_Y * steep)),
+            ];
+            for ground in grounds {
+                walk_at_the_default_stride(Walker::new(scale, hz), speed, &ground);
+            }
+        }
+    }
+}
+
+fn walk_at_the_default_stride(mut walker: Walker, speed: f32, ground: &dyn Fn(Vec2) -> Ground) {
+    walker.rules.cycle_metres = WalkRules::default().cycle_metres;
+    let [min, max] = walker.rules.knee_range;
+    let ticks = (6.0 / walker.dt) as u32;
+    let mut last: Option<Picture> = None;
+    let mut stood = 0;
+    for _ in 0..ticks {
+        let now = walker.advance(STRIDE, speed, ground);
+        for (side, leg) in now.legs.into_iter().enumerate() {
+            let bend = flexion(leg);
+            assert!(bend > min - 0.001 && bend < max + 0.001, "knee at {bend}");
+            let ankle = leg.foot.translation;
+            let sole = walker.sole(side, leg.foot);
+            let gap = walker.metres(sole.y - ground(ankle.xz()).height);
+            assert!(gap > -0.01, "foot {side} {gap} m in the ground");
+            if now.planted[side] {
+                stood += 1;
+                let gap = walker.metres(sole.y - ground(sole.xz()).height);
+                assert!(gap.abs() < 0.005, "foot {side} stands {gap} m off");
+            }
+        }
+        if let Some(last) = &last {
+            assert_holds_still(&walker, last, &now);
+        }
+        last = Some(now);
+    }
+    assert!(stood > ticks / 2, "{stood} of {ticks}");
 }
