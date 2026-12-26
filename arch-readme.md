@@ -1966,6 +1966,7 @@ whose types do not mix.
 |---|---|
 | Roles | `BoneRole` (14 roles; `ALL`, `COUNT`, `mirror`), `RoleNames` (`new`, `name`, `role`) |
 | Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
+| Walking | `WalkState::advance`, `WalkRules`, `WalkFrame`, `WalkRig::{bind, pose, reset}`, `Ground`, `WalkError` |
 | Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
 | Unseen rigs | `UnseenRigPlugin`, `UnseenRigSystems::{Note, Freeze}`, `SeenRigs` (`is_seen`, `mark_seen`, `is_known`), `UnseenRig` (`graph`), the systems `note_seen_rigs` and `freeze_unseen_rigs` |
 | Overlay | `RolePose` (`STILL`, `role`), `OverlayRig` (`new`), `RoleBone` (`role`, `body`, `is_held`), `tag_role_bones` with `OverlayTree`, `OverlayPlugin`, `OverlaySystems::{Capture, Lay}`, the systems `capture_held`, `lay_roots`, `lay_bones`, and the maths `posed_root`, `posed_bone` |
@@ -1994,6 +1995,25 @@ whose types do not mix.
   hips and both legs by `RoleNames` at scene readiness, before any clip has posed
   the rig, and measures each ankle's height over the sole (it refuses a leg whose
   sole is not within `max_sole`).
+- **Walking over a clip.** Bind a Y-up, +Z-facing model at rest with
+  `WalkRig::bind`, the same arguments as `bind_legs`. Supply hips, both legs,
+  both upper arms and a chest or spine. Set `WalkRules::units_per_metre` to the
+  world's scale and `cycle_metres` to the distance covered by two steps.
+  Call `WalkState::advance(&rules, cycle, delta_xz, forward_xz, seconds)` once
+  before animation, using accepted world movement. Keep the stride cycle through
+  the stop with zero movement so the weight eases out. Seek the walk clip by
+  `phase` and give idle the complement of `weight`.
+  After animation, call `rig.pose(&rules, &frame, &helper, &locals, ground)`
+  with a fresh clip pose. The callback takes world XZ and returns
+  `Option<Ground>` with world height and an upward normal. Select a walkable
+  tread or platform in the game. Apply all ten returned local transforms with a
+  separate mutable query (use a `ParamSet`) before propagation. Freeze the result
+  on pause. Skip the layer in flight and reset contacts on ownership changes or
+  teleports. On `WalkError` the caller can keep the clip and reset stale locks.
+  Full contact holds the world landing and yaw on static ground. The ankle
+  follows one support sample, so the game must account for toe clearance at
+  edges. Both knees constrain the same pelvis height. Impossible reaches return
+  an error. Tune `ankle_width`, `narrowing` and `flexion` per clip.
 - **Unseen rigs.** Bevy evaluates every bone of every rig each frame, seen or
   not. In `PostUpdate`, after the camera and light visibility checks (a rig whose
   shadow is seen counts as seen), `Note` records which players have a skinned mesh

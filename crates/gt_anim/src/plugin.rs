@@ -3,6 +3,7 @@
 mod legs;
 mod overlay;
 mod rigs;
+mod walk;
 
 pub use legs::{LegBones, aim_end, bind_legs, solve_leg, solve_two_link, turn_joints};
 pub use overlay::{
@@ -12,3 +13,5 @@ pub use overlay::{
 pub use rigs::{
     SeenRigs, UnseenRig, UnseenRigPlugin, UnseenRigSystems, freeze_unseen_rigs, note_seen_rigs,
 };
+
+pub use walk::{Ground, WalkRig};
