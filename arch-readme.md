@@ -1808,8 +1808,9 @@ hidden. The node ignores picking and carries `KeepClear` for `KeepClearPlugin`.
 |---|---|
 | Data | `RagdollBody { bones, parts, contacts, brace, face_up, face_down }` with `RagdollPart`, `PartShape`, `JointLimit`, `PartKind`, `ContactSample`, `GetUpKey`; `humanoid()`, `is_valid()`, `layers(part)` |
 | Rules | `RagdollRules` (density, inertia, damping, sleep, contact, the hit's bounds), `RestRules`; the defaults suit a human |
-| Body (no plugin) | `Ragdoll`: `resolve`, `body`, `rules`, `bodies`, `metrics`, `set_metrics`; pose: `bind_pose`, `current_pose`, `brace_pose`, `write_pose`; fall: `activate`, `sample`, `measure_floor`, `hips`, `body_basis`, `speed`, `supported`, `rest_pose`, `rest_pose_change`, `rest_diagnostics`, `teardown`; rise: `recovery_pose`, `align_recovery_support`, `align_rise_to_ground`, `recovery_points`, `recovery_clearance`. `RagdollMetrics` |
-| Rest | `RestWindow`: `new(rules)`, `observe`, `elapsed`, `anchor` |
+| Body (no plugin) | `Ragdoll`: `resolve`, `body`, `rules`, `bodies`, `metrics`, `set_metrics`; pose: `bind_pose`, `current_pose`, `brace_pose`, `write_pose`; fall: `activate`, `sample`, `measure_floor`, `hips`, `body_basis`, `speed`, `supported`, `rest_pose`, `rest_pose_change`, `rest_diagnostics`, `teardown`; rise: `recovery_pose`, `align_recovery_support`, `align_rise_to_ground`, `recovery_points`, `recovery_clearance`, `recovery_envelope`. `RagdollMetrics` |
+| Response | `RagdollBody::compact_humanoid`, `Ragdoll::{resolve_scaled, push, advance_catch, limit_handover, begin_rise}`, `Push`, `CatchStep`, `ResponseRules`, `ResponseError`, `Rise::sample`, `RiseStep`, `Envelope` |
+| Rest | `RestRules::scaled`, `RestWindow` with `new(rules)`, `observe`, `write_pose`, `elapsed`, `anchor` |
 | Get-up | `getup_facing(basis)`: face up or down, and the yaw to stand at |
 | Flags | none |
 
@@ -1823,14 +1824,14 @@ index, so two ragdolls physical at once partly pass through each other.
 
 - A model whose descendants carry the body's bone names, resolved while it is
   still in bind pose: the joint axes are measured from it.
-- Avian's `PhysicsPlugins` in the schedule it wants, at a fixed rate (Roadside:
-  `FixedPostUpdate`, 120 Hz, 6 substeps).
+- Avian's `PhysicsPlugins` in the schedule it wants, at a fixed rate
+  such as `FixedPostUpdate` at 120 Hz with 6 substeps.
 - Its world's colliders on membership bit 0, with filters that include the parts'
   bits (1 to the number of parts): Avian needs each side to accept the other, or
   the parts fall through. Avian's default layers do both.
 - Its ground as height functions, for `measure_floor` and `align_rise_to_ground`.
 
-**The lifecycle, Roadside's recipe.** The crate has no system: the game decides
+**The lifecycle.** The crate has no system: the game decides
 who falls and stands.
 
 1. Bind (`Ragdoll::resolve`) when the character's scene is ready.
@@ -1848,15 +1849,63 @@ who falls and stands.
    of `body_basis`; then `write_pose(1.0)` onto the moved root, keep
    `current_pose` as the start of the rise, and `teardown`.
 9. Each frame step the rise in samples of 1/120 s (at most 0.25 s):
-   `recovery_pose`, `align_rise_to_ground`, then check `recovery_points` and
-   `recovery_clearance` against solids.
+   `recovery_pose`, `align_rise_to_ground`, then check the bars of
+   `recovery_envelope` against solids, the ground left out.
 10. A blocked sample restores the last clear pose and calls `activate` with no
     velocity.
 11. At the end restore the idle and resume the clips.
 
+**Optional hit and recovery helpers**
+
+- `compact_humanoid()` needs 16 named joints under the character's own entity, the
+  animated `Root` included. It assumes metre-sized model coordinates, +Y up, +Z forward and hanging limbs with
+  identity bind rotations. `resolve_scaled` fits limb
+  lengths and foot samples to the bind pose, which must stand on the plane
+  through that entity: a foot below it is `FootBelowRoot`, and a foot that hangs
+  from no leg, however deep, is `UnfittedFoot`. Check the limb radii and the torso
+  and head sizes against the skin. Use
+  `Ragdoll::resolve_scaled(world, root, body, rules, units_per_metre)` and
+  `RestRules::scaled(units_per_metre)` to convert SI tuning. Scale the model,
+  gravity, world colliders, hit velocity and movement in the game. Keep model
+  scale distinct from units per metre when a mesh also needs resizing.
+- After animation call `push(world, contact, delta_velocity, response_rules)`.
+  On `Push::Catch`, keep the clip and call `advance_catch(world, dt)` over a
+  fresh pose each frame until `CatchStep::finished`. Pass its displacement
+  through the movement controller. One isolated joint simulates the nearest
+  non-pelvis segment. It contributes rotation alongside a protective brace,
+  with no scenery contacts or competing root motion. A second light push
+  during a catch returns `AlreadyActive`. On a body that is already physical,
+  `push` applies one more bounded hit, wakes it and returns `Push::Struck`. On `Push::Fall`, use step 3 above.
+  Both `activate` and `teardown` clean up a catch. Represent stairs with
+  individual solid treads so the physical body can hit each one.
+- Keep a fresh `RestWindow` for each fall. Its `write_pose` can replace step 6
+  and holds a single world pose once the body settles. Continue observing
+  support and motion. For a transfer on an unchanged root, save `current_pose`
+  before the write and call `limit_handover(world, &previous, &rules)` after it.
+  It shortens the blend until every joint origin moves within the configured
+  distance. It never limits solver velocities.
+- For a bounded rise, use the same held pose writer after moving the root
+  in step 8. Capture `begin_rise(world, basis, idle, rules)` before teardown.
+  Call `Rise::sample(&rig, world, fraction, height_at, clear)` once per display
+  frame. It asks `clear(world, &Envelope)` about each bar of every pose shown;
+  leave the ground out of it. Repeat the fraction on `RiseStep::Approaching` and
+  go on after `Reached`. On `Blocked` the pose from before the call is back: call
+  `activate` with no velocity. That pose was clear when an earlier sample showed
+  it; the one before the first sample was never asked about.
+  `recovery_clearance` has gaps on long limbs, `recovery_envelope` has none: it
+  covers a box with four bars along its bone, which reach past the box's faces
+  (on the compact body by up to 5 cm in front and behind, 2 cm at the sides and
+  10 cm at the ends). A side start rolls onto the belly first. Resume
+  clips only after `Reached` at fraction 1.
+- A hard landing can press a part about 4 cm into a solid for under 0.1 s, at
+  120 Hz with 6 substeps; `measure_floor` reports it for the ground it is given.
+  Slower ticks or thin solids are riskier, since the parts have no swept
+  collision detection (reasoned, not measured).
+
 **Avian.** One Avian in the workspace, default features off; the crate takes
 `3d`, `parry-f32` and `xpbd_joints`. A game pins the same Avian, or it builds two
-whose types do not mix.
+whose types do not mix. `sleep_linear` holds under any `PhysicsLengthUnit`:
+`activate` divides by it what Avian multiplies.
 
 ### `gt_stream`: big models on the GPU within the VRAM budget
 
@@ -2004,6 +2053,7 @@ whose types do not mix.
 |---|---|
 | Roles | `BoneRole` (14 roles; `ALL`, `COUNT`, `mirror`), `RoleNames` (`new`, `name`, `role`) |
 | Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
+| Walking | `WalkState::advance`, `WalkRules`, `WalkFrame`, `WalkRig::{bind, pose, planted, reset}`, `Ground`, `WalkError` |
 | Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
 | Unseen rigs | `UnseenRigPlugin`, `UnseenRigSystems::{Note, Freeze}`, `SeenRigs` (`is_seen`, `mark_seen`, `is_known`), `UnseenRig` (`graph`), the systems `note_seen_rigs` and `freeze_unseen_rigs` |
 | Overlay | `RolePose` (`STILL`, `role`), `OverlayRig` (`new`), `RoleBone` (`role`, `body`, `is_held`), `tag_role_bones` with `OverlayTree`, `OverlayPlugin`, `OverlaySystems::{Capture, Lay}`, the systems `capture_held`, `lay_roots`, `lay_bones`, and the maths `posed_root`, `posed_bone` |
@@ -2032,6 +2082,36 @@ whose types do not mix.
   hips and both legs by `RoleNames` at scene readiness, before any clip has posed
   the rig, and measures each ankle's height over the sole (it refuses a leg whose
   sole is not within `max_sole`).
+- **Walking over a clip.** Bind a Y-up, +Z-facing model at rest with
+  `WalkRig::bind`, the same arguments as `bind_legs`. Supply hips, both legs,
+  both upper arms and a chest or spine. Set `WalkRules::units_per_metre` to the
+  world's scale and `cycle_metres` to the distance covered by two steps.
+  Call `WalkState::advance(&rules, cycle, delta_xz, forward_xz, seconds)` once
+  before animation, using accepted world movement. Keep the stride cycle through
+  the stop with zero movement so the weight eases out. A stop counts only after
+  0.1 s without movement, so a body moved less often than it is drawn walks on.
+  Seek the walk clip by
+  `phase` and give idle the complement of `weight`.
+  After animation, call `rig.pose(&rules, &frame, &helper, &locals, ground)`
+  with a fresh clip pose. The callback takes world XZ and returns
+  `Option<Ground>` with world height and an upward normal. Select a walkable
+  tread or platform in the game. Apply all ten returned local transforms with a
+  separate mutable query (use a `ParamSet`) before propagation. Freeze the result
+  on pause. Skip the layer in flight and reset contacts on ownership changes or
+  teleports. On `WalkError` the caller can keep the clip and reset stale locks.
+  A foot stands where it landed or takes a step: up, over to its landing, down.
+  It clears steps up to `max_step`, looking `step_reach` along the travel, so the
+  ground callback is also sampled around a stepping foot: 24 more calls each, and
+  48 on a frame where its step starts or its landing is chosen. `None` among these
+  samples is skipped; no ground under the foot itself is `InvalidGround`. A planted
+  foot more than `max_stray` from the clip's, or turned more than `max_turn` from
+  it, steps over to it in `step_seconds`, one foot at a time unless a body under
+  way is leaving it behind, so a body that turns on the spot steps round. `planted()`
+  tells which feet stand. A walk starts at the phase where one foot passes the
+  other. Knees bend toward the model's +Z. The standing feet set the heights the
+  pelvis can have; a stepping foot narrows them as far as it can and then falls
+  short of its target by a few centimetres. `Unreachable` means that no height
+  serves the standing feet. Tune `ankle_width`, `narrowing` and `flexion` per clip.
 - **Unseen rigs.** Bevy evaluates every bone of every rig each frame, seen or
   not. In `PostUpdate`, after the camera and light visibility checks (a rig whose
   shadow is seen counts as seen), `Note` records which players have a skinned mesh

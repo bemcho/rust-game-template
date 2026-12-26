@@ -110,6 +110,92 @@ impl RestRules {
     }
 }
 
+/// Catch a light push in animation, surrender to physics for a harder one.
+/// Distances and speeds in metres and seconds, before world scaling.
+#[derive(Clone, Copy, Debug)]
+pub struct ResponseRules {
+    pub fall_speed: f32,
+    pub catch_seconds: f32,
+    pub catch_step: f32,
+    pub max_blend: f32,
+    pub max_ground_fit: f32,
+    pub max_joint_step: f32,
+    pub settle_seconds: f32,
+    /// Absolute vertical component of the chest normal below which to roll first.
+    pub side_threshold: f32,
+    pub roll_fraction: f32,
+}
+
+impl Default for ResponseRules {
+    fn default() -> Self {
+        Self {
+            fall_speed: 1.6,
+            catch_seconds: 0.52,
+            catch_step: 0.28,
+            max_blend: 0.72,
+            max_ground_fit: 0.18,
+            max_joint_step: 0.03,
+            settle_seconds: 0.3,
+            side_threshold: 0.5,
+            roll_fraction: 0.2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResponseError {
+    InvalidInput,
+    MissingBone,
+    InvalidBody,
+    AlreadyActive,
+    MissingBody,
+    InvalidPose,
+    InvalidGround,
+    /// A foot of the body hangs from no leg, so no leg can be fitted to the ground.
+    UnfittedFoot,
+    /// A foot of the bind pose is below the plane through the character root.
+    FootBelowRoot,
+}
+
+impl ResponseRules {
+    pub(crate) fn validate(&self) -> Result<(), ResponseError> {
+        if [
+            self.fall_speed,
+            self.catch_seconds,
+            self.max_ground_fit,
+            self.max_joint_step,
+            self.settle_seconds,
+        ]
+        .into_iter()
+        .all(|v| v.is_finite() && v > 0.0)
+            && self.catch_step.is_finite()
+            && (0.0..1.0).contains(&self.side_threshold)
+            && self.roll_fraction > 0.0
+            && self.roll_fraction < 1.0
+            && self.catch_step >= 0.0
+            && (0.0..=1.0).contains(&self.max_blend)
+        {
+            Ok(())
+        } else {
+            Err(ResponseError::InvalidInput)
+        }
+    }
+}
+
+impl RestRules {
+    pub fn scaled(self, units_per_metre: f32) -> Result<Self, ResponseError> {
+        if !units_per_metre.is_finite() || units_per_metre <= 0.0 {
+            return Err(ResponseError::InvalidInput);
+        }
+        Ok(Self {
+            max_linear: self.max_linear * units_per_metre,
+            max_limb_drift: self.max_limb_drift * units_per_metre,
+            max_core_drift: self.max_core_drift * units_per_metre,
+            ..self
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

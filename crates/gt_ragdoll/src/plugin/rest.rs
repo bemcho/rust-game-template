@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use super::rig::Ragdoll;
-use crate::rules::RestRules;
+use crate::rules::{ResponseError, ResponseRules, RestRules};
 
 /// Rest measured over a window: each sample must be supported and slow, and no part may
 /// drift from where it was when the window opened. Moving resets it.
@@ -16,6 +16,7 @@ pub struct RestWindow {
     rules: RestRules,
     elapsed: f32,
     anchor: Vec<(Vec3, Quat)>,
+    held: Vec<(Vec3, Quat)>,
 }
 
 impl RestWindow {
@@ -42,8 +43,33 @@ impl RestWindow {
         } else {
             self.elapsed = 0.0;
             self.anchor.clear();
+            self.held.clear();
             false
         }
+    }
+
+    /// Draw one sampled pose until supported rest breaks. Keep observing the
+    /// solver each tick even when the displayed body is held. Returns true on hold.
+    pub fn write_pose(
+        &mut self,
+        rig: &Ragdoll,
+        world: &mut World,
+        alpha: f32,
+        rules: &ResponseRules,
+    ) -> Result<bool, ResponseError> {
+        rules.validate()?;
+        if rig.bodies.is_empty() || (!self.held.is_empty() && self.held.len() != rig.bodies.len()) {
+            return Err(ResponseError::MissingBody);
+        }
+        if self.elapsed < rules.settle_seconds {
+            rig.write_pose(world, alpha);
+            return Ok(false);
+        }
+        if self.held.is_empty() {
+            self.held = rig.rest_pose();
+        }
+        rig.write_samples(world, self.held.iter().copied());
+        Ok(true)
     }
 
     /// Seconds at rest so far.

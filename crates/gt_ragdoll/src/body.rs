@@ -255,6 +255,117 @@ impl RagdollBody {
         }
     }
 
+    /// Sixteen named joints, Y up, Z forward, limbs down at rest, for a 1.75 m model in
+    /// metres. The character root is an entity above the joint `Root`: a walk moves that
+    /// joint, so the rise has to bring it back to the idle with the others.
+    /// `Ragdoll::resolve_scaled` fits the limbs and feet to the model's bind pose.
+    pub fn compact_humanoid() -> Self {
+        use PartKind::{Arm, Head, Leg, Torso};
+        let bones = [
+            "Hips",
+            "Spine",
+            "Head",
+            "Arm.L",
+            "Forearm.L",
+            "Hand.L",
+            "Arm.R",
+            "Forearm.R",
+            "Hand.R",
+            "Thigh.L",
+            "Shin.L",
+            "Foot.L",
+            "Thigh.R",
+            "Shin.R",
+            "Foot.R",
+            "Root",
+        ];
+        let mut parts = vec![
+            cuboid(0, None, 0.0, [0.30, 0.20, 0.21], ball(0.0, 0.0), Torso),
+            cuboid(
+                1,
+                Some(0),
+                0.15,
+                [0.35, 0.38, 0.22],
+                ball(0.65, 0.45),
+                Torso,
+            ),
+            RagdollPart {
+                bone: 2,
+                parent: Some(1),
+                center: [0.0, 0.07, 0.0],
+                shape: PartShape::Sphere { radius: 0.115 },
+                limit: ball(0.65, 0.45),
+                kind: Head,
+            },
+        ];
+        let mut contacts = Vec::new();
+        for (bone, parent, lengths, radii, limit, kind) in [
+            (3, 1, [0.30, 0.32], [0.06, 0.05], ball(1.3, 0.65), Arm),
+            (6, 1, [0.30, 0.32], [0.06, 0.05], ball(1.3, 0.65), Arm),
+            (9, 0, [0.45, 0.53], [0.085, 0.065], ball(1.2, 0.45), Leg),
+            (12, 0, [0.45, 0.53], [0.085, 0.065], ball(1.2, 0.45), Leg),
+        ] {
+            let proximal = parts.len();
+            let leg = kind == Leg;
+            let distal = if leg {
+                hinge(-0.05, 2.1)
+            } else {
+                hinge(-2.0, 0.1)
+            };
+            for (i, p, joint) in [(0, parent, limit), (1, proximal, distal)] {
+                let mut part = limb(bone + i, p, lengths[i], radii[i], joint, kind);
+                part.center[1] *= -1.0;
+                parts.push(part);
+            }
+            contacts.push(ContactSample {
+                bone: bone + 2,
+                length: 0.0,
+                radius: if leg { 0.08 } else { 0.05 },
+                foot: leg,
+            });
+        }
+        let compact = |key: GetUpKey| {
+            let p = key.pitch;
+            GetUpKey {
+                at: key.at,
+                pitch: vec![
+                    p[0],
+                    p[1] + p[2],
+                    p[3] + p[4],
+                    p[6],
+                    p[7],
+                    p[8],
+                    p[10],
+                    p[11],
+                    p[12],
+                    p[13],
+                    p[14],
+                    p[15],
+                    p[16],
+                    p[17],
+                    p[18],
+                    0.0,
+                ],
+            }
+        };
+        let source = Self::humanoid();
+        Self {
+            bones: bones.map(String::from).to_vec(),
+            parts,
+            contacts,
+            brace: vec![
+                (1, 14.0),
+                (2, -8.0),
+                (3, -40.0),
+                (4, -55.0),
+                (6, -40.0),
+                (7, -55.0),
+            ],
+            face_up: source.face_up.into_iter().map(compact).collect(),
+            face_down: source.face_down.into_iter().map(compact).collect(),
+        }
+    }
+
     /// Part 0 is on bone 0 with no parent; every later part has an earlier parent; at most
     /// 31 parts; every bone index in range; every key has one pitch per bone; each get-up's
     /// `at`s rise strictly, inside 0..1 and not at its ends.
@@ -439,6 +550,16 @@ mod tests {
         }
         // The shared crouch.
         assert_eq!(body.face_up[2], body.face_down[2]);
+    }
+
+    #[test]
+    fn the_compact_humanoid_is_valid_and_carries_its_animated_root() {
+        let body = RagdollBody::compact_humanoid();
+        assert!(body.is_valid());
+        assert_eq!(body.bones.len(), 16);
+        assert_eq!(body.bones[0], "Hips");
+        assert_eq!(body.bones[15], "Root");
+        assert!(body.parts.iter().all(|part| part.bone != 15));
     }
 
     #[test]
