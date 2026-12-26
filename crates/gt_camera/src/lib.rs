@@ -11,8 +11,10 @@ mod view;
 
 pub use orbit::{Orbit, ZoomPitch};
 pub use pan::edge_direction;
+pub use plugin::{Crown, RoofError, RoofMap, RoofRules};
 pub use plugin::{
     DragPan, OrbitCamera, OrbitCameraAdjust, OrbitCameraFloor, OrbitCameraMouse, OrbitCameraPan,
     OrbitCameraPlace, OrbitCameraPlugin, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys,
 };
+pub use plugin::{Eye, EyeError, EyeRules};
 pub use view::{Lag, response};
