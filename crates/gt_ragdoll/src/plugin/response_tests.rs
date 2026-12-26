@@ -312,14 +312,51 @@ fn treads(world: &mut World, scale: f32) {
 #[test]
 fn a_moving_body_falls_down_treads_and_stays_supported() {
     // Just over the top tread, and with the soles 1 cm inside it.
-    for start in [0.52, 0.50] {
-        for scale in [1.0, 3.0] {
-            fall_down_treads(scale, start);
-        }
-    }
+    let falls: Vec<_> = [(0.52, 1.0), (0.52, 3.0), (0.50, 1.0), (0.50, 3.0)]
+        .map(|(start, scale)| (start, scale, fall_down_treads(scale, start)))
+        .into();
+    let shallow = |&(start, _, ref dips): &(f32, f32, Vec<Dip>)| {
+        let inside_at_first = (0.51 - start).max(0.0);
+        dips.iter().all(|dip| dip.depth < inside_at_first + 0.01)
+    };
+    assert!(falls.iter().all(shallow), "{falls:#?}");
 }
 
-fn fall_down_treads(scale: f32, start: f32) {
+/// A tick in which the lowest point of a part was more than 5 mm inside a tread.
+#[derive(Debug)]
+#[expect(dead_code, reason = "read in the message of a failed test")]
+struct Dip {
+    tick: i32,
+    part: usize,
+    depth: f32,
+    speed: Vec3,
+    at: Vec3,
+}
+
+fn dips(rig: &Ragdoll, world: &World, scale: f32, tick: i32) -> Vec<Dip> {
+    let graph = world.resource::<ContactGraph>();
+    let depth = |part| {
+        graph
+            .contact_pairs_with(part)
+            .flat_map(|pair| &pair.manifolds)
+            .flat_map(|manifold| &manifold.points)
+            .map(|point| point.penetration / scale)
+            .fold(0.0, f32::max)
+    };
+    rig.bodies()
+        .enumerate()
+        .map(|(part, body)| Dip {
+            tick,
+            part,
+            depth: depth(body),
+            speed: world.get::<LinearVelocity>(body).unwrap().0 / scale,
+            at: world.get::<Position>(body).unwrap().0 / scale,
+        })
+        .filter(|dip| dip.depth > 0.005)
+        .collect()
+}
+
+fn fall_down_treads(scale: f32, start: f32) -> Vec<Dip> {
     let mut app = physics_app();
     let world = app.world_mut();
     let gravity = 9.81 * scale;
@@ -342,7 +379,7 @@ fn fall_down_treads(scale: f32, start: f32) {
     let mut last_energy = energy(&rig, world, gravity);
     let mut rest = RestWindow::new(RestRules::default().scaled(scale).unwrap());
     let mut held = None;
-    let mut deepest = 0.0_f32;
+    let mut deep = Vec::new();
     for tick in 0..1200 {
         app.update();
         let world = app.world_mut();
@@ -352,7 +389,7 @@ fn fall_down_treads(scale: f32, start: f32) {
         // Lifting the body out of what it was in is work, and so are the solver's
         // corrections of the joints, under 2 mm a tick. No speed may come of either.
         let contact = deepest_contact(&rig, world);
-        deepest = deepest.max(contact);
+        deep.extend(dips(&rig, world, scale, tick));
         let lift = contact + 0.002;
         let now = energy(&rig, world, gravity);
         assert!(
@@ -383,13 +420,8 @@ fn fall_down_treads(scale: f32, start: f32) {
     let end = rig.hips(app.world()).unwrap().translation / scale;
     assert!(end.z > 0.9 && end.y < 0.51, "{end:?}");
     assert!(held.is_some() && rest.elapsed() >= 0.6);
-    let inside_at_first = (0.51 - start).max(0.0);
-    let below = rig.metrics().max_floor_penetration / scale;
-    assert!(
-        below < inside_at_first + 0.01,
-        "start {start}, scale {scale}: {below} m under the tread at its lowest point, {deepest} m in contact"
-    );
     assert!(rig.metrics().max_joint_gap / scale < 0.02);
+    deep
 }
 
 /// Rises on level ground with nothing in the way, a sixtieth of the rise at a time.
