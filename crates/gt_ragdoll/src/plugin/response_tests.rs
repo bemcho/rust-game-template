@@ -222,6 +222,21 @@ fn a_second_push_strikes_the_same_body_awake_or_asleep() {
     }
 }
 
+#[test]
+fn the_sleep_speed_stays_the_rules_under_a_games_length_unit() {
+    let mut app = physics_app();
+    let world = app.world_mut();
+    world.insert_resource(PhysicsLengthUnit(3.0));
+    let mut rig = compact(world, 3.0);
+    // 0.3 m/s: faster than a part may sleep at, slower than three times that.
+    rig.activate(world, Vec3::X * 0.9, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+    for _ in 0..120 {
+        app.update();
+    }
+    let asleep = |part| app.world().get::<Sleeping>(part).is_some();
+    assert!(!rig.bodies().any(asleep));
+}
+
 fn energy(rig: &Ragdoll, world: &World, gravity: f32) -> f32 {
     rig.bodies()
         .map(|e| {

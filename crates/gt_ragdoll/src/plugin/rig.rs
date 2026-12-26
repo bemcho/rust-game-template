@@ -306,6 +306,11 @@ impl Ragdoll {
         // pose; the overlay itself no longer owns anything after handoff.
         self.brace.fill(None);
         self.metrics = RagdollMetrics::default();
+        // Avian multiplies a linear sleep threshold by its length unit, and the rules
+        // are in world units already.
+        let length_unit = world
+            .get_resource::<PhysicsLengthUnit>()
+            .map_or(1.0, |unit| unit.0);
         for (index, part) in self.body.parts.iter().enumerate() {
             let pose = global(world, self.bind[part.bone].0)
                 .expect("resolved bone")
@@ -337,7 +342,7 @@ impl Ragdoll {
                     LinearDamping(self.rules.linear_damping),
                     AngularDamping(self.rules.angular_damping),
                     SleepThreshold {
-                        linear: self.rules.sleep_linear,
+                        linear: self.rules.sleep_linear / length_unit,
                         angular: self.rules.sleep_angular,
                     },
                     Friction::new(self.rules.friction),
