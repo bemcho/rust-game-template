@@ -394,3 +394,16 @@ independence of the two plugins.
 - **Suggested fix:** `width: auto` with `max_width: px(tooltip_width)`. An absolute box shrinks to the room right of its `left`, so
   the wrap would then depend on the place: measure once at `left: 0`, keep that width, then place. Test a short and a wrapping line
   near the window's right edge.
+
+## gt_stream: a shared map's bytes leave the books with the model they count for
+
+- **What and how it shows:** an image counts for the first model measured with it (`ImageOwners`). When that model is
+  dropped and others still wear the map, `make_room` counts the map as freed and the driver keeps it. The bytes become
+  stuck frees after 30 s; until then too much may load. Where the driver gives no reading they are never counted again.
+  A game that only pins its models (Aetherfall) does not meet it.
+- **Also:** such a model that loads again cannot be measured, as its map has no pixels left. It keeps its old size, but
+  the log says "it counts at its estimate", and a new map that it brings has no owner.
+- **Missing test:** two models with one image, both loaded in one frame, through `measure_models` itself.
+- **Where:** `crates/gt_stream/src/plugin/residency.rs`, `ledger.rs` (`drop_model`, `make_room`).
+- **Found:** 26/12/2026, by the review of `shared-maps-count-once`.
+- **Suggested fix:** keep the byte size beside the owner, and pass both to a wearer that stays when the owner leaves.
