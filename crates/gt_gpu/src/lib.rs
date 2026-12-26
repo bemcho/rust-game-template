@@ -8,11 +8,13 @@ mod check;
 mod dialog;
 mod frame_time;
 mod governor;
+mod picture;
 mod plugin;
 mod warm_up;
 
 pub use check::{Adapter, CheckMessages, Kind, PciGpu, Verdict, machine_gpus, verdict};
 pub use governor::{DEFAULT_LADDER, DEFAULT_START, Governor, Rung, Step, frame_budget_ms};
+pub use picture::{PictureError, PictureSize, RenderScaleRules};
 pub use plugin::{
     GovernorSystems, GpuCheckPlugin, GpuFrameTime, GpuGovernorPlugin, GpuQuality, PipelineBacklog,
     PipelineBacklogPlugin, QualityCeiling, QualityPin, QualityStart, QualityStepped,

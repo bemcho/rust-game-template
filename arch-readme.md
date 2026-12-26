@@ -56,6 +56,13 @@ The doc comments there are the reference; this is the map.
 | Also | The pure rules: `verdict`, `machine_gpus`, `Governor`, `frame_budget_ms`, `DEFAULT_LADDER`; `WarmUp`, `WarmUpRules` |
 | Flags | `--allow-slow-gpu`, `--target-fps N`, `--gpu-quality N` (pins the level) |
 
+- **Render scale.** Set `RenderScaleRules { factor, max_side }` from the requested
+  supersampling and the device's maximum 2D texture dimension. Call
+  `rules.fit([width, height], dpi)?` with physical pixels and the window scale
+  factor (1 for a capture). Keep the old image on `None`. For a window,
+  `size.is_native()` means draw directly. Otherwise use `size.pixels` for the
+  image and `size.scale_factor` on its `ImageRenderTarget` to preserve logical
+  coordinates within pixel rounding. The game presents the image and draws UI.
 - To reduce the risk of running out of graphics memory on 4 GB cards at the
   cost of occasional slower loads, pass the returned `WgpuSettings` (32..128 MiB
   device memory blocks, pipeline statistics off) to `RenderPlugin`, changing
@@ -159,6 +166,30 @@ The doc comments there are the reference; this is the map.
 | Hooks | `Orbit`'s focus, angles, distance, their limits, zoom settings and turn helpers; `OrbitControls`; `OrbitView`; the `OrbitCameraSystems`, `OrbitCameraMouse`, `OrbitCameraPan`, `OrbitCameraAdjust`, `OrbitCameraPlace` and `OrbitCameraFloor` sets |
 | Flags | none |
 
+- **Walking camera.** Keep an `Eye::behind(yaw, EyeRules::default())?` per
+  character. Hold the orbit rig while walking. Each frame call
+  `zoom(wheel_lines, max_m)`; then, while right-click is held, give the mouse
+  motion to `look_aside(mouse)`, otherwise call `look_ahead_again(dt, reduced)`
+  and give the motion to `turn(mouse)`. Walk along `way_yaw()`. Write the
+  transform from `position(pivot, units_per_m, sweep, floor, dt, reduced)`. From
+  the eye-height pivot, sweep a sphere for a clear fraction, zero when it starts
+  inside an obstacle (e.g. `|a,b,r| mesh.ball_way(a,b,r)`), and supply minimum eye
+  Y or `None` at the target. Use `hides_figure()` for body visibility. `angles()`
+  and `arm_m()` retain the requested view through a wall hit. A value that is not
+  finite or out of range is an `EyeError::Input` and leaves the eye as it was.
+- **Roof clearance.** Build `RoofMap::new(&triangles, &crowns, RoofRules::default())?`
+  from world geometry when it changes. The map cannot know which roofs are meant
+  to stay overhead (indoors, arcades, a walkable square): the game says so, or a
+  clear first-person eye is lifted onto the roof. For the walking camera pass
+  `|at| if under_cover(at) { None } else { map.height(at) }` to `Eye::position`.
+  For the orbit rig set `view.clearance = Some(0.0)` (the default `None` never
+  lifts) and, in `OrbitCameraFloor`, set `view.floor` to
+  `map.height(view.eye().into()).map_or(low, |roof| roof.max(low))`, where `low`
+  is the ground there plus a small gap for the near plane: beside a house the
+  map falls far below the ground. The walking `floor` needs the same when the
+  swept geometry holds no ground. The height includes the map's clearance, so
+  avoid adding it twice. Sampling and interpolation make this
+  an approximate overhead floor. Use a sphere sweep for close walls.
 - By default left-drag rotates, middle or Shift+left drag pans, the wheel
   zooms. With `turn_keys` (off by default, so a game can keep WASD) A and D
   turn too.
@@ -1426,6 +1457,13 @@ owns the timing (a motor that is paused stalls nothing). It shares nothing with
 | Opt-in | `KeepClearPlugin { gap }` (8 logical px), `KeepClearSystems`, `clear_of`, `text_bounds` |
 | Flags | none |
 
+- **Crowded labels.** Project the anchors and measure label sizes in logical
+  pixels. Call `fan(&labels, &area, FanRules::default())?`, with the viewport
+  and already padded panel rectangles in `FanArea`. In input order, hide
+  `None`, draw each `Placed` at `min` and join the anchor to
+  `leader_end(anchor, placed.rect(size))`. Keep each result with its label
+  as `FanLabel::last` for the next frame. The fallback scans a grid, so use
+  this for small groups of labels.
 - **The rule** ([UI layers and input](#ui-layers-and-input)): the top-most area
   under the pointer gets it, and the world is below every area; a press stays
   where it began until the button is released; keys have no area, so a layer
