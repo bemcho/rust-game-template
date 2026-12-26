@@ -441,3 +441,17 @@ independence of the two plugins.
 - **Found:** 26/12/2026 by the third review of `task/collision-sweep`.
 - **Suggested fix:** 1. also try a lift just over the sill. 2. add the rest only on a walkable normal. 3. find the edge by a
   cast from behind it instead of by probes at fixed places; then take the exception out of the test of leaning sheets.
+
+## Natural walk and ragdoll: four small points left open
+
+- **What:** 1. With a stance of 60 % of the cycle a stepping foot on stairs can fall up to 12 cm short, once about 10 cm
+  inside a tread, and feet reach about 9 m/s (a model's figures, not measured in a game). 2. The rise envelope reaches
+  up to 5 cm past a trunk's front and back: a body lying closer to a wall may stay down. 3. `ragdoll::resolve` now gives
+  the sleep speed in world units; a game with another `PhysicsLengthUnit` that uses it directly must know. 4. The test
+  `the_envelope_covers_every_corner_of_a_box_part` also passes on the old sphere.
+- **Shows:** a foot in or above a step, a body that waits beside a wall.
+- **Where:** `crates/gt_anim/src/plugin/walk.rs:339`, `crates/gt_ragdoll/src/plugin/rise.rs:257`, `rig.rs:311`,
+  `response_tests.rs:665`.
+- **Found:** 26/12/2026 by the worker and the confirming review of `task/natural-walk`. Not yet seen in a game.
+- **Suggested fix:** watch stairs with the game's own clip first; then a landing foot aimed at the tread's middle, and
+  bars cut to the box's own faces.
