@@ -26,6 +26,9 @@ const TREAD_PROBES_M: [f32; 3] = [0.002, 0.02, 0.05];
 const TREAD_RISE_M: f32 = 0.06;
 /// The upward part of the normal of the steepest slope a foot is lifted for: 60 degrees.
 const STEEPEST_RESTED_ON: f32 = 0.5;
+/// The step aside from a leaning wall is tried whole, then shortened by one of this many parts at
+/// a time.
+const WAYS_ASIDE: u8 = 8;
 /// Ignores what is touched already and being moved away from.
 const LEAVING: ShapeCastOptions = ShapeCastOptions {
     max_time_of_impact: 1.0,
@@ -289,14 +292,8 @@ impl SolidMesh {
                 feet: held,
                 way_out,
             }) => {
-                // A wall that leans away is met again on the way down: stand beside its foot.
-                let (beside, _) = self.slide(across, way_out, &capsule);
-                let landing = self.land(beside, feet.y, &capsule, limits).ok()?;
-                // Aside only as far as it leads down: what stands beside the wall may be higher.
-                let came_down = held.y - landing.feet.y;
-                if way_out.length() > came_down + SKIN_M {
-                    return None;
-                }
+                let landing =
+                    self.land_beside_the_wall(across, held, way_out, feet.y, &capsule, limits)?;
                 (landing, true)
             }
         };
@@ -304,6 +301,27 @@ impl SolidMesh {
             feet: landing.feet,
             ground_normal: landing.ground_normal,
             blocked: blocked || pushed,
+        })
+    }
+
+    /// A wall that leans away is met again on the way down: stands beside its foot, or nearer where
+    /// a step or a kerb carries the body before that. Aside only as far as it leads down: what
+    /// stands beside the wall may be higher.
+    fn land_beside_the_wall(
+        &self,
+        raised: Vec3,
+        held: Vec3,
+        way_out: Vec3,
+        start_y: f32,
+        capsule: &Capsule,
+        limits: StepLimits,
+    ) -> Option<Landing> {
+        (1..=WAYS_ASIDE).rev().find_map(|part| {
+            let aside = way_out * (f32::from(part) / f32::from(WAYS_ASIDE));
+            let (beside, _) = self.slide(raised, aside, capsule);
+            let landing = self.land(beside, start_y, capsule, limits).ok()?;
+            let came_down = held.y - landing.feet.y;
+            (aside.length() <= came_down + SKIN_M).then_some(landing)
         })
     }
 
@@ -692,7 +710,7 @@ mod tests {
 
     #[test]
     fn stairs_are_climbed_along_a_leaning_side_wall() {
-        for lean_deg in [2.0f32, 5.0, 10.0] {
+        for lean_deg in [2.0f32, 5.0, 10.0, 16.7] {
             let lean = 6.0 * lean_deg.to_radians().tan();
             let side = quad(
                 Vec3::new(-3.0, 0.0, 1.0),
@@ -706,6 +724,41 @@ mod tests {
                 assert!((up.feet.y - 2.04).abs() < SKIN_M, "{lean_deg} {way} {up:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_stair_carries_the_body_before_the_foot_of_the_wall_beside_it() {
+        let side = quad(
+            Vec3::new(-3.0, 0.0, 1.0),
+            Vec3::new(9.0, 0.0, 1.0),
+            Vec3::new(9.0, 6.0, 2.8),
+            Vec3::new(-3.0, 6.0, 2.8),
+        );
+        let mesh = SolidMesh::new(&[flight(0.17, 0.28), side.to_vec()].concat()).unwrap();
+        let mut feet = Vec3::new(-0.24, 0.05, 0.7917);
+        for _ in 0..60 {
+            feet = mesh.step(feet, Vec2::new(0.02, 0.009), BODY, LIMITS).feet;
+        }
+        assert!(feet.x > 0.9 && feet.y > 0.5, "{feet}");
+    }
+
+    #[test]
+    fn a_low_sheet_before_a_kerb_does_not_hold_the_body() {
+        let mesh = SolidMesh::new(
+            &[
+                level(),
+                strip(0.98, 0.0, 1.0, 0.20),
+                strip(1.42, 0.0, 1.42, 0.12),
+                strip(1.42, 0.12, 5.0, 0.12),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let mut feet = Vec3::new(1.20, 0.123_607, 0.0);
+        for _ in 0..40 {
+            feet = mesh.step(feet, Vec2::X * 0.02, BODY, LIMITS).feet;
+        }
+        assert!(feet.x > 1.9 && (feet.y - 0.12).abs() < SKIN_M, "{feet}");
     }
 
     #[test]
