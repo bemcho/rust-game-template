@@ -585,8 +585,7 @@ mod tests {
 
     #[test]
     fn the_wheel_during_a_look_aside_does_not_hold_the_eye_there() {
-        for (first, pitch, then, back_at) in
-            [(0.0, 0.0, -5.0, 12.0), (-30.0, 86.0_f32, 40.0, 80.0)]
+        for (first, pitch, then, back_at) in [(0.0, 0.0, -5.0, 12.0), (-30.0, 86.0_f32, 40.0, 80.0)]
         {
             let mut eye = eye();
             eye.zoom(first, 500.0).unwrap();
