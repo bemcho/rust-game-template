@@ -1849,8 +1849,8 @@ who falls and stands.
    of `body_basis`; then `write_pose(1.0)` onto the moved root, keep
    `current_pose` as the start of the rise, and `teardown`.
 9. Each frame step the rise in samples of 1/120 s (at most 0.25 s):
-   `recovery_pose`, `align_rise_to_ground`, then check `recovery_points` and
-   `recovery_clearance` against solids.
+   `recovery_pose`, `align_rise_to_ground`, then check the bars of
+   `recovery_envelope` against solids, the ground left out.
 10. A blocked sample restores the last clear pose and calls `activate` with no
     velocity.
 11. At the end restore the idle and resume the clips.
@@ -1861,8 +1861,9 @@ who falls and stands.
   animated `Root` included. It assumes metre-sized model coordinates, +Y up, +Z forward and hanging limbs with
   identity bind rotations. `resolve_scaled` fits limb
   lengths and foot samples to the bind pose, which must stand on the plane
-  through that entity. Check the limb radii and the torso and head sizes against
-  the skin. Use
+  through that entity: a foot below it is `FootBelowRoot`, and a foot that hangs
+  from no leg, however deep, is `UnfittedFoot`. Check the limb radii and the torso
+  and head sizes against the skin. Use
   `Ragdoll::resolve_scaled(world, root, body, rules, units_per_metre)` and
   `RestRules::scaled(units_per_metre)` to convert SI tuning. Scale the model,
   gravity, world colliders, hit velocity and movement in the game. Keep model
@@ -1888,14 +1889,23 @@ who falls and stands.
   Call `Rise::sample(&rig, world, fraction, height_at, clear)` once per display
   frame. It asks `clear(world, &Envelope)` about each bar of every pose shown;
   leave the ground out of it. Repeat the fraction on `RiseStep::Approaching` and
-  go on after `Reached`. On `Blocked` the last clear pose is back: call
-  `activate` with no velocity. `recovery_clearance` has gaps on long limbs,
-  `recovery_envelope` has none. A side start rolls onto the belly first. Resume
+  go on after `Reached`. On `Blocked` the pose from before the call is back: call
+  `activate` with no velocity. That pose was clear when an earlier sample showed
+  it; the one before the first sample was never asked about.
+  `recovery_clearance` has gaps on long limbs, `recovery_envelope` has none: it
+  covers a box with four bars along its bone, which reach past the box's faces
+  (on the compact body by up to 5 cm in front and behind, 2 cm at the sides and
+  10 cm at the ends). A side start rolls onto the belly first. Resume
   clips only after `Reached` at fraction 1.
+- A hard landing can press a part about 4 cm into a solid for under 0.1 s, at
+  120 Hz with 6 substeps; `measure_floor` reports it for the ground it is given.
+  Slower ticks or thin solids are riskier, since the parts have no swept
+  collision detection (reasoned, not measured).
 
 **Avian.** One Avian in the workspace, default features off; the crate takes
 `3d`, `parry-f32` and `xpbd_joints`. A game pins the same Avian, or it builds two
-whose types do not mix.
+whose types do not mix. `sleep_linear` holds under any `PhysicsLengthUnit`:
+`activate` divides by it what Avian multiplies.
 
 ### `gt_stream`: big models on the GPU within the VRAM budget
 
@@ -2078,7 +2088,9 @@ whose types do not mix.
   world's scale and `cycle_metres` to the distance covered by two steps.
   Call `WalkState::advance(&rules, cycle, delta_xz, forward_xz, seconds)` once
   before animation, using accepted world movement. Keep the stride cycle through
-  the stop with zero movement so the weight eases out. Seek the walk clip by
+  the stop with zero movement so the weight eases out. A stop counts only after
+  0.1 s without movement, so a body moved less often than it is drawn walks on.
+  Seek the walk clip by
   `phase` and give idle the complement of `weight`.
   After animation, call `rig.pose(&rules, &frame, &helper, &locals, ground)`
   with a fresh clip pose. The callback takes world XZ and returns
@@ -2089,12 +2101,17 @@ whose types do not mix.
   teleports. On `WalkError` the caller can keep the clip and reset stale locks.
   A foot stands where it landed or takes a step: up, over to its landing, down.
   It clears steps up to `max_step`, looking `step_reach` along the travel, so the
-  ground callback is also sampled around a stepping foot (24 more calls each);
-  `None` there is skipped. A planted foot more than `max_stray` from the clip's
-  steps over to it in `step_seconds`. `planted()` tells which feet stand. A walk
-  starts at the phase where one foot passes the other. Knees bend toward the
-  model's +Z. Both knees constrain the same pelvis height. Impossible reaches return
-  an error. Tune `ankle_width`, `narrowing` and `flexion` per clip.
+  ground callback is also sampled around a stepping foot: 24 more calls each, and
+  48 on a frame where its step starts or its landing is chosen. `None` among these
+  samples is skipped; no ground under the foot itself is `InvalidGround`. A planted
+  foot more than `max_stray` from the clip's, or turned more than `max_turn` from
+  it, steps over to it in `step_seconds`, one foot at a time unless a body under
+  way is leaving it behind, so a body that turns on the spot steps round. `planted()`
+  tells which feet stand. A walk starts at the phase where one foot passes the
+  other. Knees bend toward the model's +Z. The standing feet set the heights the
+  pelvis can have; a stepping foot narrows them as far as it can and then falls
+  short of its target by a few centimetres. `Unreachable` means that no height
+  serves the standing feet. Tune `ankle_width`, `narrowing` and `flexion` per clip.
 - **Unseen rigs.** Bevy evaluates every bone of every rig each frame, seen or
   not. In `PostUpdate`, after the camera and light visibility checks (a rig whose
   shadow is seen counts as seen), `Note` records which players have a skinned mesh
