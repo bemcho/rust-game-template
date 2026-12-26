@@ -156,6 +156,49 @@ fn the_character_itself_is_no_bone_of_its_body() {
     assert_eq!(refused.err(), Some(ResponseError::MissingBone));
 }
 
+/// Resolves the figure after `change` to its joints.
+fn resolve_changed(
+    change: impl FnOnce(&mut World, &dyn Fn(&World, &str) -> Entity),
+) -> Result<Ragdoll, ResponseError> {
+    let mut world = World::new();
+    let character = figure(&mut world, 1.0);
+    let joint = |world: &World, name: &str| named_descendant(world, character, name).unwrap();
+    change(&mut world, &joint);
+    let body = RagdollBody::compact_humanoid();
+    Ragdoll::resolve_scaled(&world, character, body, RagdollRules::default(), 1.0)
+}
+
+#[test]
+fn a_twist_bone_above_the_foot_leaves_the_shin_fitted() {
+    let plain = resolve_changed(|_, _| {}).unwrap();
+    let twisted = resolve_changed(|world, joint| {
+        let [shin, foot] = [joint(world, "Shin.L"), joint(world, "Foot.L")];
+        let twist = world.spawn((Transform::IDENTITY, ChildOf(shin))).id();
+        world.entity_mut(foot).insert(ChildOf(twist));
+    })
+    .unwrap();
+    assert_eq!(twisted.body.parts, plain.body.parts);
+}
+
+#[test]
+fn a_foot_that_hangs_from_no_leg_is_refused() {
+    let refused = resolve_changed(|world, joint| {
+        let [hips, foot] = [joint(world, "Hips"), joint(world, "Foot.L")];
+        world.entity_mut(foot).insert(ChildOf(hips));
+    });
+    assert_eq!(refused.err(), Some(ResponseError::UnfittedFoot));
+}
+
+#[test]
+fn a_root_above_the_feet_is_refused() {
+    // As under a character entity at the middle of its capsule.
+    let refused = resolve_changed(|world, joint| {
+        let root = joint(world, "Root");
+        world.get_mut::<Transform>(root).unwrap().translation.y = -0.9;
+    });
+    assert_eq!(refused.err(), Some(ResponseError::FootBelowRoot));
+}
+
 #[test]
 fn a_standing_figure_becomes_physical_on_the_ground_without_a_kick() {
     for scale in [1.0, 3.0] {

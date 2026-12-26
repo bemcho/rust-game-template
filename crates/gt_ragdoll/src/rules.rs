@@ -151,6 +151,10 @@ pub enum ResponseError {
     MissingBody,
     InvalidPose,
     InvalidGround,
+    /// A foot of the body hangs from no leg, so no leg can be fitted to the ground.
+    UnfittedFoot,
+    /// A foot of the bind pose is below the plane through the character root.
+    FootBelowRoot,
 }
 
 impl ResponseRules {
