@@ -342,6 +342,7 @@ fn fall_down_treads(scale: f32, start: f32) {
     let mut last_energy = energy(&rig, world, gravity);
     let mut rest = RestWindow::new(RestRules::default().scaled(scale).unwrap());
     let mut held = None;
+    let mut deepest = 0.0_f32;
     for tick in 0..1200 {
         app.update();
         let world = app.world_mut();
@@ -350,7 +351,9 @@ fn fall_down_treads(scale: f32, start: f32) {
         check_limits(&rig);
         // Lifting the body out of what it was in is work, and so are the solver's
         // corrections of the joints, under 2 mm a tick. No speed may come of either.
-        let lift = deepest_contact(&rig, world) + 0.002;
+        let contact = deepest_contact(&rig, world);
+        deepest = deepest.max(contact);
+        let lift = contact + 0.002;
         let now = energy(&rig, world, gravity);
         assert!(
             now <= last_energy + weight * lift,
@@ -381,7 +384,11 @@ fn fall_down_treads(scale: f32, start: f32) {
     assert!(end.z > 0.9 && end.y < 0.51, "{end:?}");
     assert!(held.is_some() && rest.elapsed() >= 0.6);
     let inside_at_first = (0.51 - start).max(0.0);
-    assert!(rig.metrics().max_floor_penetration / scale < inside_at_first + 0.01);
+    let below = rig.metrics().max_floor_penetration / scale;
+    assert!(
+        below < inside_at_first + 0.01,
+        "start {start}, scale {scale}: {below} m under the tread at its lowest point, {deepest} m in contact"
+    );
     assert!(rig.metrics().max_joint_gap / scale < 0.02);
 }
 
