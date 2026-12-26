@@ -220,6 +220,63 @@ mod tests {
     }
 
     #[test]
+    fn three_models_in_one_map_hold_it_once_and_not_three_times() {
+        let meshes = Assets::<Mesh>::default();
+        let mut images = Assets::<Image>::default();
+        let shared = images.add(small_map());
+        let worn = parts(&[], &[shared.id()]);
+        let mut owners = ImageOwners::default();
+
+        let alone = model_bytes(&worn, &meshes, &images).unwrap_or(0);
+        let together: u64 = ["first", "second", "third"]
+            .into_iter()
+            .filter_map(|path| owners.measure(path, &worn, &meshes, &images))
+            .sum();
+
+        assert_eq!(alone * 3, 192, "each measured alone, as the books once did");
+        assert_eq!(together, 64);
+    }
+
+    #[test]
+    fn a_model_in_a_map_already_on_the_gpu_is_still_measured() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut images = Assets::<Image>::default();
+        let cube = Mesh::from(Cuboid::default());
+        let cube_bytes = RenderMesh::byte_len(&cube).unwrap_or(0) as u64;
+        let late = meshes.add(cube);
+        let shared = images.add(small_map());
+        let mut owners = ImageOwners::default();
+        owners.measure("first", &parts(&[], &[shared.id()]), &meshes, &images);
+
+        if let Some(mut map) = images.get_mut(&shared) {
+            map.data = None;
+        }
+
+        let second = parts(&[late.id()], &[shared.id()]);
+        assert_eq!(
+            owners.measure("second", &second, &meshes, &images),
+            Some(cube_bytes)
+        );
+    }
+
+    #[test]
+    fn a_map_its_last_wearer_dropped_counts_for_the_next_model_that_brings_it() {
+        let meshes = Assets::<Mesh>::default();
+        let mut images = Assets::<Image>::default();
+        let mut owners = ImageOwners::default();
+        let gone = images.add(small_map());
+        owners.measure("first", &parts(&[], &[gone.id()]), &meshes, &images);
+        images.remove(&gone);
+
+        let again = images.add(small_map());
+        let second = parts(&[], &[again.id()]);
+        assert_eq!(
+            owners.measure("second", &second, &meshes, &images),
+            Some(64)
+        );
+    }
+
+    #[test]
     fn a_model_measured_again_keeps_the_maps_it_owned() {
         let meshes = Assets::<Mesh>::default();
         let mut images = Assets::<Image>::default();
