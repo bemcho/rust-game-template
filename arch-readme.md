@@ -768,9 +768,19 @@ faster per query, and the two can differ in the last bit on the same function
 | Pillars | `Pillars(&'static [Pillar])` component (`posed(transform)`), `posed_pillars(colliders)`, `Pillar { x, z, radius, bottom, top }` (`centered(radius, height)`, `xz()`), `Upright { radius, height }` |
 | Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
 | Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose` and `Walker::hold` |
+| Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `ball_way`), `SolidMeshError`, `BodySize`, `StepLimits`, `Stepped` |
 
-Two models that share nothing: `Solid` and `Unit`, flat and indexed, for many
-units; and [pillars](#pillars), with heights, for a walking hero, which the
+The optional `sweep` feature adds `parry3d` and needs no plugin. Build a
+`SolidMesh` once from two-sided triangles in world metres. Its tree serves
+every query. Find a floor with `floor` and check headroom and walls with
+`is_clear`. Pass the feet and the (x, z) displacement in metres to `step`.
+It sweeps an upright capsule in pieces of at most half its radius, slides
+along walls and stops before a drop or a slope beyond `StepLimits`. For a
+camera, `ball_way` gives the clear fraction of the way from one point to
+another, up to 1.
+
+The other models are `Solid` and `Unit`, flat and indexed, for many units,
+and [pillars](#pillars), with heights, for a walking hero, which the
 [walker](#walker) moves. Down to **Pillars**, this section is about the first.
 
 **The ground**

@@ -3254,6 +3254,7 @@ name = "gt_collision"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "parry3d",
 ]
 
 [[package]]
