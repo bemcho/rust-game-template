@@ -7,6 +7,9 @@ license.workspace = true
 [features]
 # Draws the footprints and unit discs when `CollisionPlugin::show` is set.
 gizmos = ["bevy/bevy_gizmos"]
+# Sweep standing bodies and balls over static triangles.
+sweep = ["dep:parry3d"]
 
 [dependencies]
 bevy = { workspace = true, features = ["bevy_log"] }
+parry3d = { version = "0.31.1", optional = true, default-features = false, features = ["required-features", "std", "alloc"] }

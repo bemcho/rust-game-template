@@ -407,3 +407,37 @@ independence of the two plugins.
 - **Where:** `crates/gt_stream/src/plugin/residency.rs`, `ledger.rs` (`drop_model`, `make_room`).
 - **Found:** 26/12/2026, by the review of `shared-maps-count-once`.
 - **Suggested fix:** keep the byte size beside the owner, and pass both to a wearer that stays when the owner leaves.
+
+## gt_collision: stairs along an overhanging wall stop a walker who presses into it
+
+- **What:** `SolidMesh::step` lifts the body straight up before it goes over a step. Beside a wall whose top leans
+  over the stairs (5 degrees was enough) the head meets the wall on the way up, so the riser is not cleared.
+- **Shows:** the walker stops on the stairs until the person steers away from the wall. Walls that lean away are fine.
+- **Where:** `crates/gt_collision/src/sweep.rs` (`raise`, `piece_raised_by`).
+- **Found:** 26/12/2026 while mending the second review of `task/collision-sweep`, by a test at -5 degrees.
+- **Suggested fix:** let `raise` give way aside from a wall it meets, as `slide` does; add -5 degrees to
+  `stairs_are_climbed_along_a_leaning_side_wall`.
+
+## gt_collision: thin leaning sheets close together before a kerb, or in a row
+
+- **What:** `step` still stops before a kerb 0.12 high whose foot lies 0.41 behind a sheet that leans 2 cm on 20 cm (0.42 passes),
+  because the whole step aside is shortened in eighths and none fits. A row of such sheets every 0.53 gives about 10 % more ground
+  than asked for: each step aside lands on the next sheet.
+- **Where:** `crates/gt_collision/src/sweep.rs` (`land_beside_the_wall`).
+- **Found:** 26/12/2026 by the sixth review of `task/collision-sweep`, by calculation. The game's owner accepted both on the same day: 810,000 steps
+  in a real city of 1.47 million triangles stopped nowhere.
+- **Fix:** bisect between the last step aside that is still held and the first that is refused; let the leaving edge of a low sheet
+  carry the body while it descends. Tests: the kerb at 1.41 in `a_low_sheet_before_a_kerb_does_not_hold_the_body`, and a row with an upper bound.
+
+## gt_collision: small limits of `step` under a low door and at a high leaning sheet
+
+- **What:** 1. A sill of 0.25 m under a lintel only 1.75 m over it stops a walker of 1.74 m: the lift of half a step ends
+  below the sill, the full lift meets the lintel. 2. Over a facet of 60 degrees or steeper `rise_off_the_floor` lifts by
+  the whole radius, which can lose the one try that fits under a lintel.
+  3. A thin sheet nearly as high as a step that leans away by more than about 10 degrees (0.30 m high, 0.10 m lean, limit
+  0.35 m) stops the walker: it meets the steep face just below the edge, between two of the tread probes.
+- **Shows:** the walker stops before such a door or sheet. No door of that kind is known in a game that uses the crate.
+- **Where:** `crates/gt_collision/src/sweep.rs` (`step`, `rise_off_the_floor`).
+- **Found:** 26/12/2026 by the third review of `task/collision-sweep`.
+- **Suggested fix:** 1. also try a lift just over the sill. 2. add the rest only on a walkable normal. 3. find the edge by a
+  cast from behind it instead of by probes at fixed places; then take the exception out of the test of leaning sheets.
