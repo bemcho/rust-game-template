@@ -32,23 +32,8 @@ pub fn solve_two_link(
     target: Vec3,
     forward: Vec3,
 ) -> Option<(Quat, Quat)> {
-    let upper = knee - hip;
-    let lower = ankle - knee;
-    let (a, b) = (upper.length(), lower.length());
-    if !a.is_finite() || !b.is_finite() || a < 1e-4 || b < 1e-4 || !target.is_finite() {
-        return None;
-    }
-    let toward = target - hip;
-    let old_axis = (ankle - hip).try_normalize().unwrap_or(Vec3::NEG_Y);
-    let direction = toward.try_normalize().unwrap_or(old_axis);
-    let minimum = (a - b).abs() + 1e-4;
-    let maximum = a + b - 1e-4;
-    if minimum >= maximum {
-        return None;
-    }
-    let distance = toward.length().clamp(minimum, maximum);
-    let target = hip + direction * distance;
-
+    let reach = Reach::toward(hip, knee, ankle, target)?;
+    let (upper, old_axis, direction) = (reach.upper, reach.old_axis, reach.direction);
     let mut bend = upper - old_axis * upper.dot(old_axis);
     bend -= direction * bend.dot(direction);
     if bend.length_squared() < 1e-8 {
@@ -65,16 +50,71 @@ pub fn solve_two_link(
     if bend.dot(forward) < 0.0 {
         bend = -bend;
     }
-    let bend = bend.normalize();
-    let along = (a * a + distance * distance - b * b) / (2.0 * distance);
-    let height = (a * a - along * along).max(0.0).sqrt();
-    let posed_knee = hip + direction * along + bend * height;
-    let thigh = Quat::from_rotation_arc(upper / a, (posed_knee - hip).normalize());
-    let shin = Quat::from_rotation_arc(
-        (thigh * lower).normalize(),
-        (target - posed_knee).normalize(),
-    );
-    Some((thigh, shin))
+    Some(reach.turns(hip, bend.normalize()))
+}
+
+/// [`solve_two_link`] with the middle joint always on the side of `pole`, whichever way the
+/// chain was bent before: a chain that is nearly straight, or bent sideways, cannot flip.
+/// `None` also for a chain that points along the pole.
+pub(crate) fn solve_toward_pole(
+    [hip, knee, ankle]: [Vec3; 3],
+    target: Vec3,
+    pole: Vec3,
+) -> Option<(Quat, Quat)> {
+    let reach = Reach::toward(hip, knee, ankle, target)?;
+    let bend = pole - reach.direction * pole.dot(reach.direction);
+    Some(reach.turns(hip, bend.try_normalize()?))
+}
+
+/// A chain of two bones and the reachable point nearest to its target.
+struct Reach {
+    upper: Vec3,
+    lower: Vec3,
+    /// From the start to the end of the chain, before it turns.
+    old_axis: Vec3,
+    direction: Vec3,
+    distance: f32,
+}
+
+impl Reach {
+    fn toward(hip: Vec3, knee: Vec3, ankle: Vec3, target: Vec3) -> Option<Self> {
+        let upper = knee - hip;
+        let lower = ankle - knee;
+        let (a, b) = (upper.length(), lower.length());
+        if !a.is_finite() || !b.is_finite() || a < 1e-4 || b < 1e-4 || !target.is_finite() {
+            return None;
+        }
+        let toward = target - hip;
+        let old_axis = (ankle - hip).try_normalize().unwrap_or(Vec3::NEG_Y);
+        let minimum = (a - b).abs() + 1e-4;
+        let maximum = a + b - 1e-4;
+        if minimum >= maximum {
+            return None;
+        }
+        Some(Self {
+            upper,
+            lower,
+            old_axis,
+            direction: toward.try_normalize().unwrap_or(old_axis),
+            distance: toward.length().clamp(minimum, maximum),
+        })
+    }
+
+    /// The turns that put the middle joint on the side of the unit vector `bend`.
+    fn turns(&self, hip: Vec3, bend: Vec3) -> (Quat, Quat) {
+        let (a, b) = (self.upper.length(), self.lower.length());
+        let (direction, distance) = (self.direction, self.distance);
+        let target = hip + direction * distance;
+        let along = (a * a + distance * distance - b * b) / (2.0 * distance);
+        let height = (a * a - along * along).max(0.0).sqrt();
+        let posed_knee = hip + direction * along + bend * height;
+        let thigh = Quat::from_rotation_arc(self.upper / a, (posed_knee - hip).normalize());
+        let shin = Quat::from_rotation_arc(
+            (thigh * self.lower).normalize(),
+            (target - posed_knee).normalize(),
+        );
+        (thigh, shin)
+    }
 }
 
 /// The new local rotations of a chain's two joints under world turns, from their world
@@ -342,6 +382,32 @@ mod tests {
         // Two bones of 1e-4 each: the farthest the chain reaches is its nearest.
         let (hip, knee, ankle) = (Vec3::ZERO, Vec3::X * 1e-4, Vec3::X * 2e-4);
         assert!(solve_two_link(hip, knee, ankle, Vec3::NEG_Y * 0.1, Vec3::Z).is_none());
+    }
+
+    #[test]
+    fn a_pole_keeps_the_knee_forward_where_the_clip_bends_it_sideways() {
+        // A straight leg whose knee joint is a little to the side, as in many scanned figures.
+        let hip = Vec3::new(0.118, 0.867, -0.019);
+        let ankle = Vec3::new(0.139, 0.090, -0.019);
+        let target = ankle + Vec3::Y * 0.02;
+        let mut generic = Vec::new();
+        for forward in [-0.001, 0.001] {
+            let knee = Vec3::new(0.139, 0.478, -0.019 + forward);
+            let posed = |(thigh, _): (Quat, Quat)| hip + thigh * (knee - hip);
+            let turns = solve_toward_pole([hip, knee, ankle], target, Vec3::Z).unwrap();
+            assert!(posed_ankle(hip, knee, ankle, turns).distance(target) < 1e-4);
+            let bent = posed(turns);
+            let line = (target - hip).normalize();
+            let side = Vec3::Z.cross(line).normalize();
+            assert!((bent - hip).dot(side).abs() < 1e-4, "{bent:?}");
+            assert!(bent.z > hip.z + 0.05, "{bent:?}");
+            let kept = solve_two_link(hip, knee, ankle, target, Vec3::Z).unwrap();
+            generic.push(posed(kept));
+        }
+        // The general solver keeps the clip's own plane, which here is sideways.
+        assert!(generic[0].distance(generic[1]) > 0.05, "{generic:?}");
+        let along = [hip, hip + Vec3::Z * 0.4, hip + Vec3::Z * 0.8];
+        assert!(solve_toward_pole(along, hip + Vec3::Z * 0.7, Vec3::Z).is_none());
     }
 
     /// A thigh, a shin and a foot, `hip_height` over the model's origin.

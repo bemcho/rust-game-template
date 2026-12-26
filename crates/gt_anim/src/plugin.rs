@@ -1,5 +1,6 @@
 //! The Bevy side: the legs, the unseen rigs and the role pose overlay.
 
+mod feet;
 mod legs;
 mod overlay;
 mod rigs;

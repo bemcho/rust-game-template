@@ -5,6 +5,7 @@
 
 mod plugin;
 mod roles;
+mod step;
 mod stride;
 mod walk;
 
