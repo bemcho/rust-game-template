@@ -201,7 +201,9 @@ impl Step {
         terrain: &Terrain<F>,
     ) -> Result<Footing, WalkError> {
         let from = self.from.ankle;
-        let mut at = clip.at.lerp(from.xz(), held_back(self.share, self.uneven_from));
+        let mut at = clip
+            .at
+            .lerp(from.xz(), held_back(self.share, self.uneven_from));
         if let Some((land, uneven)) = self.land {
             at = at.lerp(land.ankle.xz(), arrived(self.share, uneven));
         }

@@ -1770,8 +1770,8 @@ hidden. The node ignores picking and carries `KeepClear` for `KeepClearPlugin`.
 |---|---|
 | Data | `RagdollBody { bones, parts, contacts, brace, face_up, face_down }` with `RagdollPart`, `PartShape`, `JointLimit`, `PartKind`, `ContactSample`, `GetUpKey`; `humanoid()`, `is_valid()`, `layers(part)` |
 | Rules | `RagdollRules` (density, inertia, damping, sleep, contact, the hit's bounds), `RestRules`; the defaults suit a human |
-| Body (no plugin) | `Ragdoll`: `resolve`, `body`, `rules`, `bodies`, `metrics`, `set_metrics`; pose: `bind_pose`, `current_pose`, `brace_pose`, `write_pose`; fall: `activate`, `sample`, `measure_floor`, `hips`, `body_basis`, `speed`, `supported`, `rest_pose`, `rest_pose_change`, `rest_diagnostics`, `teardown`; rise: `recovery_pose`, `align_recovery_support`, `align_rise_to_ground`, `recovery_points`, `recovery_clearance`. `RagdollMetrics` |
-| Response | `RagdollBody::compact_humanoid`, `Ragdoll::{resolve_scaled, push, advance_catch, limit_handover, begin_rise}`, `Push`, `CatchStep`, `ResponseRules`, `ResponseError`, `Rise::sample` |
+| Body (no plugin) | `Ragdoll`: `resolve`, `body`, `rules`, `bodies`, `metrics`, `set_metrics`; pose: `bind_pose`, `current_pose`, `brace_pose`, `write_pose`; fall: `activate`, `sample`, `measure_floor`, `hips`, `body_basis`, `speed`, `supported`, `rest_pose`, `rest_pose_change`, `rest_diagnostics`, `teardown`; rise: `recovery_pose`, `align_recovery_support`, `align_rise_to_ground`, `recovery_points`, `recovery_clearance`, `recovery_envelope`. `RagdollMetrics` |
+| Response | `RagdollBody::compact_humanoid`, `Ragdoll::{resolve_scaled, push, advance_catch, limit_handover, begin_rise}`, `Push`, `CatchStep`, `ResponseRules`, `ResponseError`, `Rise::sample`, `RiseStep`, `Envelope` |
 | Rest | `RestRules::scaled`, `RestWindow` with `new(rules)`, `observe`, `write_pose`, `elapsed`, `anchor` |
 | Get-up | `getup_facing(basis)`: face up or down, and the yaw to stand at |
 | Flags | none |
@@ -1819,9 +1819,12 @@ who falls and stands.
 
 **Optional hit and recovery helpers**
 
-- `compact_humanoid()` fits a controller root and 15 named descendants. It assumes
-  metre-sized model coordinates, +Y up, +Z forward and hanging limbs with
-  identity bind rotations. Check proxy dimensions against the skin. Use
+- `compact_humanoid()` needs 16 named joints under the character's own entity, the
+  animated `Root` included. It assumes metre-sized model coordinates, +Y up, +Z forward and hanging limbs with
+  identity bind rotations. `resolve_scaled` fits limb
+  lengths and foot samples to the bind pose, which must stand on the plane
+  through that entity. Check the limb radii and the torso and head sizes against
+  the skin. Use
   `Ragdoll::resolve_scaled(world, root, body, rules, units_per_metre)` and
   `RestRules::scaled(units_per_metre)` to convert SI tuning. Scale the model,
   gravity, world colliders, hit velocity and movement in the game. Keep model
@@ -1832,7 +1835,8 @@ who falls and stands.
   through the movement controller. One isolated joint simulates the nearest
   non-pelvis segment. It contributes rotation alongside a protective brace,
   with no scenery contacts or competing root motion. A second light push
-  during a catch returns `AlreadyActive`. On `Push::Fall`, use step 3 above.
+  during a catch returns `AlreadyActive`. On a body that is already physical,
+  `push` applies one more bounded hit, wakes it and returns `Push::Struck`. On `Push::Fall`, use step 3 above.
   Both `activate` and `teardown` clean up a catch. Represent stairs with
   individual solid treads so the physical body can hit each one.
 - Keep a fresh `RestWindow` for each fall. Its `write_pose` can replace step 6
@@ -1843,10 +1847,13 @@ who falls and stands.
   distance. It never limits solver velocities.
 - For a bounded rise, use the same held pose writer after moving the root
   in step 8. Capture `begin_rise(world, basis, idle, rules)` before teardown.
-  Call `Rise::sample(&rig, world, fraction, height_at)` once per display frame.
-  Repeat the same fraction on `Ok(false)`. A side start rolls onto the belly
-  first. Check clearance on each accepted pose and resume clips only after
-  `Ok(true)` at fraction 1.
+  Call `Rise::sample(&rig, world, fraction, height_at, clear)` once per display
+  frame. It asks `clear(world, &Envelope)` about each bar of every pose shown;
+  leave the ground out of it. Repeat the fraction on `RiseStep::Approaching` and
+  go on after `Reached`. On `Blocked` the last clear pose is back: call
+  `activate` with no velocity. `recovery_clearance` has gaps on long limbs,
+  `recovery_envelope` has none. A side start rolls onto the belly first. Resume
+  clips only after `Reached` at fraction 1.
 
 **Avian.** One Avian in the workspace, default features off; the crate takes
 `3d`, `parry-f32` and `xpbd_joints`. A game pins the same Avian, or it builds two
@@ -1998,7 +2005,7 @@ whose types do not mix.
 |---|---|
 | Roles | `BoneRole` (14 roles; `ALL`, `COUNT`, `mirror`), `RoleNames` (`new`, `name`, `role`) |
 | Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
-| Walking | `WalkState::advance`, `WalkRules`, `WalkFrame`, `WalkRig::{bind, pose, reset}`, `Ground`, `WalkError` |
+| Walking | `WalkState::advance`, `WalkRules`, `WalkFrame`, `WalkRig::{bind, pose, planted, reset}`, `Ground`, `WalkError` |
 | Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
 | Unseen rigs | `UnseenRigPlugin`, `UnseenRigSystems::{Note, Freeze}`, `SeenRigs` (`is_seen`, `mark_seen`, `is_known`), `UnseenRig` (`graph`), the systems `note_seen_rigs` and `freeze_unseen_rigs` |
 | Overlay | `RolePose` (`STILL`, `role`), `OverlayRig` (`new`), `RoleBone` (`role`, `body`, `is_held`), `tag_role_bones` with `OverlayTree`, `OverlayPlugin`, `OverlaySystems::{Capture, Lay}`, the systems `capture_held`, `lay_roots`, `lay_bones`, and the maths `posed_root`, `posed_bone` |
@@ -2042,9 +2049,13 @@ whose types do not mix.
   separate mutable query (use a `ParamSet`) before propagation. Freeze the result
   on pause. Skip the layer in flight and reset contacts on ownership changes or
   teleports. On `WalkError` the caller can keep the clip and reset stale locks.
-  Full contact holds the world landing and yaw on static ground. The ankle
-  follows one support sample, so the game must account for toe clearance at
-  edges. Both knees constrain the same pelvis height. Impossible reaches return
+  A foot stands where it landed or takes a step: up, over to its landing, down.
+  It clears steps up to `max_step`, looking `step_reach` along the travel, so the
+  ground callback is also sampled around a stepping foot (24 more calls each);
+  `None` there is skipped. A planted foot more than `max_stray` from the clip's
+  steps over to it in `step_seconds`. `planted()` tells which feet stand. A walk
+  starts at the phase where one foot passes the other. Knees bend toward the
+  model's +Z. Both knees constrain the same pelvis height. Impossible reaches return
   an error. Tune `ankle_width`, `narrowing` and `flexion` per clip.
 - **Unseen rigs.** Bevy evaluates every bone of every rig each frame, seen or
   not. In `PostUpdate`, after the camera and light visibility checks (a rig whose

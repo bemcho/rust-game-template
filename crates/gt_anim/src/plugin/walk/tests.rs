@@ -242,9 +242,8 @@ fn a_swinging_foot_is_over_the_next_tread_before_it_crosses_the_edge() {
                         let foot = picture.legs[side].foot;
                         walker.metres(walker.sole(side, foot).y - height)
                     };
-                    let tread = |picture: &Picture| {
-                        ground(picture.legs[side].foot.translation.xz()).height
-                    };
+                    let tread =
+                        |picture: &Picture| ground(picture.legs[side].foot.translation.xz()).height;
                     assert!(over(&now, tread(&now)) > -0.01, "foot {side} in a tread");
                     let Some(last) = &last else {
                         continue;
@@ -379,7 +378,10 @@ fn the_knees_bend_forward_and_never_flip() {
             for (leg, last) in now.legs.iter().zip(&mut last) {
                 let [thigh, knee, ankle] = leg.joints();
                 let bend = (knee - thigh).reject_from(ankle - thigh).normalize();
-                assert!(bend.z > 0.9 && bend.x.abs() < 0.2, "the knee bends to {bend}");
+                assert!(
+                    bend.z > 0.9 && bend.x.abs() < 0.2,
+                    "the knee bends to {bend}"
+                );
                 assert!(bend.dot(last.replace(bend).unwrap_or(bend)) > 0.98);
             }
         }

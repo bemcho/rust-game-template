@@ -166,7 +166,8 @@ impl WalkRig {
 
     /// Which feet, the left one first, stand still where they landed.
     pub fn planted(&self) -> [bool; 2] {
-        self.feet.map(|foot| foot.is_some_and(|foot| foot.is_down()))
+        self.feet
+            .map(|foot| foot.is_some_and(|foot| foot.is_down()))
     }
 
     /// Read all ten bones before any write. Apply the returned local transforms together.
