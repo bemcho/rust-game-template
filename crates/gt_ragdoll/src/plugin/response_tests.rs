@@ -3,8 +3,8 @@ use super::{
     rig::{global, named_descendant},
 };
 use crate::{
-    Envelope, JointLimit, Push, Ragdoll, RagdollBody, RagdollRules, ResponseError, ResponseRules,
-    RestRules, RestWindow, Rise, RiseStep,
+    Envelope, JointLimit, PartShape, Push, Ragdoll, RagdollBody, RagdollRules, ResponseError,
+    ResponseRules, RestRules, RestWindow, Rise, RiseStep,
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -46,6 +46,20 @@ fn figure(world: &mut World, scale: f32) -> Entity {
 
 fn compact(world: &mut World, scale: f32) -> Ragdoll {
     let character = figure(world, scale);
+    ragdoll_of(world, character, scale)
+}
+
+/// A figure whose arms hang straight, so that no arm reaches far beyond its trunk.
+fn narrow(world: &mut World, scale: f32) -> Ragdoll {
+    let character = figure(world, scale);
+    for name in ["Forearm.L", "Hand.L", "Forearm.R", "Hand.R"] {
+        let joint = named_descendant(world, character, name).unwrap();
+        world.get_mut::<Transform>(joint).unwrap().translation.x = 0.0;
+    }
+    ragdoll_of(world, character, scale)
+}
+
+fn ragdoll_of(world: &mut World, character: Entity, scale: f32) -> Ragdoll {
     let body = RagdollBody::compact_humanoid();
     Ragdoll::resolve_scaled(world, character, body, RagdollRules::default(), scale).unwrap()
 }
@@ -417,15 +431,21 @@ fn fall_down_treads(scale: f32, start: f32) -> Vec<Dip> {
     deep
 }
 
-/// Rises on level ground with nothing in the way, a sixtieth of the rise at a time.
-fn rise_to_idle(rise: &Rise, rig: &Ragdoll, world: &mut World) {
+/// Rises on level ground, a sixtieth of the rise at a time. Nothing may block it.
+fn rise_to_idle(
+    rise: &Rise,
+    rig: &Ragdoll,
+    world: &mut World,
+    clear: impl Fn(&World, &Envelope) -> bool,
+) {
     let mut sample = 0;
     for _ in 0..900 {
         let old = positions(rig, world);
         let step = rise
-            .sample(rig, world, sample as f32 / 60.0, |_, _| 0.0, |_, _| true)
+            .sample(rig, world, sample as f32 / 60.0, |_, _| 0.0, &clear)
             .unwrap();
         check_frame(rig, world, old);
+        assert_ne!(step, RiseStep::Blocked, "at sample {sample}");
         if step == RiseStep::Reached {
             if sample == 60 {
                 return;
@@ -461,7 +481,7 @@ fn back_belly_and_both_sides_reach_idle_with_bounded_joint_travel() {
                 .begin_rise(world, basis, idle.clone(), ResponseRules::default())
                 .unwrap();
             rig.teardown(world);
-            rise_to_idle(&rise, &rig, world);
+            rise_to_idle(&rise, &rig, world, |_, _| true);
             assert_eq!(rig.current_pose(world).unwrap(), idle);
         }
     }
@@ -489,7 +509,7 @@ fn the_root_a_walk_moved_is_back_at_the_idle_after_the_rise() {
         let rise = rig
             .begin_rise(&world, basis, idle, ResponseRules::default())
             .unwrap();
-        rise_to_idle(&rise, &rig, &mut world);
+        rise_to_idle(&rise, &rig, &mut world, |_, _| true);
         // The idle clip has the pose again, the joint above the hips included.
         let old = positions(&rig, &world);
         *world.get_mut::<Transform>(root).unwrap() = Transform::IDENTITY;
@@ -538,5 +558,48 @@ fn a_beam_over_a_shin_blocks_the_rise_and_leaves_the_last_clear_pose() {
             approached += 1;
         }
         assert!(approached > 2, "{approached} pictures");
+    }
+}
+
+#[test]
+fn a_body_resting_beside_a_wall_gets_up() {
+    for scale in [1.0, 3.0] {
+        let mut world = World::new();
+        let rig = narrow(&mut world, scale);
+        let basis = lie_down(&rig, &mut world);
+        let rise = rig
+            .begin_rise(&world, basis, rig.bind_pose(), ResponseRules::default())
+            .unwrap();
+        // 2 cm beside the upper arm, the widest the body is on this side.
+        let wall = (0.17922 + 0.06 + 0.02) * scale;
+        let clear = |_: &World, bar: &Envelope| bar.from.x.max(bar.to.x) + bar.radius < wall;
+        rise_to_idle(&rise, &rig, &mut world, clear);
+    }
+}
+
+#[test]
+fn the_envelope_covers_every_corner_of_a_box_part() {
+    let mut world = World::new();
+    let rig = compact(&mut world, 3.0);
+    let envelope = rig.recovery_envelope(&world);
+    for part in &rig.body.parts {
+        let PartShape::Box { size } = part.shape else {
+            continue;
+        };
+        let pose = global(&world, rig.bind[part.bone].0)
+            .unwrap()
+            .compute_transform();
+        for corner in 0..8 {
+            let side = |bit: usize| if corner & bit == 0 { -0.5 } else { 0.5 };
+            let local = Vec3::from_array(part.center)
+                + Vec3::from_array(size) * Vec3::new(side(1), side(2), side(4));
+            let point = pose.transform_point(local);
+            let covered = envelope.iter().any(|bar| {
+                let along = bar.to - bar.from;
+                let share = (point - bar.from).dot(along) / along.length_squared().max(1e-12);
+                point.distance(bar.from + along * share.clamp(0.0, 1.0)) <= bar.radius + 1e-4
+            });
+            assert!(covered, "corner {corner} of part on bone {}", part.bone);
+        }
     }
 }

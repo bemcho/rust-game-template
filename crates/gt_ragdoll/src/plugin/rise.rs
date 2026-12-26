@@ -229,13 +229,15 @@ impl Ragdoll {
     }
 
     /// The whole posed body without gaps, for a clearance check against solids: capsules,
-    /// hands and feet as they are, a box as the sphere around it. The body lies and stands
-    /// on the ground, so the ground is no solid here.
+    /// spheres, hands and feet as they are, a box as four bars along its bone. The body
+    /// lies and stands on the ground, so the ground is no solid here.
     pub fn recovery_envelope(&self, world: &World) -> Vec<Envelope> {
-        let parts = self.body.parts.iter().filter_map(|part| {
-            let pose = global(world, self.bind[part.bone].0)?.compute_transform();
-            Some(part_envelope(pose, part))
-        });
+        let parts = self
+            .body
+            .parts
+            .iter()
+            .filter_map(|part| Some((global(world, self.bind[part.bone].0)?, part)))
+            .flat_map(|(pose, part)| part_envelopes(pose.compute_transform(), part));
         let contacts = self.body.contacts.iter().filter_map(|contact| {
             let pose = global(world, self.bind[contact.bone].0)?.compute_transform();
             let along = pose.rotation * Vec3::Y * (contact.length * pose.scale.x);
@@ -249,19 +251,29 @@ impl Ragdoll {
     }
 }
 
-fn part_envelope(pose: Transform, part: &RagdollPart) -> Envelope {
-    let center = pose.translation + pose.rotation * (pose.scale * Vec3::from_array(part.center));
-    let (half, radius) = match part.shape {
-        PartShape::Box { size } => (0.0, Vec3::from_array(size).length() * 0.5),
-        PartShape::Capsule { radius, length } => (length * 0.5 - radius, radius),
-        PartShape::Sphere { radius } => (0.0, radius),
+/// The bars along the bone's y that cover a part.
+fn part_envelopes(pose: Transform, part: &RagdollPart) -> impl Iterator<Item = Envelope> {
+    let (across, half, radius) = match part.shape {
+        PartShape::Box { size } => {
+            // Each bar is the circle around one quarter of the cross-section.
+            let quarter = Vec3::from_array(size).xz() * 0.25;
+            let sides = [[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]];
+            let across = sides.map(|side| quarter * Vec2::from_array(side));
+            (across.to_vec(), size[1] * 0.5, quarter.length())
+        }
+        PartShape::Capsule { radius, length } => (vec![Vec2::ZERO], length * 0.5 - radius, radius),
+        PartShape::Sphere { radius } => (vec![Vec2::ZERO], 0.0, radius),
     };
     let reach = pose.rotation * Vec3::Y * (half * pose.scale.x);
-    Envelope {
-        from: center - reach,
-        to: center + reach,
-        radius: radius * pose.scale.x,
-    }
+    across.into_iter().map(move |across| {
+        let offset = Vec3::from_array(part.center) + Vec3::new(across.x, 0.0, across.y);
+        let middle = pose.translation + pose.rotation * (pose.scale * offset);
+        Envelope {
+            from: middle - reach,
+            to: middle + reach,
+            radius: radius * pose.scale.x,
+        }
+    })
 }
 
 /// From a resting body's basis (`Ragdoll::body_basis`): whether it lies face up, and the yaw
