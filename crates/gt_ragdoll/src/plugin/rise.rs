@@ -115,7 +115,7 @@ impl Ragdoll {
     /// surface without moving the standing root. The caller calculates the
     /// maximum ground-minus-sample height and still checks solid clearance.
     pub fn align_recovery_support(&self, world: &mut World, fraction: f32, height_delta: f32) {
-        let Some(correction) = ground_lift(fraction, height_delta) else {
+        let Some(correction) = ground_lift(fraction, height_delta / self.units_per_metre) else {
             return;
         };
         let hip = self.bind[0].0;
@@ -129,7 +129,7 @@ impl Ragdoll {
             pose.translation += parent
                 .affine()
                 .inverse()
-                .transform_vector3(Vec3::Y * correction);
+                .transform_vector3(Vec3::Y * correction * self.units_per_metre);
         }
     }
 
@@ -147,7 +147,7 @@ impl Ragdoll {
             .iter()
             .map(|point| height_at(world, point.xz()) - point.y)
             .fold(f32::NEG_INFINITY, f32::max);
-        if correction.abs() <= 0.18 {
+        if correction.abs() <= 0.18 * self.units_per_metre {
             self.align_recovery_support(world, fraction, correction);
         }
         correction

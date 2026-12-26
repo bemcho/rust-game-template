@@ -39,6 +39,8 @@ pub struct RagdollMetrics {
 /// Collision layers are per part index, so two ragdolls physical at once pass through each
 /// other wherever a part would ignore that index of its own body.
 pub struct Ragdoll {
+    pub(super) units_per_metre: f32,
+    pub(super) catch: Option<super::response::Catch>,
     pub(super) root: Entity,
     pub(super) body: RagdollBody,
     pub(super) rules: RagdollRules,
@@ -133,6 +135,52 @@ pub(super) fn part_bottom(pose: Transform, part: &RagdollPart) -> Vec3 {
     }
 }
 
+pub(super) fn spawn_joint(
+    world: &mut World,
+    [parent, child]: [Entity; 2],
+    [anchor1, anchor2]: [Vec3; 2],
+    basis1: Quat,
+    limit: JointLimit,
+    damping: f32,
+) -> Entity {
+    let basis2 = Quat::IDENTITY;
+    match limit {
+        JointLimit::Ball { swing, twist } => world
+            .spawn((
+                SphericalJoint::new(parent, child)
+                    .with_local_anchor1(anchor1)
+                    .with_local_anchor2(anchor2)
+                    .with_local_basis1(basis1)
+                    .with_local_basis2(basis2)
+                    .with_twist_axis(Vec3::X)
+                    .with_swing_limits(-swing, swing)
+                    .with_twist_limits(-twist, twist),
+                JointCollisionDisabled,
+                JointDamping {
+                    linear: 0.0,
+                    angular: damping,
+                },
+            ))
+            .id(),
+        JointLimit::Hinge { min, max } => world
+            .spawn((
+                RevoluteJoint::new(parent, child)
+                    .with_local_anchor1(anchor1)
+                    .with_local_anchor2(anchor2)
+                    .with_local_basis1(basis1)
+                    .with_local_basis2(basis2)
+                    .with_hinge_axis(Vec3::X)
+                    .with_angle_limits(min, max),
+                JointCollisionDisabled,
+                JointDamping {
+                    linear: 0.0,
+                    angular: damping,
+                },
+            ))
+            .id(),
+    }
+}
+
 impl Ragdoll {
     /// Finds every bone of `body` under `root`, which must be in bind pose (joint axes are
     /// measured from it). `None` when a bone is missing. Panics on a body that is not valid.
@@ -155,6 +203,8 @@ impl Ragdoll {
         }
         let brace = vec![None; body.bones.len()];
         Some(Self {
+            units_per_metre: 1.0,
+            catch: None,
             root,
             body,
             rules,
@@ -248,6 +298,7 @@ impl Ragdoll {
         if !self.bodies.is_empty() {
             return;
         }
+        self.end_catch(world);
         let root = global(world, self.root)
             .expect("resolved actor")
             .compute_transform();
@@ -332,42 +383,14 @@ impl Ragdoll {
             // for the measured limb/twist axis, not twist_axis itself (the
             // `avatar_impact_xpbd_axis_remap` and swing-twist tests probe this).
             let basis1 = parent_bind.inverse() * child_bind;
-            let basis2 = Quat::IDENTITY;
-            let id = match part.limit {
-                JointLimit::Ball { swing, twist } => world
-                    .spawn((
-                        SphericalJoint::new(parent.entity, child.entity)
-                            .with_local_anchor1(anchor1)
-                            .with_local_anchor2(anchor2)
-                            .with_local_basis1(basis1)
-                            .with_local_basis2(basis2)
-                            .with_twist_axis(Vec3::X)
-                            .with_swing_limits(-swing, swing)
-                            .with_twist_limits(-twist, twist),
-                        JointCollisionDisabled,
-                        JointDamping {
-                            linear: 0.0,
-                            angular: self.rules.joint_damping,
-                        },
-                    ))
-                    .id(),
-                JointLimit::Hinge { min, max } => world
-                    .spawn((
-                        RevoluteJoint::new(parent.entity, child.entity)
-                            .with_local_anchor1(anchor1)
-                            .with_local_anchor2(anchor2)
-                            .with_local_basis1(basis1)
-                            .with_local_basis2(basis2)
-                            .with_hinge_axis(Vec3::X)
-                            .with_angle_limits(min, max),
-                        JointCollisionDisabled,
-                        JointDamping {
-                            linear: 0.0,
-                            angular: self.rules.joint_damping,
-                        },
-                    ))
-                    .id(),
-            };
+            let id = spawn_joint(
+                world,
+                [parent.entity, child.entity],
+                [anchor1, anchor2],
+                basis1,
+                part.limit,
+                self.rules.joint_damping,
+            );
             self.joints.push(id);
         }
     }
@@ -486,18 +509,29 @@ impl Ragdoll {
     /// Puts the simulated pose on the bones, `alpha` of the way from the previous sample
     /// to the current one.
     pub fn write_pose(&self, world: &mut World, alpha: f32) {
-        for (part, body) in self.body.parts.iter().zip(&self.bodies) {
+        let alpha = alpha.clamp(0.0, 1.0);
+        let samples = self.bodies.iter().map(|body| {
+            (
+                body.previous.position.lerp(body.current.position, alpha),
+                body.previous
+                    .rotation
+                    .slerp(body.current.rotation, alpha)
+                    .normalize(),
+            )
+        });
+        self.write_samples(world, samples);
+    }
+
+    pub(super) fn write_samples(
+        &self,
+        world: &mut World,
+        samples: impl Iterator<Item = (Vec3, Quat)>,
+    ) {
+        for ((part, body), (center, rotation)) in
+            self.body.parts.iter().zip(&self.bodies).zip(samples)
+        {
             let entity = self.bind[part.bone].0;
-            let rotation = body
-                .previous
-                .rotation
-                .slerp(body.current.rotation, alpha.clamp(0.0, 1.0))
-                .normalize();
-            let position = body
-                .previous
-                .position
-                .lerp(body.current.position, alpha.clamp(0.0, 1.0))
-                - rotation * body.center;
+            let position = center - rotation * body.center;
             let Some(parent) = world
                 .get::<ChildOf>(entity)
                 .and_then(|p| global(world, p.parent()))
@@ -634,6 +668,7 @@ impl Ragdoll {
 
     /// Ends the physical state: despawns the joints and bodies. The bones keep their pose.
     pub fn teardown(&mut self, world: &mut World) {
+        self.end_catch(world);
         self.brace.fill(None);
         for entity in self.joints.drain(..) {
             world.despawn(entity);

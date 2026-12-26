@@ -1771,7 +1771,8 @@ hidden. The node ignores picking and carries `KeepClear` for `KeepClearPlugin`.
 | Data | `RagdollBody { bones, parts, contacts, brace, face_up, face_down }` with `RagdollPart`, `PartShape`, `JointLimit`, `PartKind`, `ContactSample`, `GetUpKey`; `humanoid()`, `is_valid()`, `layers(part)` |
 | Rules | `RagdollRules` (density, inertia, damping, sleep, contact, the hit's bounds), `RestRules`; the defaults suit a human |
 | Body (no plugin) | `Ragdoll`: `resolve`, `body`, `rules`, `bodies`, `metrics`, `set_metrics`; pose: `bind_pose`, `current_pose`, `brace_pose`, `write_pose`; fall: `activate`, `sample`, `measure_floor`, `hips`, `body_basis`, `speed`, `supported`, `rest_pose`, `rest_pose_change`, `rest_diagnostics`, `teardown`; rise: `recovery_pose`, `align_recovery_support`, `align_rise_to_ground`, `recovery_points`, `recovery_clearance`. `RagdollMetrics` |
-| Rest | `RestWindow`: `new(rules)`, `observe`, `elapsed`, `anchor` |
+| Response | `RagdollBody::compact_humanoid`, `Ragdoll::{resolve_scaled, push, advance_catch, limit_handover, begin_rise}`, `Push`, `CatchStep`, `ResponseRules`, `ResponseError`, `Rise::sample` |
+| Rest | `RestRules::scaled`, `RestWindow` with `new(rules)`, `observe`, `write_pose`, `elapsed`, `anchor` |
 | Get-up | `getup_facing(basis)`: face up or down, and the yaw to stand at |
 | Flags | none |
 
@@ -1785,14 +1786,14 @@ index, so two ragdolls physical at once partly pass through each other.
 
 - A model whose descendants carry the body's bone names, resolved while it is
   still in bind pose: the joint axes are measured from it.
-- Avian's `PhysicsPlugins` in the schedule it wants, at a fixed rate (Roadside:
-  `FixedPostUpdate`, 120 Hz, 6 substeps).
+- Avian's `PhysicsPlugins` in the schedule it wants, at a fixed rate
+  such as `FixedPostUpdate` at 120 Hz with 6 substeps.
 - Its world's colliders on membership bit 0, with filters that include the parts'
   bits (1 to the number of parts): Avian needs each side to accept the other, or
   the parts fall through. Avian's default layers do both.
 - Its ground as height functions, for `measure_floor` and `align_rise_to_ground`.
 
-**The lifecycle, Roadside's recipe.** The crate has no system: the game decides
+**The lifecycle.** The crate has no system: the game decides
 who falls and stands.
 
 1. Bind (`Ragdoll::resolve`) when the character's scene is ready.
@@ -1815,6 +1816,37 @@ who falls and stands.
 10. A blocked sample restores the last clear pose and calls `activate` with no
     velocity.
 11. At the end restore the idle and resume the clips.
+
+**Optional hit and recovery helpers**
+
+- `compact_humanoid()` fits a controller root and 15 named descendants. It assumes
+  metre-sized model coordinates, +Y up, +Z forward and hanging limbs with
+  identity bind rotations. Check proxy dimensions against the skin. Use
+  `Ragdoll::resolve_scaled(world, root, body, rules, units_per_metre)` and
+  `RestRules::scaled(units_per_metre)` to convert SI tuning. Scale the model,
+  gravity, world colliders, hit velocity and movement in the game. Keep model
+  scale distinct from units per metre when a mesh also needs resizing.
+- After animation call `push(world, contact, delta_velocity, response_rules)`.
+  On `Push::Catch`, keep the clip and call `advance_catch(world, dt)` over a
+  fresh pose each frame until `CatchStep::finished`. Pass its displacement
+  through the movement controller. One isolated joint simulates the nearest
+  non-pelvis segment. It contributes rotation alongside a protective brace,
+  with no scenery contacts or competing root motion. A second light push
+  during a catch returns `AlreadyActive`. On `Push::Fall`, use step 3 above.
+  Both `activate` and `teardown` clean up a catch. Represent stairs with
+  individual solid treads so the physical body can hit each one.
+- Keep a fresh `RestWindow` for each fall. Its `write_pose` can replace step 6
+  and holds a single world pose once the body settles. Continue observing
+  support and motion. For a transfer on an unchanged root, save `current_pose`
+  before the write and call `limit_handover(world, &previous, &rules)` after it.
+  It shortens the blend until every joint origin moves within the configured
+  distance. It never limits solver velocities.
+- For a bounded rise, use the same held pose writer after moving the root
+  in step 8. Capture `begin_rise(world, basis, idle, rules)` before teardown.
+  Call `Rise::sample(&rig, world, fraction, height_at)` once per display frame.
+  Repeat the same fraction on `Ok(false)`. A side start rolls onto the belly
+  first. Check clearance on each accepted pose and resume clips only after
+  `Ok(true)` at fraction 1.
 
 **Avian.** One Avian in the workspace, default features off; the crate takes
 `3d`, `parry-f32` and `xpbd_joints`. A game pins the same Avian, or it builds two
