@@ -8,6 +8,28 @@ use parry3d::shape::{Ball, Capsule, Shape, TriMesh};
 
 /// Leave half a millimetre at a wall so a cast along it can start clear.
 const GAP: f32 = 0.0005;
+/// What a body presses into by less than this only touches it.
+const TOUCH_M: f32 = 0.002;
+/// A body that does not step up is lifted this far over the floor, so that the floor does not
+/// hold it.
+const LIFT_M: f32 = 0.0025;
+/// It may come to rest this far over the floor on the foot of a leaning wall.
+const SKIN_M: f32 = 2.0 * LIFT_M;
+/// A ball of this radius finds the floor over the cracks between triangles.
+const CRACK_M: f32 = 0.005;
+/// Where a body rests on an edge, walkable floor lies this far behind the edge: the tread of a
+/// step, and not the face of a wall.
+const TREAD_M: [f32; 2] = [0.02, 0.05];
+/// That floor lies no farther above or below the edge than a walkable slope climbs on the way.
+const TREAD_RISE_M: f32 = 0.06;
+/// The way to the raised, unmoving and struck places is a cast that ignores what is touched
+/// already and left behind.
+const LEAVING: ShapeCastOptions = ShapeCastOptions {
+    max_time_of_impact: 1.0,
+    target_distance: 0.0,
+    stop_at_penetration: false,
+    compute_impact_geometry_on_penetration: true,
+};
 
 /// Triangles in world metres, indexed once for all the queries.
 #[derive(Debug)]
@@ -42,6 +64,10 @@ pub struct BodySize {
 }
 
 impl BodySize {
+    fn is_finite(self) -> bool {
+        self.radius_m.is_finite() && self.height_m.is_finite()
+    }
+
     fn capsule(self) -> Capsule {
         Capsule::new(
             Vec3::Y * self.radius_m,
@@ -57,6 +83,16 @@ pub struct StepLimits {
     pub up_m: f32,
     pub down_m: f32,
     pub steepest_rad: f32,
+}
+
+impl StepLimits {
+    fn is_finite(self) -> bool {
+        self.up_m.is_finite() && self.down_m.is_finite() && self.steepest_rad.is_finite()
+    }
+
+    fn is_walkable(self, normal: Vec3) -> bool {
+        normal.y >= self.steepest_rad.cos()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,28 +119,54 @@ impl SolidMesh {
     }
 
     /// The highest floor under `at` from `up_m` above to `down_m` below, with its upward normal.
+    /// A crack of a few millimetres between triangles is floor.
     pub fn floor(&self, at: Vec3, up_m: f32, down_m: f32) -> Option<(f32, Vec3)> {
         // Parry excludes the far end of a ray. Start just above the near end too,
         // so a triangle facing down is hit from above even at the upper limit.
         const EPS: f32 = 1e-5;
         let ray = Ray::new(at + Vec3::Y * (up_m + EPS), Vec3::NEG_Y);
-        let hit =
-            self.mesh
-                .cast_local_ray_and_get_normal(&ray, up_m + down_m + 2.0 * EPS, false)?;
-        Some((ray.origin.y - hit.time_of_impact, hit.normal))
+        let reach = up_m + down_m + 2.0 * EPS;
+        if !(ray.origin.is_finite() && reach.is_finite()) {
+            return None;
+        }
+        self.mesh
+            .cast_local_ray_and_get_normal(&ray, reach, false)
+            .map(|hit| (ray.origin.y - hit.time_of_impact, hit.normal))
+            .or_else(|| self.floor_over_a_crack(ray.origin, reach))
+    }
+
+    fn floor_over_a_crack(&self, from: Vec3, reach: f32) -> Option<(f32, Vec3)> {
+        let ball = Ball::new(CRACK_M);
+        let hit = self.cast(&ball, from, Vec3::NEG_Y * reach, LEAVING)?;
+        Some((hit.witness1.y, hit.normal1))
     }
 
     /// How far a ball goes from `from` toward `to` before it touches, as a share of the way.
+    /// One that touches at `from` goes nowhere, unless it has no way to go. No way is found
+    /// through numbers that are not finite.
     pub fn ball_way(&self, from: Vec3, to: Vec3, radius_m: f32) -> f32 {
-        self.cast(&Ball::new(radius_m), from, to - from, true)
+        if !(from.is_finite() && to.is_finite() && radius_m.is_finite()) {
+            return 0.0;
+        }
+        let options = ShapeCastOptions {
+            stop_at_penetration: true,
+            ..LEAVING
+        };
+        self.cast(&Ball::new(radius_m), from, to - from, options)
             .map_or(1.0, |hit| hit.time_of_impact)
     }
 
-    /// Whether the body fits here. Touching the floor is fine.
+    /// Whether the body fits here. Touching the floor, level or sloping, is fine.
     pub fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
+        if !(feet.is_finite() && body.is_finite()) {
+            return false;
+        }
         let mut capsule = body.capsule();
-        capsule.radius -= GAP;
-        let pose = Pose::from_translation(feet);
+        capsule.radius -= TOUCH_M;
+        let rest = self
+            .floor(feet, SKIN_M, SKIN_M)
+            .map_or(0.0, |(_, normal)| rest_on_slope(normal, body));
+        let pose = Pose::from_translation(feet + Vec3::Y * rest);
         !query::intersection_test(&Pose::IDENTITY, &self.mesh, &pose, &capsule)
             .expect("Parry supports capsule against TriMesh")
             .intersecting
@@ -115,7 +177,7 @@ impl SolidMesh {
         shape: &dyn Shape,
         from: Vec3,
         delta: Vec3,
-        stop_at_penetration: bool,
+        options: ShapeCastOptions,
     ) -> Option<ShapeCastHit> {
         query::cast_shapes(
             &Pose::IDENTITY,
@@ -124,53 +186,80 @@ impl SolidMesh {
             &Pose::from_translation(from),
             delta,
             shape,
-            ShapeCastOptions {
-                max_time_of_impact: 1.0,
-                stop_at_penetration,
-                ..Default::default()
-            },
+            options,
         )
         .expect("Parry supports balls and capsules against TriMesh")
     }
 
     /// Moves a standing body level by `along` on (x, z) and sets its feet on the floor it reaches.
+    /// Numbers that are not finite leave it where it is, `blocked`.
     pub fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
         let mut result = Stepped {
             feet,
-            ground_normal: Vec3::Y,
+            ground_normal: self
+                .floor(feet, limits.up_m, limits.down_m)
+                .map_or(Vec3::Y, |(_, normal)| normal),
             blocked: false,
         };
         let pieces = (along.length() / (body.radius_m * 0.5)).ceil();
-        if !pieces.is_finite() || body.radius_m <= 0.0 {
+        let sound = feet.is_finite() && body.is_finite() && limits.is_finite();
+        if !sound || !pieces.is_finite() || body.radius_m <= 0.0 {
             result.blocked = true;
             return result;
         }
         let pieces = (pieces as u32).max(1);
         let motion = Vec3::new(along.x, 0.0, along.y) / pieces as f32;
-        let capsule = body.capsule();
-        let min_y = limits.steepest_rad.cos();
         for _ in 0..pieces {
-            let raised = self.raise(result.feet, &capsule, limits.up_m);
-            let (across, blocked) = self.slide(raised, motion, &capsule);
-            let Some((next, normal)) = self.land(across, result.feet.y, &capsule, limits, min_y)
-            else {
+            let Some(piece) = self.piece(result.feet, motion, body, limits) else {
                 result.blocked = true;
                 break;
             };
-            result.blocked |= blocked;
-            if blocked && next == result.feet {
+            result.blocked |= piece.blocked;
+            result.ground_normal = piece.ground_normal;
+            if piece.blocked && piece.feet == result.feet {
                 break;
             }
-            result.feet = next;
-            result.ground_normal = normal;
+            result.feet = piece.feet;
         }
         result
+    }
+
+    /// One short piece of a step: over what can be stepped on, else along the foot of it.
+    fn piece(
+        &self,
+        feet: Vec3,
+        motion: Vec3,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Stepped> {
+        let capsule = body.capsule();
+        [limits.up_m, self.lift(feet, body, limits)]
+            .into_iter()
+            .find_map(|up| {
+                let raised = self.raise(feet, &capsule, up);
+                let (across, blocked) = self.slide(raised, motion, &capsule);
+                let (feet, ground_normal) = self.land(across, feet.y, &capsule, limits)?;
+                Some(Stepped {
+                    feet,
+                    ground_normal,
+                    blocked,
+                })
+            })
+    }
+
+    /// How far to raise the feet so that they are just off the floor, and never higher each time.
+    fn lift(&self, feet: Vec3, body: BodySize, limits: StepLimits) -> f32 {
+        self.floor(feet, SKIN_M, limits.down_m)
+            .map_or(LIFT_M, |(floor, normal)| {
+                floor + rest_on_slope(normal, body) + LIFT_M - feet.y
+            })
+            .max(GAP)
     }
 
     fn raise(&self, feet: Vec3, capsule: &Capsule, up: f32) -> Vec3 {
         // Only the top cap enters new space on the way up.
         let head = feet + capsule.segment.b;
-        let hit = self.cast(&Ball::new(capsule.radius), head, Vec3::Y * up, false);
+        let hit = self.cast(&Ball::new(capsule.radius), head, Vec3::Y * up, LEAVING);
         let rise = hit.map_or(up, |hit| (up * hit.time_of_impact - GAP).max(0.0));
         feet + Vec3::Y * rise
     }
@@ -178,11 +267,13 @@ impl SolidMesh {
     fn slide(&self, mut at: Vec3, mut motion: Vec3, capsule: &Capsule) -> (Vec3, bool) {
         let mut blocked = false;
         for _ in 0..4 {
-            let Some(hit) = self.cast(capsule, at, motion, false) else {
+            let Some(hit) = self.cast(capsule, at, motion, LEAVING) else {
                 return (at + motion, blocked);
             };
             blocked = true;
-            let fraction = (hit.time_of_impact - GAP / motion.length()).max(0.0);
+            // The gap lies along the wall's normal, however flat the way meets the wall.
+            let approach = motion.dot(hit.normal1).abs().max(f32::MIN_POSITIVE);
+            let fraction = (hit.time_of_impact - GAP / approach).max(0.0);
             at += motion * fraction;
             let wall = Vec3::new(hit.normal1.x, 0.0, hit.normal1.z);
             let Some(normal) = wall.try_normalize() else {
@@ -203,25 +294,42 @@ impl SolidMesh {
         start_y: f32,
         capsule: &Capsule,
         limits: StepLimits,
-        min_y: f32,
     ) -> Option<(Vec3, Vec3)> {
         // The rim of the capsule can still touch a ledge when its centre is over empty air.
         let (floor, normal) = self.floor(at, 0.0, at.y - start_y + limits.down_m)?;
-        if normal.y < min_y {
+        if !limits.is_walkable(normal) {
             return None;
         }
         let down = Vec3::Y * (floor - at.y);
-        if let Some(hit) = self.cast(capsule, at, down, false) {
-            // A rounded toe must not ratchet up the edge of a step higher than the limit.
-            if hit.witness1.y > start_y + limits.up_m + GAP {
-                return None;
-            }
-            at += down * hit.time_of_impact;
-        } else {
-            at.y = floor;
-        }
-        Some((at, normal))
+        let Some(hit) = self.cast(capsule, at, down, LEAVING) else {
+            return Some((at.with_y(floor), normal));
+        };
+        at += down * hit.time_of_impact;
+        let over_floor = at.y - floor;
+        // From higher up the next step would not find this floor again.
+        let returns = over_floor <= limits.down_m;
+        // A rounded toe must not ratchet up the edge of a step higher than the limit.
+        let in_reach = hit.witness1.y <= start_y + limits.up_m + GAP;
+        let carried = over_floor <= SKIN_M || self.is_tread(hit.witness1, at, limits);
+        (returns && in_reach && carried).then_some((at, normal))
     }
+
+    /// Whether what a body at `at` touches at `contact` is the edge of something to stand on.
+    fn is_tread(&self, contact: Vec3, at: Vec3, limits: StepLimits) -> bool {
+        let Some(inward) = (contact - at).with_y(0.0).try_normalize() else {
+            return true;
+        };
+        TREAD_M.into_iter().any(|behind| {
+            self.floor(contact + inward * behind, TREAD_RISE_M, TREAD_RISE_M)
+                .is_some_and(|(_, normal)| limits.is_walkable(normal))
+        })
+    }
+}
+
+/// How far over the floor under its middle a round foot rests on a slope.
+fn rest_on_slope(normal: Vec3, body: BodySize) -> f32 {
+    let steepest_stood_on = 0.5;
+    body.radius_m * (1.0 / normal.y.max(steepest_stood_on) - 1.0)
 }
 
 #[cfg(test)]
@@ -374,7 +482,7 @@ mod tests {
     #[test]
     fn a_drop_beyond_the_limit_is_refused() {
         let moved = stair(0.41).step(Vec3::new(2.0, 0.41, 0.0), -Vec2::X * 2.0, BODY, LIMITS);
-        assert!(moved.blocked && moved.feet.x >= 1.0, "{moved:?}");
+        assert!(moved.blocked && moved.feet.x >= 1.0 - CRACK_M, "{moved:?}");
         assert!((moved.feet.y - 0.41).abs() < 0.001);
     }
 
@@ -395,6 +503,176 @@ mod tests {
                 assert!(moved.blocked && moved.feet.x <= 1.0, "{moved:?}");
             }
         }
+    }
+
+    /// Walks `metres` at 1.4 m/s, 60 pictures a second.
+    fn walk(mesh: &SolidMesh, mut feet: Vec3, way: Vec2, metres: f32) -> Stepped {
+        let along = way.normalize() * (1.4 / 60.0);
+        let mut last = mesh.step(feet, Vec2::ZERO, BODY, LIMITS);
+        for _ in 0..(metres / along.length()) as u32 {
+            last = mesh.step(feet, along, BODY, LIMITS);
+            feet = last.feet;
+        }
+        last
+    }
+
+    /// Twelve steps up along +x from x = 0, 4 m wide, with a landing behind them.
+    fn flight(riser: f32, tread: f32) -> Vec<[Vec3; 3]> {
+        let mut triangles = strip(-5.0, 0.0, 0.0, 0.0).to_vec();
+        for i in 0..12 {
+            let (x, y) = (i as f32 * tread, i as f32 * riser);
+            triangles.extend(strip(x, y, x, y + riser));
+            let end = if i == 11 { x + 5.0 } else { x + tread };
+            triangles.extend(strip(x, y + riser, end, y + riser));
+        }
+        triangles
+    }
+
+    fn moved_by(triangles: &[[Vec3; 3]], offset: Vec3) -> Vec<[Vec3; 3]> {
+        triangles.iter().map(|t| t.map(|v| v + offset)).collect()
+    }
+
+    #[test]
+    fn a_steep_face_is_not_climbed_in_small_steps_and_can_be_left() {
+        for lean_deg in [5.0f32, 10.0, 15.0, 30.0, 40.0] {
+            let foot = strip(1.0, 0.0, 1.0 + 3.0 * lean_deg.to_radians().tan(), 3.0);
+            let mesh = SolidMesh::new(&[level(), foot].concat()).unwrap();
+            for way in [Vec2::X, Vec2::new(1.0, 5.0), Vec2::new(5.0, 1.0)] {
+                let at_wall = walk(&mesh, Vec3::Z * -3.0, way, 3.0);
+                assert!(at_wall.feet.y <= SKIN_M, "{lean_deg} {way} {at_wall:?}");
+                let back = walk(&mesh, at_wall.feet, -Vec2::X, 0.5);
+                let left = at_wall.feet.x - back.feet.x;
+                assert!(left > 0.45, "{lean_deg} {way} {at_wall:?} {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_leaning_wall_is_slid_along() {
+        let foot = strip(1.0, 0.0, 1.26, 3.0);
+        let mesh = SolidMesh::new(&[level(), foot].concat()).unwrap();
+        let moved = mesh.step(Vec3::ZERO, Vec2::ONE, BODY, LIMITS);
+        assert!(moved.feet.z >= 0.95 && moved.feet.x < 0.8, "{moved:?}");
+        let walked = walk(&mesh, Vec3::Z * -3.0, Vec2::ONE, 5.0);
+        assert!(walked.feet.z > 0.4, "{walked:?}");
+    }
+
+    #[test]
+    fn a_crack_of_a_millimetre_is_floor() {
+        let cracked = [strip(-5.0, 0.0, 0.0695, 0.0), strip(0.0705, 0.0, 5.0, 0.0)];
+        let mesh = SolidMesh::new(&cracked.concat()).unwrap();
+        assert!(mesh.floor(Vec3::X * 0.07, 0.1, 0.1).is_some());
+        let moved = mesh.step(Vec3::ZERO, Vec2::X * 0.07, BODY, LIMITS);
+        assert!(!moved.blocked, "{moved:?}");
+        assert!(moved.feet.distance(Vec3::X * 0.07) < 0.002, "{moved:?}");
+    }
+
+    #[test]
+    fn a_slope_one_can_walk_is_clear_to_stand_on() {
+        for degrees in [0.0f32, 5.0, 20.0, 44.0] {
+            let rise = 5.0 * degrees.to_radians().tan();
+            let mesh = SolidMesh::new(&strip(-5.0, -rise, 5.0, rise)).unwrap();
+            let (y, _) = mesh.floor(Vec3::ZERO, 0.1, 0.1).unwrap();
+            assert!(mesh.is_clear(Vec3::Y * y, BODY), "{degrees}");
+        }
+    }
+
+    #[test]
+    fn a_blocked_step_knows_the_slope_it_stands_on() {
+        let mesh = SolidMesh::new(&strip(-5.0, -2.5, 0.05, 0.025)).unwrap();
+        let stood = mesh.step(Vec3::ZERO, Vec2::X, BODY, LIMITS);
+        assert!(stood.blocked, "{stood:?}");
+        assert!((stood.ground_normal.y - 0.894).abs() < 0.001, "{stood:?}");
+    }
+
+    #[test]
+    fn numbers_that_are_not_finite_move_nothing() {
+        let mesh = wall();
+        let nan = f32::NAN;
+        let steep = StepLimits {
+            steepest_rad: nan,
+            ..LIMITS
+        };
+        let high = StepLimits {
+            up_m: f32::INFINITY,
+            ..LIMITS
+        };
+        for limits in [steep, high] {
+            let moved = mesh.step(Vec3::ZERO, Vec2::X, BODY, limits);
+            assert!(moved.blocked && moved.feet == Vec3::ZERO, "{moved:?}");
+        }
+        assert!(mesh.step(Vec3::X * nan, Vec2::X, BODY, LIMITS).blocked);
+        assert!(mesh.step(Vec3::ZERO, Vec2::X * nan, BODY, LIMITS).blocked);
+        assert!(!mesh.is_clear(Vec3::X * nan, BODY));
+        assert_eq!(mesh.ball_way(Vec3::Y, Vec3::X * nan, 0.1), 0.0);
+        assert_eq!(mesh.floor(Vec3::Y * nan, 0.1, 0.1), None);
+    }
+
+    #[test]
+    fn a_flight_of_stairs_is_walked_up_down_aslant_and_along_an_edge() {
+        let side = |x: f32| [-2.0, 2.0].map(|z| (x, z));
+        for (riser, tread) in [(0.15, 0.35), (0.17, 0.28), (0.20, 0.25)] {
+            let railings = side(0.0).map(|(_, z)| {
+                quad(
+                    Vec3::new(-1.0, 0.0, z),
+                    Vec3::new(6.0, 0.0, z),
+                    Vec3::new(6.0, 6.0, z),
+                    Vec3::new(-1.0, 6.0, z),
+                )
+            });
+            let mesh = SolidMesh::new(&[flight(riser, tread), railings.concat()].concat()).unwrap();
+            let run = 12.0 * tread + 2.0;
+            for way in [Vec2::X, Vec2::new(1.0, 0.3), Vec2::new(1.0, -0.6)] {
+                let up = walk(&mesh, Vec3::X * -1.0, way, 2.0 * run);
+                assert!((up.feet.y - 12.0 * riser).abs() < 0.001, "{way} {up:?}");
+                let down = walk(&mesh, up.feet, -way, 3.0 * run);
+                assert!(down.feet.y.abs() < 0.001, "{way} {down:?}");
+            }
+            let edge = walk(&mesh, Vec3::new(-0.31, 0.0, -1.5), Vec2::Y, 2.0);
+            assert!(edge.feet.z > 0.4 && edge.feet.y.abs() < 0.001, "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn a_corner_holds_the_body_still_and_lets_it_go() {
+        let turned = [
+            level(),
+            quad(
+                Vec3::new(-1.0, 0.0, 3.0),
+                Vec3::new(3.0, 0.0, -1.0),
+                Vec3::new(3.0, 3.0, -1.0),
+                Vec3::new(-1.0, 3.0, 3.0),
+            ),
+            quad(
+                Vec3::new(0.0, 0.0, 4.0),
+                Vec3::new(2.5, 0.0, -2.0),
+                Vec3::new(2.5, 3.0, -2.0),
+                Vec3::new(0.0, 3.0, 4.0),
+            ),
+        ]
+        .concat();
+        let mesh = SolidMesh::new(&turned).unwrap();
+        let held = walk(&mesh, Vec3::ZERO, Vec2::ONE, 6.0);
+        let still = walk(&mesh, held.feet, Vec2::ONE, 1.0);
+        assert!(held.feet.distance(still.feet) < 0.02, "{held:?} {still:?}");
+        assert!(mesh.is_clear(still.feet, BODY), "{still:?}");
+        let back = walk(&mesh, still.feet, -Vec2::ONE, 1.0);
+        assert!(back.feet.distance(still.feet) > 0.9, "{still:?} {back:?}");
+    }
+
+    #[test]
+    fn far_from_the_origin_walls_and_stairs_hold_as_well() {
+        let far = Vec3::new(60.0, 40.0, 140.0);
+        let wall = [level(), strip(1.0, 0.0, 1.0, 3.0)].concat();
+        let mesh = SolidMesh::new(&moved_by(&wall, far)).unwrap();
+        for way in [Vec2::X, Vec2::ONE, Vec2::new(1.0, -4.0)] {
+            let held = walk(&mesh, far, way, 4.0);
+            assert!(held.feet.x - far.x < 0.71, "{way} {held:?}");
+            assert!((held.feet.y - far.y).abs() < 0.001, "{way} {held:?}");
+        }
+        let mesh = SolidMesh::new(&moved_by(&flight(0.17, 0.28), far)).unwrap();
+        let up = walk(&mesh, far - Vec3::X, Vec2::X, 6.0);
+        assert!((up.feet.y - far.y - 2.04).abs() < 0.001, "{up:?}");
     }
 
     #[test]

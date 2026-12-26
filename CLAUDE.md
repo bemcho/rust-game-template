@@ -75,6 +75,8 @@ cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warni
 # build turns that feature on (the rts starter shows the overlay), so the lines
 # above no longer check the crate as a game that wants no overlay gets it.
 cargo clippy -p gt_collision --all-targets -- -D warnings && cargo test -p gt_collision
+# ... and with its `sweep` feature, which nothing in the workspace turns on.
+cargo clippy -p gt_collision --all-features --all-targets -- -D warnings && cargo test -p gt_collision --features sweep
 ```
 
 Never use the `dev` feature in release, playtest or wasm32 builds: the walker
@@ -90,7 +92,7 @@ From a clean, committed worktree, with
 |---|---|
 | `check` | fmt, clippy `-D warnings`, test targets built but not run |
 | `test` | `cargo test --workspace`; filter with `pwq test -- NAME` |
-| `gate` | fmt, clippy, all tests, then the two `gt_collision` lines above |
+| `gate` | fmt, clippy, all tests, then the four `gt_collision` commands above |
 | `build` | `cargo build --profile playtest -p dataviz`, then `-p rts` |
 | `verify` | `build`, then the walks below: dataviz (`start`, `turned`, `settings`, `rebound`, `audio_tab`; the stored rebind and one save from the new key), rts (`start`, `jumped`, `whole`, `restored`, `ridge`, `minimap`, `minimap_jump`, `minimap_wheel`, `fullmap`, `fullmap_zoomed`, `fullmap_panned`, `fullmap_closed`), rts-orders (`selected`, `hud`, `ordered`, `stopped`, `building`, `around`, `blast`, `removed`, `arrived`), rts-route (`ordered`, `building`, `around`, `removed`, `across`), rts-town (`ordered`, `arrived`), rts-compound (`ordered`, `at_wall`), rts-stack (`opened`, `cleared`, with `-f` for `frames.csv`), rts-sound and rts-sound-muted (`ordered`, `moved`, with `-f`), rts-intro (`intro-card`, `intro-town`, `intro-skipped`, `pause-after`, `settings-after`, `pause-return`, `quit-cancel`, `resumed-world`) and rts-npc (`start`, `scatter`, `gather`, `resumed`, `caravan`). Every rts walk runs with `-A`, which records the game's audio in `game.wav` on a private null sink, so none plays on the speakers; every rts walk but rts-intro passes `--no-intro`, and rts-stack alone passes `--no-npcs`, since its overlap check counts every disc on the map. The log checks differ per walk: rts for `Terrain: N samples built in M ms` and `Walk grid: 1024 tiles filled in`, unchanged camera distance over the minimap, a full-map click and no `Loading waits` warning; rts-orders for its selection (one `Selected` line only: the click on Stop did not reach the world), the stop, building, razing and an arrival of at least one unit with none held back or failed; rts-route for its building and razing; rts-town for `Every unit has arrived: 60 arrived, 0 held back, 0 failed`, or 59 with 1 held back (see todo-issues.md); rts-compound for `Every unit has arrived: 100 arrived, 0 held back, 0 failed`; the stack's `frames.csv` columns; for rts-sound a `game.wav` that is heard but not clipped and at least one sound request in `frames.csv`; for rts-sound-muted (`volume.master = 0`) a silent `game.wav`; for rts-intro `Intro: Skipped`; and for rts-npc a flight from a unit, a townsperson gathering at the building and that reaction `Expired`, a townsperson's `route ended: Blocked; turns back`, `Caravan reached point 1`, and no `route ended: Stuck`, `follow ended` or `No room for a` (a member of the cast left out). The phase needs 12 GiB free RAM |
 
