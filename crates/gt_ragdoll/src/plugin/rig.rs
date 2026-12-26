@@ -398,7 +398,7 @@ impl Ragdoll {
     // Apply one bounded point impulse to the closest physical proxy. Convert the
     // requested whole-body delta velocity into momentum, then use that body's
     // mass and inverse inertia to initialize linear and angular velocity.
-    fn apply_hit(&self, world: &mut World, contact: Vec3, velocity: Vec3) {
+    pub(super) fn apply_hit(&self, world: &mut World, contact: Vec3, velocity: Vec3) {
         if velocity == Vec3::ZERO {
             return;
         }

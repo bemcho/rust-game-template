@@ -255,9 +255,10 @@ impl RagdollBody {
         }
     }
 
-    /// Root plus fifteen named joints, Y up, Z forward, limbs down at rest.
-    /// The scene root stays with the controller. Dimensions are for a 1.75 m
-    /// model in metres. Adjust parts and contact samples to fit the bind pose.
+    /// Sixteen named joints, Y up, Z forward, limbs down at rest, for a 1.75 m model in
+    /// metres. The character root is an entity above the joint `Root`: a walk moves that
+    /// joint, so the rise has to bring it back to the idle with the others.
+    /// `Ragdoll::resolve_scaled` fits the limbs and feet to the model's bind pose.
     pub fn compact_humanoid() -> Self {
         use PartKind::{Arm, Head, Leg, Torso};
         let bones = [
@@ -276,6 +277,7 @@ impl RagdollBody {
             "Thigh.R",
             "Shin.R",
             "Foot.R",
+            "Root",
         ];
         let mut parts = vec![
             cuboid(0, None, 0.0, [0.30, 0.20, 0.21], ball(0.0, 0.0), Torso),
@@ -342,6 +344,7 @@ impl RagdollBody {
                     p[16],
                     p[17],
                     p[18],
+                    0.0,
                 ],
             }
         };
@@ -547,6 +550,16 @@ mod tests {
         }
         // The shared crouch.
         assert_eq!(body.face_up[2], body.face_down[2]);
+    }
+
+    #[test]
+    fn the_compact_humanoid_is_valid_and_carries_its_animated_root() {
+        let body = RagdollBody::compact_humanoid();
+        assert!(body.is_valid());
+        assert_eq!(body.bones.len(), 16);
+        assert_eq!(body.bones[0], "Hips");
+        assert_eq!(body.bones[15], "Root");
+        assert!(body.parts.iter().all(|part| part.bone != 15));
     }
 
     #[test]

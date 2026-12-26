@@ -12,5 +12,7 @@ mod rules;
 pub use body::{
     ContactSample, GetUpKey, JointLimit, PartKind, PartShape, RagdollBody, RagdollPart,
 };
-pub use plugin::{CatchStep, Push, Ragdoll, RagdollMetrics, RestWindow, Rise, getup_facing};
+pub use plugin::{
+    CatchStep, Envelope, Push, Ragdoll, RagdollMetrics, RestWindow, Rise, RiseStep, getup_facing,
+};
 pub use rules::{RagdollRules, ResponseError, ResponseRules, RestRules};

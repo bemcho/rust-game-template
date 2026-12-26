@@ -1,45 +1,62 @@
-use super::{fixture::physics_app, rig::global};
+use super::{
+    fixture::physics_app,
+    rig::{global, named_descendant},
+};
 use crate::{
-    JointLimit, Push, Ragdoll, RagdollBody, RagdollRules, ResponseRules, RestRules, RestWindow,
+    Envelope, JointLimit, Push, Ragdoll, RagdollBody, RagdollRules, ResponseError, ResponseRules,
+    RestRules, RestWindow, Rise, RiseStep,
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::f32::consts::FRAC_PI_2;
 
-fn compact(world: &mut World, scale: f32) -> Ragdoll {
-    let root = world
-        .spawn((Name::new("Root"), Transform::from_scale(Vec3::splat(scale))))
-        .id();
-    let body = RagdollBody::compact_humanoid();
-    let mut joints = vec![root];
-    for (name, (parent, x, y)) in body.bones.iter().zip([
-        (0, 0.0, 0.98),
-        (1, 0.0, 0.16),
-        (2, 0.0, 0.42),
-        (2, 0.25, 0.29),
-        (4, 0.0, -0.30),
-        (5, 0.0, -0.27),
-        (2, -0.25, 0.29),
-        (7, 0.0, -0.30),
-        (8, 0.0, -0.27),
-        (1, 0.11, 0.0),
-        (10, 0.0, -0.45),
-        (11, 0.0, -0.45),
-        (1, -0.11, 0.0),
-        (13, 0.0, -0.45),
-        (14, 0.0, -0.45),
-    ]) {
-        joints.push(
-            world
-                .spawn((
-                    Name::new(name.clone()),
-                    Transform::from_xyz(x, y, 0.0),
-                    ChildOf(joints[parent]),
-                ))
-                .id(),
-        );
+/// The joints of a scanned figure standing on the plane through its root, each hung from
+/// the joint named before it.
+const FIGURE: [(&str, &str, [f32; 3]); 16] = [
+    ("", "Root", [0.0; 3]),
+    ("Root", "Hips", [0.0, 0.86652, 0.0]),
+    ("Hips", "Spine", [0.0, 0.13224, 0.0]),
+    ("Spine", "Head", [0.0, 0.47502, 0.0]),
+    ("Spine", "Arm.L", [0.17922, 0.39672, 0.0]),
+    ("Arm.L", "Forearm.L", [0.08287, -0.2958, -0.00696]),
+    ("Forearm.L", "Hand.L", [0.08927, -0.23838, 0.04542]),
+    ("Spine", "Arm.R", [-0.17922, 0.39672, 0.0]),
+    ("Arm.R", "Forearm.R", [-0.06684, -0.2958, -0.0095]),
+    ("Forearm.R", "Hand.R", [-0.10287, -0.23838, 0.05142]),
+    ("Hips", "Thigh.L", [0.11818, 0.0, -0.01878]),
+    ("Thigh.L", "Shin.L", [0.02086, -0.38802, 0.0]),
+    ("Shin.L", "Foot.L", [0.0, -0.38802, 0.0]),
+    ("Hips", "Thigh.R", [-0.14079, 0.0, -0.0075]),
+    ("Thigh.R", "Shin.R", [-0.02484, -0.38802, 0.0]),
+    ("Shin.R", "Foot.R", [0.0, -0.38802, 0.0]),
+];
+
+fn figure(world: &mut World, scale: f32) -> Entity {
+    let character = world.spawn(Transform::from_scale(Vec3::splat(scale))).id();
+    for (parent, name, at) in FIGURE {
+        let parent = named_descendant(world, character, parent).unwrap_or(character);
+        world.spawn((
+            Name::new(name),
+            Transform::from_translation(Vec3::from_array(at)),
+            ChildOf(parent),
+        ));
     }
-    Ragdoll::resolve_scaled(world, root, body, RagdollRules::default(), scale).unwrap()
+    character
+}
+
+fn compact(world: &mut World, scale: f32) -> Ragdoll {
+    let character = figure(world, scale);
+    let body = RagdollBody::compact_humanoid();
+    Ragdoll::resolve_scaled(world, character, body, RagdollRules::default(), scale).unwrap()
+}
+
+fn solid(world: &mut World, scale: f32, size: Vec3, center: Vec3) {
+    let size = size * scale;
+    world.spawn((
+        RigidBody::Static,
+        Collider::cuboid(size.x, size.y, size.z),
+        Transform::from_translation(center * scale),
+    ));
 }
 
 fn positions(rig: &Ragdoll, world: &World) -> Vec<Vec3> {
@@ -67,6 +84,10 @@ fn one_arm_deflects_and_recovers_while_the_legs_keep_the_clip() {
         assert_eq!(
             rig.push(world, contact, Vec3::X * scale, ResponseRules::default()),
             Ok(Push::Catch)
+        );
+        assert_eq!(
+            rig.push(world, contact, Vec3::X * scale, ResponseRules::default()),
+            Err(ResponseError::AlreadyActive)
         );
         let mut travel = Vec3::ZERO;
         let mut peak = 0.0_f32;
@@ -103,6 +124,87 @@ fn one_arm_deflects_and_recovers_while_the_legs_keep_the_clip() {
             ),
             Ok(Push::Fall)
         );
+    }
+}
+
+#[test]
+fn the_character_itself_is_no_bone_of_its_body() {
+    let mut world = World::new();
+    let character = figure(&mut world, 1.0);
+    let joint = named_descendant(&world, character, "Root").unwrap();
+    let refused = Ragdoll::resolve_scaled(
+        &world,
+        joint,
+        RagdollBody::compact_humanoid(),
+        RagdollRules::default(),
+        1.0,
+    );
+    assert_eq!(refused.err(), Some(ResponseError::MissingBone));
+}
+
+#[test]
+fn a_standing_figure_becomes_physical_on_the_ground_without_a_kick() {
+    for scale in [1.0, 3.0] {
+        let mut app = physics_app();
+        let world = app.world_mut();
+        solid(world, scale, Vec3::new(9.0, 0.2, 9.0), Vec3::NEG_Y * 0.1);
+        let mut rig = compact(world, scale);
+        rig.activate(world, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+        rig.measure_floor(|_| 0.0);
+        let inside = rig.metrics().max_floor_penetration / scale;
+        assert!(inside < 0.001, "{inside} m under the ground");
+        for _ in 0..5 {
+            app.update();
+            for part in rig.bodies() {
+                let speed = app.world().get::<LinearVelocity>(part).unwrap().length() / scale;
+                assert!(speed < 0.05, "kicked to {speed} m/s");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_push_strikes_the_same_body_awake_or_asleep() {
+    for scale in [1.0, 3.0] {
+        let mut app = physics_app();
+        let world = app.world_mut();
+        let mut rig = compact(world, scale);
+        rig.activate(world, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+        app.update();
+        let parts: Vec<Entity> = rig.bodies().collect();
+        for asleep in [false, true] {
+            let world = app.world_mut();
+            if asleep {
+                world.entity_mut(parts[0]).insert(Sleeping);
+                assert!(parts.iter().all(|&e| world.get::<Sleeping>(e).is_some()));
+            }
+            rig.sample(world);
+            let velocities = |world: &World| -> Vec<Vec3> {
+                let velocity = |&e: &Entity| world.get::<LinearVelocity>(e).unwrap().0;
+                parts.iter().map(velocity).collect()
+            };
+            let places = |world: &World| -> Vec<Vec3> {
+                let place = |&e: &Entity| world.get::<Position>(e).unwrap().0;
+                parts.iter().map(place).collect()
+            };
+            let (before, pose) = (velocities(world), places(world));
+            let contact = Vec3::new(0.0, 1.2, 0.1) * scale;
+            assert_eq!(
+                rig.push(world, contact, Vec3::X * scale, ResponseRules::default()),
+                Ok(Push::Struck)
+            );
+            let gained = velocities(world)
+                .iter()
+                .zip(&before)
+                .map(|(after, before)| after.distance(*before) / scale)
+                .fold(0.0, f32::max);
+            assert!((0.5..=7.001).contains(&gained), "{gained} m/s gained");
+            assert_eq!(places(world), pose);
+            assert!(rig.bodies().eq(parts.iter().copied()));
+            assert!(parts.iter().all(|&e| world.get::<Sleeping>(e).is_none()));
+            app.update();
+            assert_ne!(places(app.world()), pose);
+        }
     }
 }
 
@@ -172,85 +274,134 @@ fn check_limits(rig: &Ragdoll) {
     }
 }
 
+/// The weight of the whole body, in newtons.
+fn weight(rig: &Ragdoll, world: &World) -> f32 {
+    let mass = |part| world.get::<Collider>(part).unwrap().mass(rig.rules.density);
+    9.81 * rig.bodies().map(mass).sum::<f32>()
+}
+
+/// How deep any part was in something solid as the last tick began, in metres.
+fn deepest_contact(rig: &Ragdoll, world: &World) -> f32 {
+    let graph = world.resource::<ContactGraph>();
+    rig.bodies()
+        .flat_map(|part| graph.contact_pairs_with(part))
+        .flat_map(|pair| &pair.manifolds)
+        .flat_map(|manifold| &manifold.points)
+        .map(|point| point.penetration / rig.units_per_metre)
+        .fold(0.0, f32::max)
+}
+
+/// Treads 0.36 m deep and 0.17 m high, down to the floor.
+const TREADS: [(f32, f32); 3] = [(0.0, 0.51), (0.36, 0.34), (0.72, 0.17)];
+
+fn tread_height(z: f32) -> f32 {
+    TREADS
+        .into_iter()
+        .find(|(middle, _)| (middle - 0.18..middle + 0.18).contains(&z))
+        .map_or(0.0, |(_, top)| top)
+}
+
+fn treads(world: &mut World, scale: f32) {
+    solid(world, scale, Vec3::new(12.0, 0.2, 30.0), Vec3::NEG_Y * 0.1);
+    for (middle, top) in TREADS {
+        let center = Vec3::new(0.0, top - 0.1, middle);
+        solid(world, scale, Vec3::new(12.0, 0.2, 0.36), center);
+    }
+}
+
 #[test]
 fn a_moving_body_falls_down_treads_and_stays_supported() {
-    for scale in [1.0, 3.0] {
-        let mut app = physics_app();
-        let world = app.world_mut();
-        let gravity = 9.81 * scale;
-        world.insert_resource(Gravity(Vec3::NEG_Y * gravity));
-        for (z, top, depth) in [
-            (0.0, 0.51, 0.36),
-            (0.36, 0.34, 0.36),
-            (0.72, 0.17, 0.36),
-            (0.0, 0.0, 30.0),
-        ] {
-            world.spawn((
-                RigidBody::Static,
-                Collider::cuboid(12.0 * scale, 0.2 * scale, depth * scale),
-                Transform::from_xyz(0.0, (top - 0.1) * scale, z * scale),
-            ));
+    // Just over the top tread, and with the soles 1 cm inside it.
+    for start in [0.52, 0.50] {
+        for scale in [1.0, 3.0] {
+            fall_down_treads(scale, start);
         }
-        let mut rig = compact(world, scale);
-        world.get_mut::<Transform>(rig.root).unwrap().translation.y = 0.52 * scale;
-        let idle = rig.current_pose(world).unwrap();
-        let old = positions(&rig, world);
-        rig.activate(
-            world,
-            Vec3::Z * scale * 2.0,
-            Vec3::X,
-            Vec3::ZERO,
-            Vec3::ZERO,
-        );
-        rig.write_pose(world, 0.0);
-        check_frame(&rig, world, old);
-        let initial = energy(&rig, world, gravity);
-        let mut rest = RestWindow::new(RestRules::default().scaled(scale).unwrap());
-        let mut held = None;
-        for tick in 0..1200 {
-            app.update();
-            let world = app.world_mut();
-            rig.sample(world);
-            rig.measure_floor(|p| {
-                let z = p.y / scale;
-                if (-0.18..0.18).contains(&z) {
-                    0.51 * scale
-                } else if (0.18..0.54).contains(&z) {
-                    0.34 * scale
-                } else if (0.54..0.90).contains(&z) {
-                    0.17 * scale
-                } else {
-                    0.0
-                }
-            });
-            check_limits(&rig);
-            assert!(energy(&rig, world, gravity) <= initial + 0.01);
-            let old = positions(&rig, world);
-            rest.observe(&rig, world, 1.0 / 120.0);
-            if rest
-                .write_pose(&rig, world, 1.0, &ResponseRules::default())
-                .unwrap()
-            {
-                let pose = positions(&rig, world);
-                assert_eq!(&pose, held.get_or_insert_with(|| pose.clone()));
-            } else {
-                held = None;
-            }
-            if tick == 0 {
-                rig.limit_handover(world, &idle, &ResponseRules::default())
-                    .unwrap();
-                check_frame(&rig, world, old);
-            }
-            if rest.elapsed() >= 0.6 {
-                break;
-            }
-        }
-        let end = rig.hips(app.world()).unwrap().translation / scale;
-        assert!(end.z > 0.9 && end.y < 0.51, "{end:?}");
-        assert!(held.is_some() && rest.elapsed() >= 0.6);
-        assert!(rig.metrics().max_floor_penetration / scale < 0.01);
-        assert!(rig.metrics().max_joint_gap / scale < 0.02);
     }
+}
+
+fn fall_down_treads(scale: f32, start: f32) {
+    let mut app = physics_app();
+    let world = app.world_mut();
+    let gravity = 9.81 * scale;
+    world.insert_resource(Gravity(Vec3::NEG_Y * gravity));
+    treads(world, scale);
+    let mut rig = compact(world, scale);
+    world.get_mut::<Transform>(rig.root).unwrap().translation.y = start * scale;
+    let idle = rig.current_pose(world).unwrap();
+    let old = positions(&rig, world);
+    rig.activate(
+        world,
+        Vec3::Z * scale * 2.0,
+        Vec3::X,
+        Vec3::new(0.0, start + 1.2, -0.1) * scale,
+        Vec3::new(0.3, 0.0, 0.5) * scale,
+    );
+    rig.write_pose(world, 0.0);
+    check_frame(&rig, world, old);
+    let weight = weight(&rig, world);
+    let mut last_energy = energy(&rig, world, gravity);
+    let mut rest = RestWindow::new(RestRules::default().scaled(scale).unwrap());
+    let mut held = None;
+    for tick in 0..1200 {
+        app.update();
+        let world = app.world_mut();
+        rig.sample(world);
+        rig.measure_floor(|p| tread_height(p.y / scale) * scale);
+        check_limits(&rig);
+        // Lifting the body out of what it was in is work, and so are the solver's
+        // corrections of the joints, under 2 mm a tick. No speed may come of either.
+        let lift = deepest_contact(&rig, world) + 0.002;
+        let now = energy(&rig, world, gravity);
+        assert!(
+            now <= last_energy + weight * lift,
+            "tick {tick}: from {last_energy} J to {now} J, {lift} m lifted"
+        );
+        last_energy = now;
+        let old = positions(&rig, world);
+        rest.observe(&rig, world, 1.0 / 120.0);
+        if rest
+            .write_pose(&rig, world, 1.0, &ResponseRules::default())
+            .unwrap()
+        {
+            let pose = positions(&rig, world);
+            assert_eq!(&pose, held.get_or_insert_with(|| pose.clone()));
+        } else {
+            held = None;
+        }
+        if tick == 0 {
+            rig.limit_handover(world, &idle, &ResponseRules::default())
+                .unwrap();
+            check_frame(&rig, world, old);
+        }
+        if rest.elapsed() >= 0.6 {
+            break;
+        }
+    }
+    let end = rig.hips(app.world()).unwrap().translation / scale;
+    assert!(end.z > 0.9 && end.y < 0.51, "{end:?}");
+    assert!(held.is_some() && rest.elapsed() >= 0.6);
+    let inside_at_first = (0.51 - start).max(0.0);
+    assert!(rig.metrics().max_floor_penetration / scale < inside_at_first + 0.01);
+    assert!(rig.metrics().max_joint_gap / scale < 0.02);
+}
+
+/// Rises on level ground with nothing in the way, a sixtieth of the rise at a time.
+fn rise_to_idle(rise: &Rise, rig: &Ragdoll, world: &mut World) {
+    let mut sample = 0;
+    for _ in 0..900 {
+        let old = positions(rig, world);
+        let step = rise
+            .sample(rig, world, sample as f32 / 60.0, |_, _| 0.0, |_, _| true)
+            .unwrap();
+        check_frame(rig, world, old);
+        if step == RiseStep::Reached {
+            if sample == 60 {
+                return;
+            }
+            sample += 1;
+        }
+    }
+    panic!("the rise did not end");
 }
 
 #[test]
@@ -278,21 +429,82 @@ fn back_belly_and_both_sides_reach_idle_with_bounded_joint_travel() {
                 .begin_rise(world, basis, idle.clone(), ResponseRules::default())
                 .unwrap();
             rig.teardown(world);
-            let mut sample = 0;
-            for _ in 0..900 {
-                let old = positions(&rig, world);
-                let reached = rise
-                    .sample(&rig, world, sample as f32 / 60.0, |_, _| 0.0)
-                    .unwrap();
-                check_frame(&rig, world, old);
-                if reached {
-                    if sample == 60 {
-                        break;
-                    }
-                    sample += 1;
-                }
-            }
+            rise_to_idle(&rise, &rig, world);
             assert_eq!(rig.current_pose(world).unwrap(), idle);
         }
+    }
+}
+
+/// Lays the figure on its back.
+fn lie_down(rig: &Ragdoll, world: &mut World) -> Quat {
+    let basis = Quat::from_rotation_x(-FRAC_PI_2);
+    let mut hip = world.get_mut::<Transform>(rig.bind[0].0).unwrap();
+    hip.translation.y = 0.16;
+    hip.rotation = basis;
+    basis
+}
+
+#[test]
+fn the_root_a_walk_moved_is_back_at_the_idle_after_the_rise() {
+    for scale in [1.0, 3.0] {
+        let mut world = World::new();
+        let rig = compact(&mut world, scale);
+        let idle = rig.bind_pose();
+        let root = named_descendant(&world, rig.root, "Root").unwrap();
+        // The furthest the walk of the figure has it from the idle.
+        world.get_mut::<Transform>(root).unwrap().translation = Vec3::new(0.0204, -0.0661, -0.0262);
+        let basis = lie_down(&rig, &mut world);
+        let rise = rig
+            .begin_rise(&world, basis, idle, ResponseRules::default())
+            .unwrap();
+        rise_to_idle(&rise, &rig, &mut world);
+        // The idle clip has the pose again, the joint above the hips included.
+        let old = positions(&rig, &world);
+        *world.get_mut::<Transform>(root).unwrap() = Transform::IDENTITY;
+        check_frame(&rig, &world, old);
+    }
+}
+
+/// The gap between a bar of the body and a beam along x through `beam`, in y and z.
+fn gap(bar: &Envelope, beam: Vec2) -> f32 {
+    let [from, to] = [bar.from, bar.to].map(|end| end.yz() - beam);
+    let along = to - from;
+    let nearest = (-from.dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
+    (from + along * nearest).length() - bar.radius
+}
+
+#[test]
+fn a_beam_over_a_shin_blocks_the_rise_and_leaves_the_last_clear_pose() {
+    for scale in [1.0, 3.0] {
+        let mut world = World::new();
+        let rig = compact(&mut world, scale);
+        let basis = lie_down(&rig, &mut world);
+        let rise = rig
+            .begin_rise(&world, basis, rig.bind_pose(), ResponseRules::default())
+            .unwrap();
+        // It passes between the three spheres `recovery_clearance` has for a shin.
+        let beam = Vec2::new(0.279, 0.497) * scale;
+        let clear = |_: &World, bar: &Envelope| gap(bar, beam) > 0.002 * scale;
+        let in_the_clear = |world: &World| {
+            let body = rig.recovery_envelope(world);
+            body.iter().all(|bar| clear(world, bar))
+        };
+        assert!(in_the_clear(&world));
+        let mut approached = 0;
+        loop {
+            let before = rig.current_pose(&world).unwrap();
+            // One far fraction, so every picture on the way there is a limited one.
+            let step = rise
+                .sample(&rig, &mut world, 0.3, |_, _| 0.0, clear)
+                .unwrap();
+            assert!(in_the_clear(&world));
+            if step == RiseStep::Blocked {
+                assert_eq!(rig.current_pose(&world).unwrap(), before);
+                break;
+            }
+            assert_eq!(step, RiseStep::Approaching);
+            approached += 1;
+        }
+        assert!(approached > 2, "{approached} pictures");
     }
 }

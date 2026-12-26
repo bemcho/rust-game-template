@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::rig::{Ragdoll, global, part_bottom};
-use crate::body::{GetUpKey, PartShape};
+use crate::body::{GetUpKey, PartShape, RagdollPart};
 use crate::getup::{ground_lift, plant_weight, smoothstep, stage, support_envelope};
 
 fn blend_local(from: Transform, to: Transform, t: f32) -> Transform {
@@ -14,6 +14,15 @@ fn blend_local(from: Transform, to: Transform, t: f32) -> Transform {
         rotation: from.rotation.slerp(to.rotation, smooth).normalize(),
         scale: from.scale,
     }
+}
+
+/// A round bar of the posed body, in world units: everything within `radius` of the line
+/// from `from` to `to`, which may be one point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Envelope {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub radius: f32,
 }
 
 impl Ragdoll {
@@ -181,6 +190,8 @@ impl Ragdoll {
     /// Conservative sphere samples of the proxy envelope for testing moving
     /// solids along the authored recovery path. Unlike support points, these
     /// include upper-body volume and carry their clearance radii in meters.
+    /// A long thin capsule has gaps between its three spheres, which a narrow solid
+    /// fits into: `recovery_envelope` has none.
     pub fn recovery_clearance(&self, world: &World) -> Vec<(Vec3, f32)> {
         let mut samples = Vec::new();
         for part in &self.body.parts {
@@ -215,6 +226,41 @@ impl Ragdoll {
             ));
         }
         samples
+    }
+
+    /// The whole posed body without gaps, for a clearance check against solids: capsules,
+    /// hands and feet as they are, a box as the sphere around it. The body lies and stands
+    /// on the ground, so the ground is no solid here.
+    pub fn recovery_envelope(&self, world: &World) -> Vec<Envelope> {
+        let parts = self.body.parts.iter().filter_map(|part| {
+            let pose = global(world, self.bind[part.bone].0)?.compute_transform();
+            Some(part_envelope(pose, part))
+        });
+        let contacts = self.body.contacts.iter().filter_map(|contact| {
+            let pose = global(world, self.bind[contact.bone].0)?.compute_transform();
+            let along = pose.rotation * Vec3::Y * (contact.length * pose.scale.x);
+            Some(Envelope {
+                from: pose.translation,
+                to: pose.translation + along,
+                radius: contact.radius * pose.scale.x,
+            })
+        });
+        parts.chain(contacts).collect()
+    }
+}
+
+fn part_envelope(pose: Transform, part: &RagdollPart) -> Envelope {
+    let center = pose.translation + pose.rotation * (pose.scale * Vec3::from_array(part.center));
+    let (half, radius) = match part.shape {
+        PartShape::Box { size } => (0.0, Vec3::from_array(size).length() * 0.5),
+        PartShape::Capsule { radius, length } => (length * 0.5 - radius, radius),
+        PartShape::Sphere { radius } => (0.0, radius),
+    };
+    let reach = pose.rotation * Vec3::Y * (half * pose.scale.x);
+    Envelope {
+        from: center - reach,
+        to: center + reach,
+        radius: radius * pose.scale.x,
     }
 }
 

@@ -11,6 +11,8 @@ pub enum Push {
     Catch,
     /// Hand off the displayed pose with activate and the original hit.
     Fall,
+    /// The body was physical already and took the hit. Nothing to hand off.
+    Struck,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -33,7 +35,9 @@ pub(super) struct Catch {
 
 impl Ragdoll {
     /// Keep model dimensions in model space. The caller also scales world gravity,
-    /// geometry and input velocities. Returned rules use world units.
+    /// geometry and input velocities. Returned rules use world units. The model stands in
+    /// its bind pose on the plane through root, and its limbs and feet are fitted to that.
+    /// Root itself is no bone: nothing here ever poses the character's own entity.
     pub fn resolve_scaled(
         world: &World,
         root: Entity,
@@ -53,13 +57,18 @@ impl Ragdoll {
         rules.hit_max_speed *= units_per_metre;
         rules.sleep_linear *= units_per_metre;
         let mut rig = Self::resolve(world, root, body, rules).ok_or(ResponseError::MissingBone)?;
+        if rig.bind.iter().any(|&(bone, _)| bone == root) {
+            return Err(ResponseError::MissingBone);
+        }
         rig.units_per_metre = units_per_metre;
+        rig.fit_limbs(world)?;
         Ok(rig)
     }
 
     /// Classify one world-space delta velocity. A light hit simulates the nearest
     /// articulated segment around its own pivot. The pivot stays in the original
     /// frame so walking cannot inject energy. Only its angular delta reaches the skin.
+    /// A body that is already physical takes the hit at once, whatever its strength.
     pub fn push(
         &mut self,
         world: &mut World,
@@ -72,7 +81,8 @@ impl Ragdoll {
             return Err(ResponseError::InvalidInput);
         }
         if !self.bodies.is_empty() {
-            return Err(ResponseError::AlreadyActive);
+            self.strike(world, contact, velocity)?;
+            return Ok(Push::Struck);
         }
         let strength = velocity.length() / (rules.fall_speed * self.units_per_metre);
         if strength >= 1.0 {
@@ -150,6 +160,23 @@ impl Ragdoll {
             rules,
         });
         Ok(Push::Catch)
+    }
+
+    /// One more hit, bounded like the first. A body at rest wakes for it.
+    fn strike(
+        &self,
+        world: &mut World,
+        contact: Vec3,
+        velocity: Vec3,
+    ) -> Result<(), ResponseError> {
+        for entity in self.bodies() {
+            world
+                .get_entity_mut(entity)
+                .map_err(|_| ResponseError::MissingBody)?
+                .remove::<Sleeping>();
+        }
+        self.apply_hit(world, contact, velocity);
+        Ok(())
     }
 
     /// Call once per visible frame over a fresh clip. The existing protective

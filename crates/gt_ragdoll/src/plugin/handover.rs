@@ -1,10 +1,33 @@
 //! Limit changes on the displayed skeleton. Never feed the correction into the solver.
 
-use super::rig::{Ragdoll, global};
+use super::{
+    rig::{Ragdoll, global},
+    rise::Envelope,
+};
 use crate::{ResponseError, ResponseRules, getup::smoothstep};
 use bevy::prelude::*;
 
 type Pose = Vec<(Entity, Transform)>;
+
+/// What one displayed frame of a rise came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RiseStep {
+    /// The pose is the one asked for: go on to the next fraction, or to the clips after 1.
+    Reached,
+    /// The pose is on its way there: ask for the same fraction again.
+    Approaching,
+    /// A solid is in the way. The last clear pose is back, for `Ragdoll::activate`.
+    Blocked,
+}
+
+fn restore(world: &mut World, pose: &[(Entity, Transform)]) -> Result<(), ResponseError> {
+    for &(entity, local) in pose {
+        *world
+            .get_mut::<Transform>(entity)
+            .ok_or(ResponseError::MissingBone)? = local;
+    }
+    Ok(())
+}
 
 /// Created once after rebasing the character root on a clear standing site.
 pub struct Rise {
@@ -49,8 +72,6 @@ impl Ragdoll {
                     .ok_or(ResponseError::MissingBone)?;
                 *local = if weight == 1.0 {
                     *b
-                } else if weight == 0.0 {
-                    *a
                 } else {
                     Transform {
                         translation: a.translation.lerp(b.translation, weight),
@@ -61,7 +82,7 @@ impl Ragdoll {
             }
             Ok(())
         };
-        apply(world, 0.0)?;
+        restore(world, previous)?;
         let position = |world: &World, e| {
             global(world, e)
                 .map(|p| p.translation())
@@ -86,7 +107,7 @@ impl Ragdoll {
             }
             weight *= (limit / furthest).min(0.9);
         }
-        apply(world, 0.0)?;
+        restore(world, previous)?;
         Err(ResponseError::InvalidPose)
     }
 
@@ -131,20 +152,40 @@ impl Ragdoll {
 }
 
 impl Rise {
-    /// One displayed frame. Hold the requested fraction when limited, including
-    /// at 1.0. Check the resulting pose against scenery before accepting it.
+    /// One displayed frame. `clear` tells whether a bar of the body is free of solids. It
+    /// is asked about every pose to be shown, those between two fractions included.
     pub fn sample(
         &self,
         rig: &Ragdoll,
         world: &mut World,
         fraction: f32,
         height_at: impl Fn(&World, Vec2) -> f32,
-    ) -> Result<bool, ResponseError> {
+        clear: impl Fn(&World, &Envelope) -> bool,
+    ) -> Result<RiseStep, ResponseError> {
         if !(0.0..=1.0).contains(&fraction) {
             return Err(ResponseError::InvalidInput);
         }
         rig.check_pose(&self.from)?;
         let previous = rig.current_pose(world).ok_or(ResponseError::MissingBone)?;
+        self.pose(rig, world, fraction)?;
+        if let Err(error) = self.fit_ground(rig, world, fraction, height_at) {
+            restore(world, &previous)?;
+            return Err(error);
+        }
+        let reached = rig.limit_handover(world, &previous, &self.rules)?;
+        let envelope = rig.recovery_envelope(world);
+        if !envelope.iter().all(|bar| clear(world, bar)) {
+            restore(world, &previous)?;
+            return Ok(RiseStep::Blocked);
+        }
+        Ok(if reached {
+            RiseStep::Reached
+        } else {
+            RiseStep::Approaching
+        })
+    }
+
+    fn pose(&self, rig: &Ragdoll, world: &mut World, fraction: f32) -> Result<(), ResponseError> {
         let roll_end = self.rules.roll_fraction;
         if let Some(rolled) = &self.rolled
             && fraction < roll_end
@@ -163,15 +204,20 @@ impl Rise {
             };
             rig.recovery_pose(world, t, self.face_up, start, &self.idle);
         }
+        Ok(())
+    }
+
+    fn fit_ground(
+        &self,
+        rig: &Ragdoll,
+        world: &mut World,
+        fraction: f32,
+        height_at: impl Fn(&World, Vec2) -> f32,
+    ) -> Result<(), ResponseError> {
         let mut correction = f32::NEG_INFINITY;
         for point in rig.recovery_points(world) {
             let gap = height_at(world, point.xz()) - point.y;
             if !gap.is_finite() {
-                for &(entity, pose) in &previous {
-                    *world
-                        .get_mut::<Transform>(entity)
-                        .ok_or(ResponseError::MissingBone)? = pose;
-                }
                 return Err(ResponseError::InvalidGround);
             }
             correction = correction.max(gap);
@@ -179,6 +225,6 @@ impl Rise {
         if correction.abs() <= self.rules.max_ground_fit * rig.units_per_metre {
             rig.align_recovery_support(world, fraction, correction);
         }
-        rig.limit_handover(world, &previous, &self.rules)
+        Ok(())
     }
 }
