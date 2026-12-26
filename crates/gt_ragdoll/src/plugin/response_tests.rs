@@ -379,13 +379,17 @@ fn a_moving_body_falls_down_treads_and_stays_supported() {
     // Just over the top tread, and with the soles 1 cm inside it.
     for (start, scale) in [(0.52, 1.0), (0.52, 3.0), (0.50, 1.0), (0.50, 3.0)] {
         let dips = fall_down_treads(scale, start);
-        assert!(unseen(&dips), "start {start}, scale {scale}: {dips:#?}");
+        assert!(
+            brief_and_shallow(&dips),
+            "start {start}, scale {scale}: {dips:#?}"
+        );
     }
 }
 
-/// A hard landing at 5 m/s presses a part into the stone for a few ticks. Nobody sees that
-/// as long as it stays under 5 cm and is over within a tenth of a second.
-fn unseen(dips: &[Dip]) -> bool {
+/// A hard landing at 5 m/s presses a part into the stone for a few ticks: 17.6 mm of a
+/// forearm and 39.6 mm of the pelvis were measured, for at most 9 ticks of 120 a second.
+/// The bounds are 5 cm and a tenth of a second.
+fn brief_and_shallow(dips: &[Dip]) -> bool {
     let lasting = dips.iter().any(|first| {
         (0..=12).all(|later| {
             dips.iter()
@@ -439,6 +443,7 @@ fn fall_down_treads(scale: f32, start: f32) -> Vec<Dip> {
     let mut rest = RestWindow::new(RestRules::default().scaled(scale).unwrap());
     let mut held = None;
     let mut deep = Vec::new();
+    let mut risen = 0.0;
     for tick in 0..1200 {
         app.update();
         let world = app.world_mut();
@@ -457,6 +462,7 @@ fn fall_down_treads(scale: f32, start: f32) -> Vec<Dip> {
             now <= last_energy + weight * lift,
             "tick {tick}: from {last_energy} J to {now} J, {lift} m lifted"
         );
+        risen += (now - last_energy).max(0.0);
         last_energy = now;
         let old = positions(&rig, world);
         rest.observe(&rig, world, 1.0 / 120.0);
@@ -478,6 +484,10 @@ fn fall_down_treads(scale: f32, start: f32) -> Vec<Dip> {
             break;
         }
     }
+    // Each tick's allowance alone would add up to metres: all the rises together may lift
+    // the body by 20 cm.
+    let lifted = risen / weight;
+    assert!(lifted < 0.2, "rises of energy worth a lift of {lifted} m");
     let end = rig.hips(app.world()).unwrap().translation / scale;
     assert!(end.z > 0.9 && end.y < 0.51, "{end:?}");
     assert!(held.is_some() && rest.elapsed() >= 0.6);
