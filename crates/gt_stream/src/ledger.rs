@@ -1429,6 +1429,35 @@ mod tests {
         );
     }
 
+    /// "a" was measured with a map of 60 MB that "b" wears as well: "b" keeps it on the GPU after
+    /// "a" has left, and the books hold its room until "b" leaves too.
+    #[test]
+    fn a_shared_map_holds_its_room_until_its_last_wearer_leaves() {
+        let (mut models, full) = two_models_at_the_budget();
+        let rest = full.usage - 200 * MB;
+        let roomy = |usage| VramReading {
+            budget: full.budget + gib(1.0),
+            usage,
+            ..full
+        };
+        models.set_budget(150 * MB);
+        assert_eq!(models.plan(21.0).evict, ["a"]);
+
+        // The driver gives back what "a" alone held.
+        let with_the_map = roomy(rest + 160 * MB);
+        let waited = 21.0 + RULES.free_wait_seconds;
+        assert!(models.apply_reading(with_the_map, None, waited));
+        assert_eq!(models.freeing(), 60 * MB, "the map");
+        let all = models.resident_budget();
+        assert_eq!(models.budget(), all - 60 * MB);
+
+        models.set_budget(50 * MB);
+        assert_eq!(models.plan(waited + 1.0).evict, ["b"]);
+        assert!(models.apply_reading(roomy(rest), None, waited + 2.0));
+        assert_eq!(models.freeing(), 0);
+        assert_eq!(models.budget(), all, "none of it is the rest of the game");
+    }
+
     /// `two_models_at_the_budget` after another program took 50 MB: "a" left
     /// at 21 s and the driver still holds its 100 MB `RULES.free_wait_seconds`
     /// later, so they are stuck. Returns the books, that reading and the time.

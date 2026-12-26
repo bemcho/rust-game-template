@@ -1850,7 +1850,8 @@ whose types do not mix.
 - **Loading.** Admitted models load through `asset_path(path)` with meshes and
   materials in the main world only, are measured when the load finishes
   (vertices, indices and the five core PBR maps; with a `pbr_*_textures` feature
-  on, those images go unmeasured), and are handed to the render world
+  on, those images go unmeasured; an image that several models share counts for
+  the first one measured, `ImageOwners`), and are handed to the render world
   `upload_bytes_per_frame` at a time (a larger part goes alone): Bevy's mesh
   allocator uploads every mesh extracted in a frame at once, whatever
   `RenderAssetBytesPerFrame` says. A model is resident, and `scene` returns it,
