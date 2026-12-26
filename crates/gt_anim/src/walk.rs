@@ -3,6 +3,9 @@
 use crate::{FootCycle, Stance, StrideRules, advance_phase, contact_weight, swing_lift};
 use std::f32::consts::{PI, TAU};
 
+/// Seconds without movement before the body counts as stopped.
+const STOP_HOLD: f32 = 0.1;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WalkError {
     InvalidInput,
@@ -127,6 +130,10 @@ pub struct WalkState {
     /// The velocity as the body's weight follows it, in metres a second.
     followed: [f32; 2],
     lean: [f32; 2],
+    /// World units a second at the last movement; zero once stopped.
+    velocity: [f32; 2],
+    /// Seconds left before a body that does not move counts as stopped.
+    hold: f32,
 }
 
 /// Where a foot of the clip is between its lift and its landing.
@@ -156,7 +163,7 @@ pub struct WalkFrame {
     pub(crate) swing: [Option<Swing>; 2],
     /// The unit direction of the last movement; zero before the first.
     pub(crate) heading: [f32; 2],
-    /// World units a second.
+    /// World units a second at the last movement; zero once stopped.
     pub(crate) velocity: [f32; 2],
 }
 
@@ -182,7 +189,8 @@ impl WalkState {
         let stance = checked_stance(cycle)?;
         let metres = delta.map(|d| d / rules.units_per_metre);
         let walked = metres[0].hypot(metres[1]);
-        let moving = stance.is_some() && walked > 0.0;
+        let velocity = self.carry(delta, dt);
+        let moving = stance.is_some() && velocity != [0.0; 2];
         if let Some(stance) = stance
             && moving
             && self.blend == 0.0
@@ -190,7 +198,7 @@ impl WalkState {
             self.phase = nearest_passing(stance, self.phase);
         }
         self.phase = advance_phase(self.phase, rules.cycle_metres, metres, forward);
-        if moving {
+        if walked > 0.0 {
             self.heading = metres.map(|m| m / walked);
         }
         let step = dt / rules.blend_seconds;
@@ -209,7 +217,7 @@ impl WalkState {
         });
         let lift =
             [0, 1].map(|i| swing_lift(cycle, self.phase, i, rules.flexion, &rules.stride) * weight);
-        let backward = metres[0] * forward[0] + metres[1] * forward[1] < 0.0;
+        let backward = self.heading[0] * forward[0] + self.heading[1] * forward[1] < 0.0;
         let swing = [0, 1].map(|i| {
             let stance = stance.filter(|_| moving)?;
             let lifted = lifted_share(stance, &rules.stride, self.phase, i)?;
@@ -224,13 +232,28 @@ impl WalkState {
             dt,
             swing,
             heading: self.heading,
-            velocity: delta.map(|d| d / dt),
+            velocity,
             sway: rules.sway * angle.sin() * weight,
             bob: rules.bob * (2.0 * angle).cos() * -weight,
             lean: self.lean.map(within_reason),
             twist: rules.chest_twist * opposition,
             arm: rules.arm_swing * opposition,
         })
+    }
+
+    /// The velocity the walk goes by. A body that is moved less often than it is drawn does
+    /// not move in every picture, so a stop counts only after [`STOP_HOLD`].
+    fn carry(&mut self, delta: [f32; 2], dt: f32) -> [f32; 2] {
+        if delta == [0.0; 2] {
+            self.hold -= dt;
+        } else {
+            self.velocity = delta.map(|d| d / dt);
+            self.hold = STOP_HOLD;
+        }
+        if self.hold <= 0.0 {
+            self.velocity = [0.0; 2];
+        }
+        self.velocity
     }
 
     /// The followed velocity trails the real one, their difference is the acceleration, and
@@ -285,9 +308,11 @@ fn swing(stance: Stance, rules: &WalkRules, lifted: f32, walked: f32, backward: 
     let at = if backward { 1.0 - lifted } else { lifted };
     let step = walked / rules.cycle_metres / span;
     let half_stance = (stance.end - stance.start) * 0.5;
+    // Never zero over zero: a held picture walks nothing, also at the landing.
+    let left = (1.0 - (at - step).max(0.0)).max(f32::EPSILON);
     Swing {
         at,
-        advance: (step / (1.0 - (at - step).max(0.0))).min(1.0),
+        advance: (step / left).min(1.0),
         landing: ((1.0 - at) * span + half_stance) * rules.cycle_metres,
     }
 }
@@ -405,11 +430,45 @@ mod tests {
                 walk.advance(&rules, stride, [0.0, 0.013], [0.0, 1.0], 0.01)
                     .unwrap();
             }
-            for _ in 0..30 {
+            for _ in 0..40 {
                 walk.advance(&rules, stride, [0.0; 2], [0.0, 1.0], 0.01)
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_body_moved_less_often_than_it_is_drawn_walks_on() {
+        let rules = WalkRules::default();
+        let mut walk = WalkState::default();
+        let mut phase = 0.0;
+        let mut cycles = 0.0;
+        // 1.2 m/s, moved 60 times a second and drawn 144 times.
+        for picture in 1..=288 {
+            let moves = picture * 60 / 144 - (picture - 1) * 60 / 144;
+            let delta = [0.0, moves as f32 * 1.2 / 60.0];
+            let frame = walk
+                .advance(
+                    &rules,
+                    FootCycle::Stride(WALK),
+                    delta,
+                    [0.0, 1.0],
+                    1.0 / 144.0,
+                )
+                .unwrap();
+            if picture > 144 {
+                cycles += (frame.phase - phase).rem_euclid(1.0);
+                assert_eq!(frame.weight, 1.0, "picture {picture}");
+                assert!(frame.swing.iter().any(Option::is_some));
+                assert_ne!(frame.velocity, [0.0; 2]);
+            }
+            phase = frame.phase;
+        }
+        let walked = 1.2 / rules.cycle_metres;
+        assert!(
+            (cycles - walked).abs() < 1e-3,
+            "{cycles} cycles for {walked}"
+        );
     }
 
     #[test]

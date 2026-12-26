@@ -356,7 +356,7 @@ fn start_and_stop_ease_the_hips_at_both_frame_rates() {
 #[test]
 fn starts_and_stops_shorter_than_the_blend_leave_no_foot_behind() {
     for (scale, hz) in RUNS {
-        for (walked, period) in [(0.10, 0.20), (0.12, 0.19)] {
+        for (walked, period) in [(0.10, 0.25), (0.12, 0.26)] {
             let mut walker = Walker::new(scale, hz);
             let mut last: Option<Picture> = None;
             for tick in 0..10 * hz {
