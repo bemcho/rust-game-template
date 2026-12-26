@@ -234,20 +234,26 @@ impl RoofMap {
             .fold(self.heights[index], f32::max);
     }
 
+    fn holds(&self, cell: IVec2) -> bool {
+        cell.cmpge(self.first).all() && cell.cmplt(self.first + self.size).all()
+    }
+
     fn index(&self, cell: IVec2) -> Option<usize> {
-        let at = cell - self.first;
-        (at.cmpge(IVec2::ZERO).all() && at.cmplt(self.size).all())
-            .then(|| at.y as usize * self.size.x as usize + at.x as usize)
+        self.holds(cell).then(|| {
+            let at = cell - self.first;
+            at.y as usize * self.size.x as usize + at.x as usize
+        })
     }
 
     /// Minimum eye Y at the supplied XZ position, or `None` beyond the grid.
     pub fn height(&self, at: Vec3) -> Option<f32> {
-        let point = at.xz() / self.cell;
-        let end = self.first + self.size;
-        if !point.cmpge(self.first.as_vec2()).all() || !point.cmplt(end.as_vec2()).all() {
+        // The cell is found as the build found it, and compared as an integer: far out,
+        // a last cell and its end have the same `f32`.
+        if !at.xz().is_finite() || !self.holds(self.cell_of(at)) {
             return None;
         }
-        let last = end - IVec2::ONE;
+        let point = at.xz() / self.cell;
+        let last = self.first + self.size - IVec2::ONE;
         let position = (point - Vec2::splat(0.5)).clamp(self.first.as_vec2(), last.as_vec2());
         let share = position - position.floor();
         let cell = position.floor().as_ivec2();
@@ -301,6 +307,8 @@ mod tests {
         }
         assert_eq!(map.height(roof(15.0, 0.0)), None);
         assert_eq!(map.height(Vec3::splat(f32::MAX)), None);
+        assert_eq!(map.height(Vec3::splat(-f32::MAX)), None);
+        assert_eq!(map.height(Vec3::NAN), None);
     }
 
     #[test]
@@ -345,6 +353,10 @@ mod tests {
         let map = RoofMap::new(&[[point; 3]], &[], rules).unwrap();
         assert_eq!(map.height(point), Some(5.0 + rules.clearance));
         assert_eq!(map.height(point - Vec3::X * 0.01), None);
+        // Cell 16,777,216: an `f32` cannot tell it from the cell after it.
+        let far = Vec3::new(8_388_608.0, 5.0, 0.0);
+        let map = RoofMap::new(&[[far; 3]], &[], rules).unwrap();
+        assert_eq!(map.height(far), Some(5.0 + rules.clearance));
     }
 
     #[test]

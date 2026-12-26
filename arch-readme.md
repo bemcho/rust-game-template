@@ -167,19 +167,26 @@ The doc comments there are the reference; this is the map.
 | Flags | none |
 
 - **Walking camera.** Keep an `Eye::behind(yaw, EyeRules::default())?` per
-  character. Hold the orbit rig while walking. Before `look(delta, lines, max_m)`,
-  call `look_aside()` while right-click is held and `look_ahead_again(dt, reduced)`
-  otherwise. Steer with `way_yaw()`. Write the transform from
-  `position(pivot, units_per_m, sweep, floor, dt, reduced)`. From the eye-height
-  pivot, sweep a sphere for a clear fraction (e.g. `|a,b,r| mesh.ball_way(a,b,r)`)
-  and supply minimum eye Y or `None` at the target. Use `hides_figure()` for body
-  visibility. `angles()` and `arm_m()` retain the requested view through a wall hit.
+  character. Hold the orbit rig while walking. Each frame call
+  `zoom(wheel_lines, max_m)`; then, while right-click is held, give the mouse
+  motion to `look_aside(mouse)`, otherwise call `look_ahead_again(dt, reduced)`
+  and give the motion to `turn(mouse)`. Walk along `way_yaw()`. Write the
+  transform from `position(pivot, units_per_m, sweep, floor, dt, reduced)`. From
+  the eye-height pivot, sweep a sphere for a clear fraction, zero when it starts
+  inside an obstacle (e.g. `|a,b,r| mesh.ball_way(a,b,r)`), and supply minimum eye
+  Y or `None` at the target. Use `hides_figure()` for body visibility. `angles()`
+  and `arm_m()` retain the requested view through a wall hit. A value that is not
+  finite or out of range is an `EyeError::Input` and leaves the eye as it was.
 - **Roof clearance.** Build `RoofMap::new(&triangles, &crowns, RoofRules::default())?`
-  from world geometry when it changes. Pass `|at| map.height(at)` to `Eye::position`
-  or sample at `OrbitView::eye()` in `OrbitCameraFloor`. The result includes
-  clearance, so avoid adding it twice. Fall back to the ground outside the grid.
-  Sampling and interpolation make this an approximate overhead floor. Use a
-  sphere sweep for close walls.
+  from world geometry when it changes. The map cannot know which roofs are meant
+  to stay overhead (indoors, arcades, a walkable square): the game says so, or a
+  clear first-person eye is lifted onto the roof. For the walking camera pass
+  `|at| if under_cover(at) { None } else { map.height(at) }` to `Eye::position`.
+  For the orbit rig set `view.clearance = Some(0.0)` (the default `None` never
+  lifts) and, in `OrbitCameraFloor`, write `view.floor` from
+  `map.height(view.eye().into()).unwrap_or(ground)`. The height includes the
+  map's clearance, so avoid adding it twice. Sampling and interpolation make this
+  an approximate overhead floor. Use a sphere sweep for close walls.
 - By default left-drag rotates, middle or Shift+left drag pans, the wheel
   zooms. With `turn_keys` (off by default, so a game can keep WASD) A and D
   turn too.

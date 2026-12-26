@@ -79,10 +79,9 @@ impl RenderScaleRules {
                 limit: self.max_side,
             });
         }
-        let fitting = f64::from(self.max_side) / f64::from(side);
-        let factor = f64::from(self.factor).min(fitting);
-        let pixels = output.map(|n| (f64::from(n) * factor).round() as u32);
-        let factor = factor as f32;
+        // In `f32`, as a capture sizes its picture: the two must agree to the pixel.
+        let factor = self.factor.min(self.max_side as f32 / side as f32);
+        let pixels = output.map(|n| (n as f32 * factor).round() as u32);
         let scale_factor = dpi * factor;
         if !scale_factor.is_finite() || scale_factor <= 0.0 {
             return Err(PictureError::InvalidDpi);
@@ -128,6 +127,16 @@ mod tests {
         assert_eq!(film.pixels, [1202, 902]);
         assert_eq!(film.pixels, screen.pixels);
         assert_eq!(film.scale_factor * 2.0, screen.scale_factor);
+    }
+
+    #[test]
+    fn a_fractional_scale_rounds_as_single_precision_does() {
+        let rules = RenderScaleRules {
+            factor: 1.3,
+            ..Default::default()
+        };
+        let size = rules.fit([1025, 601], 1.0).unwrap().unwrap();
+        assert_eq!(size.pixels, [1333, 781]);
     }
 
     #[test]

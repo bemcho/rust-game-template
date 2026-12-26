@@ -303,12 +303,135 @@ mod tests {
         }
     }
 
+    /// Twelve names close together in the middle of a screen.
+    fn crowd() -> Vec<FanLabel> {
+        (0..12)
+            .map(|i| FanLabel {
+                anchor: Vec2::new(260.0 + 40.0 * (i % 4) as f32, 170.0 + 20.0 * (i / 4) as f32),
+                size: Vec2::new(70.0, 24.0),
+                last: None,
+            })
+            .collect()
+    }
+
+    fn screen(blocked: Vec<Rect>) -> FanArea {
+        FanArea {
+            view: Rect::from_corners(Vec2::ZERO, Vec2::new(640.0, 360.0)),
+            blocked,
+        }
+    }
+
+    /// Every label shows, inside the picture, clear of windows, other labels and its own dot.
+    fn assert_all_clear(labels: &[FanLabel], placed: &[Option<Placed>], area: &FanArea) {
+        let rules = FanRules::default();
+        let free = shrink(area.view, rules.edge_margin_px);
+        let spots: Vec<Placed> = placed
+            .iter()
+            .map(|spot| spot.expect("there is room"))
+            .collect();
+        let chips: Vec<Rect> = labels
+            .iter()
+            .zip(&spots)
+            .map(|(label, spot)| spot.rect(label.size))
+            .collect();
+        for (i, (label, &chip)) in labels.iter().zip(&chips).enumerate() {
+            assert!(inside(chip, free), "label {i} leaves the picture");
+            assert!(
+                !area.blocked.iter().any(|window| overlaps(chip, *window)),
+                "label {i} is on a window"
+            );
+            let dot = Rect::from_center_size(label.anchor, Vec2::splat(rules.dot_px));
+            let padded = chip.inflate(rules.gap_px);
+            assert!(!overlaps(padded, dot), "label {i} is on its dot");
+            assert!(
+                !chips[..i].iter().any(|&other| overlaps(padded, other)),
+                "label {i} touches another"
+            );
+            assert!((label.anchor + spots[i].offset).distance(chip.center()) < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_crowd_between_windows_shows_every_label_clear_of_the_others() {
+        let labels = crowd();
+        let area = screen(vec![
+            Rect::from_corners(Vec2::ZERO, Vec2::new(200.0, 80.0)),
+            Rect::from_corners(Vec2::new(440.0, 0.0), Vec2::new(640.0, 80.0)),
+            Rect::from_corners(Vec2::new(250.0, 110.0), Vec2::new(390.0, 150.0)),
+        ]);
+        let placed = fan(&labels, &area, FanRules::default()).unwrap();
+        assert_all_clear(&labels, &placed, &area);
+    }
+
+    #[test]
+    fn a_pile_of_names_on_one_anchor_all_show() {
+        let labels = [FanLabel {
+            anchor: Vec2::new(320.0, 200.0),
+            ..crowd()[0]
+        }; 9];
+        let area = screen(vec![]);
+        let placed = fan(&labels, &area, FanRules::default()).unwrap();
+        assert_all_clear(&labels, &placed, &area);
+    }
+
+    #[test]
+    fn a_small_camera_move_keeps_every_label_in_place() {
+        let mut labels = crowd();
+        let area = screen(vec![]);
+        let before = fan(&labels, &area, FanRules::default()).unwrap();
+        let shift = Vec2::new(1.5, -1.0);
+        for (label, last) in labels.iter_mut().zip(&before) {
+            label.anchor += shift;
+            label.last = *last;
+        }
+        let after = fan(&labels, &area, FanRules::default()).unwrap();
+        for (before, after) in before.iter().zip(&after) {
+            let step = after.unwrap().min - before.unwrap().min;
+            assert!(step.distance(shift) < 1e-3, "{before:?} -> {after:?}");
+        }
+    }
+
+    #[test]
+    fn a_last_spot_past_the_travel_cap_is_let_go() {
+        let rules = FanRules::default();
+        let mut strayed = label(80.0, 140.0);
+        let offset = Vec2::X * (rules.travel_cap_px + rules.step_px);
+        strayed.last = Some(Placed {
+            min: strayed.anchor + offset - strayed.size / 2.0,
+            offset,
+        });
+        let placed = fan(&[strayed], &area(), rules).unwrap()[0].unwrap();
+        assert_eq!(placed.offset, Vec2::new(0.0, -16.0));
+    }
+
+    #[test]
+    fn outer_labels_fan_out_to_their_own_side_without_crossing_lines() {
+        let labels = [150.0, 160.0, 170.0].map(|x| label(x, 140.0));
+        let placed = fan(&labels, &area(), FanRules::default()).unwrap();
+        let spots: Vec<Placed> = placed.into_iter().flatten().collect();
+        assert_eq!(spots.len(), labels.len());
+        assert!(spots[0].offset.x < 0.0);
+        assert_eq!(spots[1].offset.x, 0.0);
+        assert!(spots[2].offset.x > 0.0);
+        // The anchors run left to right on one line, so ends in the same order cannot cross.
+        let ends: Vec<f32> = labels
+            .iter()
+            .zip(&spots)
+            .map(|(label, spot)| leader_end(label.anchor, spot.rect(label.size)).x)
+            .collect();
+        assert!(ends.windows(2).all(|pair| pair[0] < pair[1]), "{ends:?}");
+    }
+
     #[test]
     fn coincident_anchors_keep_input_order_and_clear_each_other_and_the_dot() {
         let labels = [label(120.0, 120.0); 3];
         let rules = FanRules::default();
         let result = fan(&labels, &area(), rules).unwrap();
         let first = result[0].unwrap();
+        assert_eq!(first.offset, Vec2::new(0.0, -16.0));
+        for pair in result.windows(2) {
+            assert!(pair[1].unwrap().offset.length() > pair[0].unwrap().offset.length());
+        }
         let top = first.rect(labels[0].size);
         let end = leader_end(labels[0].anchor, top);
         assert_eq!(end, Vec2::new(120.0, top.max.y));
