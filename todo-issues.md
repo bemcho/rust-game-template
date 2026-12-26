@@ -418,12 +418,15 @@ independence of the two plugins.
 - **Suggested fix:** let `raise` give way aside from a wall it meets, as `slide` does; add -5 degrees to
   `stairs_are_climbed_along_a_leaning_side_wall`.
 
-## gt_collision: two small limits of `step` under a low door
+## gt_collision: small limits of `step` under a low door and at a high leaning sheet
 
 - **What:** 1. A sill of 0.25 m under a lintel only 1.75 m over it stops a walker of 1.74 m: the lift of half a step ends
   below the sill, the full lift meets the lintel. 2. Over a facet of 60 degrees or steeper `rise_off_the_floor` lifts by
   the whole radius, which can lose the one try that fits under a lintel.
-- **Shows:** the walker stops before such a door. No door of that kind is known in a game that uses the crate.
+  3. A thin sheet nearly as high as a step that leans away by more than about 10 degrees (0.30 m high, 0.10 m lean, limit
+  0.35 m) stops the walker: it meets the steep face just below the edge, between two of the tread probes.
+- **Shows:** the walker stops before such a door or sheet. No door of that kind is known in a game that uses the crate.
 - **Where:** `crates/gt_collision/src/sweep.rs` (`step`, `rise_off_the_floor`).
 - **Found:** 26/12/2026 by the third review of `task/collision-sweep`.
-- **Suggested fix:** 1. also try a lift just over the sill. 2. add the rest only on a walkable normal.
+- **Suggested fix:** 1. also try a lift just over the sill. 2. add the rest only on a walkable normal. 3. find the edge by a
+  cast from behind it instead of by probes at fixed places; then take the exception out of the test of leaning sheets.
