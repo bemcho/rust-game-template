@@ -88,6 +88,7 @@ mod tests {
     use std::hint::black_box;
     use std::time::Instant;
 
+    use parry3d::bounding_volume::Aabb;
     use parry3d::math::Pose;
     use parry3d::query;
 
@@ -124,10 +125,32 @@ mod tests {
     struct Case {
         solid: SolidMesh,
         feet: Vec3,
-        /// How far the wall is outside of what the body may press into, in metres, by the plane of its
-        /// first triangle.
-        spare: f64,
+        /// How far the planes of the triangles beside the body are outside of what it may press into,
+        /// in metres: the least and the most. Rounded corners make them differ.
+        spare: [f64; 2],
         name: String,
+    }
+
+    fn spare_beside(solid: &SolidMesh, feet: Vec3) -> [f64; 2] {
+        let ends = [BODY.radius_m, BODY.height_m - BODY.radius_m]
+            .map(|height| feet.as_dvec3() + DVec3::Y * f64::from(height));
+        let reach = Vec3::new(BODY.radius_m, 0.0, BODY.radius_m) * 1.1;
+        let around = Aabb::new(feet - reach, feet + reach + Vec3::Y * BODY.height_m);
+        let spares = solid
+            .mesh
+            .bvh()
+            .intersect_aabb(&around)
+            .flat_map(|triangle| {
+                let [a, b, c] = corners(&solid.mesh.triangle(triangle));
+                let normal = (b - a).cross(c - a).normalize();
+                ends.map(|end| {
+                    (end - a).dot(normal).abs() - f64::from(BODY.radius_m) + f64::from(TOUCH_M)
+                })
+            });
+        spares.fold(
+            [f64::INFINITY, f64::NEG_INFINITY],
+            |[least, most], spare| [least.min(spare), most.max(spare)],
+        )
     }
 
     fn cases_beside_walls() -> Vec<Case> {
@@ -137,21 +160,16 @@ mod tests {
                 for degrees in 0_u8..=90 {
                     let (sin, cos) = f32::from(degrees).to_radians().sin_cos();
                     let (along, out) = (Vec3::new(cos, 0.0, sin), Vec3::new(-sin, 0.0, cos));
-                    let solid = wall(far, along, size, squares);
-                    for spare_mm in -5_i8..=25 {
-                        let spare = f32::from(spare_mm) * 0.0001;
-                        let off = BODY.radius_m - TOUCH_M + spare;
+                    for tenths in -5_i8..=25 {
+                        let off = BODY.radius_m - TOUCH_M + f32::from(tenths) * 0.0001;
                         // The middle of the wall is a corner or the line between two triangles.
-                        let beside = along * f32::from(spare_mm) * 0.013;
+                        let beside = along * f32::from(tenths) * 0.013;
                         let feet = far + out * off + beside - Vec3::Y * 0.87;
-                        let [a, b, c] = corners(&solid.mesh.triangle(0));
-                        let normal = (b - a).cross(c - a).normalize();
-                        let distance = (feet.as_dvec3() - a).dot(normal).abs();
-                        let spare = distance - f64::from(BODY.radius_m) + f64::from(TOUCH_M);
+                        let solid = wall(far, along, size, squares);
                         cases.push(Case {
-                            solid: wall(far, along, size, squares),
+                            spare: spare_beside(&solid, feet),
+                            solid,
                             feet,
-                            spare,
                             name: format!("{far}, {size} m in {squares}, {degrees} degrees"),
                         });
                     }
@@ -163,13 +181,25 @@ mod tests {
 
     #[test]
     fn a_wall_at_any_angle_is_as_near_as_it_is() {
-        for case in cases_beside_walls() {
-            let Case { feet, spare, .. } = case;
-            if spare.abs() > 0.00005 {
-                let answer = case.solid.has_room(feet, BODY);
-                assert_eq!(answer, spare > 0.0, "{}: {spare} m to spare", case.name);
+        const ROUNDING_M: f64 = 0.00005;
+        let (mut clear, mut held) = (0, 0);
+        for Case {
+            solid,
+            feet,
+            spare: [least, most],
+            name,
+        } in cases_beside_walls()
+        {
+            let has_room = solid.has_room(feet, BODY);
+            if least > ROUNDING_M {
+                assert!(has_room, "{name}: {least} m to spare");
+                clear += 1;
+            } else if most < -ROUNDING_M {
+                assert!(!has_room, "{name}: {most} m to spare");
+                held += 1;
             }
         }
+        assert!(clear > 20_000 && held > 3_000, "{clear} clear, {held} held");
     }
 
     /// Numbers from 0 to 1 that look like chance and are the same in every run.
@@ -229,7 +259,10 @@ mod tests {
     #[ignore = "a measurement"]
     fn beside_what_parry_answers() {
         let cases = cases_beside_walls();
-        let clear: Vec<_> = cases.iter().filter(|case| case.spare > 0.00005).collect();
+        let clear: Vec<_> = cases
+            .iter()
+            .filter(|case| case.spare[0] > 0.00005)
+            .collect();
         let ask: [(&str, fn(&SolidMesh, Vec3, BodySize) -> bool); 2] =
             [("parry", has_room_by_parry), ("ours", SolidMesh::has_room)];
         for (name, has_room) in ask {
