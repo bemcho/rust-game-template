@@ -325,6 +325,8 @@ mod tests {
         for dt in STEPS {
             let steps = fly(&mesh, Vec3::ZERO, Vec3::Y * JUMP, dt);
             assert!(steps.iter().any(|s| s.met_roof), "{dt}");
+            let hangs = |s: &Flown| s.met_roof && s.velocity.y > 0.0;
+            assert!(!steps.iter().any(hangs), "{dt}");
             assert!(steps.iter().all(|s| s.feet.y <= room + 0.001), "{dt}");
             landed_at(&steps, 0.0);
         }
