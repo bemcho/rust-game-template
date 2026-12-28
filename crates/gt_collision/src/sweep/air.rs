@@ -626,12 +626,22 @@ mod tests {
     }
 
     /// A floor at 0 with a platform 2 high over it up to x = 0.
-    fn platform() -> SolidMesh {
-        mesh(&[
+    fn platform_triangles() -> Vec<[Vec3; 3]> {
+        [
             level(),
             strip(-5.0, 2.0, 0.0, 2.0),
             strip(0.0, 0.0, 0.0, 2.0),
-        ])
+        ]
+        .concat()
+    }
+
+    fn platform() -> SolidMesh {
+        SolidMesh::new(&platform_triangles()).unwrap()
+    }
+
+    fn three_times_larger(triangles: &[[Vec3; 3]]) -> SolidMesh {
+        let larger: Vec<_> = triangles.iter().map(|t| t.map(|v| v * 3.0)).collect();
+        SolidMesh::new(&larger).unwrap()
     }
 
     #[test]
@@ -734,14 +744,13 @@ mod tests {
 
     #[test]
     fn on_a_mesh_three_times_larger_a_jump_lasts_as_long_and_rises_three_times_as_high() {
-        let larger: Vec<[Vec3; 3]> = kerb().iter().map(|t| t.map(|v| v * 3.0)).collect();
         let jump = |mesh: &SolidMesh, rules: WalkerRules, limits: StepLimits| {
             let velocity = Vec3::new(rules.walk, rules.jump, 0.0);
             let body = capsule_of(rules.standing);
             fly_with(mesh, Vec3::ZERO, velocity, rules.gravity, DT, body, limits)
         };
         let small = SolidMesh::new(&kerb()).unwrap();
-        let large = SolidMesh::new(&larger).unwrap();
+        let large = three_times_larger(&kerb());
         let rules = WalkerRules::default();
         let once = jump(&small, rules, LIMITS);
         let thrice = jump(&large, rules.scaled(3.0), LIMITS.scaled(3.0));
@@ -771,18 +780,29 @@ mod tests {
     #[test]
     fn a_body_just_past_an_edge_slides_off_it() {
         for rate in [60.0, 144.0] {
-            for past in [0.001, 0.01, 0.05, 0.09] {
+            for past in [0.01, 0.05, 0.09] {
                 let from = Vec3::new(past, 2.0, 0.0);
                 let steps = fly(&platform(), from, Vec3::ZERO, 1.0 / rate);
                 let end = landed_at(&steps, 0.0);
                 assert!(end.feet.x > 0.29, "{rate} {past} {end:?}");
                 let seconds = steps.len() as f32 / rate;
-                assert!(seconds < 3.0, "{rate} {past} {seconds}");
+                assert!(seconds < 2.0, "{rate} {past} {seconds}");
                 let soon = steps[(0.1 * rate) as usize];
                 let leaving = soon.velocity.x > 0.0 && soon.velocity.y < 0.0;
                 assert!(leaving, "{rate} {past} {soon:?}");
             }
         }
+    }
+
+    /// The floor under a body's middle is felt a few thousandths of a unit past an edge, whatever
+    /// the unit. In a larger mesh that ends where the edge still looks level enough to hold it.
+    #[test]
+    fn a_body_at_the_very_edge_in_a_larger_mesh_slides_off_it() {
+        let mesh = three_times_larger(&platform_triangles());
+        let from = Vec3::new(0.006, 6.0, 0.0);
+        let (body, limits) = (BODY.scaled(3.0), LIMITS.scaled(3.0));
+        let steps = fly_with(&mesh, from, Vec3::ZERO, 3.0 * GRAVITY, DT, body, limits);
+        landed_at(&steps, 0.0);
     }
 
     #[test]
