@@ -798,7 +798,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Flags | `--show-collision` |
 | Pillars | `Pillars(&'static [Pillar])` component (`posed(transform)`), `posed_pillars(colliders)`, `Pillar { x, z, radius, bottom, top }` (`centered(radius, height)`, `xz()`), `Upright { radius, height }` |
 | Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
-| Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose` and `Walker::hold` |
+| Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose`, `Walker::hold`; `WalkerRules::scaled`, `RollClock`, `RollStep` |
 | Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `ball_way`), `SolidMeshError`, `BodySize`, `StepLimits`, `Stepped` |
 
 The optional `sweep` feature adds `parry3d` and needs no plugin. Build a
