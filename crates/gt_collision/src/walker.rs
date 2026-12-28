@@ -290,6 +290,49 @@ impl Default for WalkerRules {
 }
 
 impl WalkerRules {
+    /// These rules, stated in metres, for a world of `units_per_metre`: every length, speed and
+    /// acceleration, gravity too, is multiplied by it, so times stay the same. Shares, seconds
+    /// and turning rates stay.
+    pub fn scaled(self, units_per_metre: f32) -> Self {
+        let scale = |metres: f32| metres * units_per_metre;
+        let upright = |body: Upright| Upright {
+            radius: scale(body.radius),
+            height: scale(body.height),
+        };
+        // Every field is named, so that a new one cannot be left unscaled unnoticed.
+        Self {
+            pillars: PillarRules {
+                step: scale(self.pillars.step),
+            },
+            standing: upright(self.standing),
+            crouching: upright(self.crouching),
+            prone: upright(self.prone),
+            rolling: upright(self.rolling),
+            walk: scale(self.walk),
+            run: scale(self.run),
+            crouch: scale(self.crouch),
+            crawl: scale(self.crawl),
+            jump: scale(self.jump),
+            limp_pace: self.limp_pace,
+            climb: scale(self.climb),
+            acceleration: scale(self.acceleration),
+            braking: scale(self.braking),
+            turn_rate: self.turn_rate,
+            gravity: scale(self.gravity),
+            snap_down: scale(self.snap_down),
+            wade_depth: scale(self.wade_depth),
+            crawl_wade_depth: scale(self.crawl_wade_depth),
+            landing_seconds: self.landing_seconds,
+            roll: RollRules {
+                speed: scale(self.roll.speed),
+                clip_seconds: self.roll.clip_seconds,
+                tap_window: self.roll.tap_window,
+                full_hold_seconds: self.roll.full_hold_seconds,
+                steer_rate: self.roll.steer_rate,
+            },
+        }
+    }
+
     pub fn body(&self, posture: Posture) -> Upright {
         match posture {
             Posture::Standing => self.standing,
@@ -339,31 +382,38 @@ impl Default for WalkLimits {
     }
 }
 
-/// How far a roll has got.
+/// How far a roll has got. [`Walker`](crate::Walker) runs its own; a game that moves its body
+/// itself starts one with `default()` and, once a step, calls `read_key` and then `advance`,
+/// moves the body by the step's metres and ends the roll when `finished` or at the first thing
+/// in the way.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct RollClock {
+pub struct RollClock {
     held_seconds: f32,
     released: bool,
     /// Progress through the single tumble, expressed in tap-distance metres.
     tumble_metres: f32,
 }
 
-/// One step of a roll's clock: the seconds it covered, the metres it tumbled, and whether
-/// the roll may steer (it had tumbled before this step).
-pub(crate) struct Tumble {
-    pub(crate) seconds: f32,
-    pub(crate) metres: f32,
-    pub(crate) steers: bool,
+/// What one step of a roll's clock covered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RollStep {
+    /// The seconds of the roll in it: fewer than asked for when a released roll ends within.
+    pub seconds: f32,
+    /// How far the body travels in it, in the lengths of the [`RollRules`].
+    pub metres: f32,
+    /// Whether the roll had tumbled before it, so that it may turn toward where it is steered.
+    pub steers: bool,
 }
 
 impl RollClock {
-    pub(crate) fn read_key(&mut self, key: KeyState) {
+    /// Reads the roll's key: a roll whose key is let go is not lengthened again.
+    pub fn read_key(&mut self, key: KeyState) {
         self.released |= !key.held || (self.tumble_metres > 0.0 && key.released);
     }
 
     /// The opening burst and the recovery both travel at the roll's speed. While held, the
     /// remainder of the tumble and the extra metres are spread over the full hold.
-    pub(crate) fn advance(&mut self, rules: &RollRules, dt: f32) -> Tumble {
+    pub fn advance(&mut self, rules: &RollRules, dt: f32) -> RollStep {
         let before = self.tumble_metres;
         let mut extension = 0.0;
         let seconds = if self.released {
@@ -382,19 +432,25 @@ impl RollClock {
             extension = (fraction - extending(old)) * (rules.full_metres() - rules.tap_metres());
             self.held_seconds - old
         };
-        Tumble {
+        RollStep {
             seconds,
             metres: self.tumble_metres - before + extension,
             steers: before > 0.0,
         }
     }
 
-    pub(crate) fn finished(&self, rules: &RollRules) -> bool {
+    pub fn finished(&self, rules: &RollRules) -> bool {
         self.tumble_metres >= rules.tap_metres()
     }
 
-    pub(crate) fn clip_time(&self, rules: &RollRules) -> f32 {
-        rules.clip_seconds * (self.tumble_metres / rules.tap_metres())
+    /// Where the clip is, in seconds of [`RollRules::clip_seconds`].
+    pub fn clip_time(&self, rules: &RollRules) -> f32 {
+        rules.clip_seconds * self.clip_share(rules)
+    }
+
+    /// The share of the clip that is played, from 0 to 1.
+    pub fn clip_share(&self, rules: &RollRules) -> f32 {
+        self.tumble_metres / rules.tap_metres()
     }
 }
 
@@ -478,6 +534,40 @@ mod tests {
             (1.0, 1.0, 1.0)
         );
         assert!(limits.can_run && !limits.limping);
+    }
+
+    #[test]
+    fn scaled_rules_grow_lengths_speeds_and_gravity_and_keep_times() {
+        let expected = WalkerRules {
+            pillars: PillarRules { step: 0.8 },
+            standing: body(0.7, 3.6),
+            crouching: body(0.7, 2.3),
+            prone: body(0.7, 1.0),
+            rolling: body(1.64, 2.3),
+            walk: 3.6,
+            run: 9.0,
+            crouch: 2.0,
+            crawl: 1.4,
+            jump: 7.3,
+            limp_pace: 0.5,
+            climb: 2.4,
+            acceleration: 300.0,
+            braking: 1200.0,
+            turn_rate: 10.0,
+            gravity: 19.62,
+            snap_down: 1.0,
+            wade_depth: 2.1,
+            crawl_wade_depth: 0.56,
+            landing_seconds: 0.2,
+            roll: RollRules {
+                speed: 15.0,
+                clip_seconds: 0.8,
+                tap_window: 0.1,
+                full_hold_seconds: 2.0,
+                steer_rate: 0.8,
+            },
+        };
+        assert_eq!(WalkerRules::default().scaled(2.0), expected);
     }
 
     #[test]

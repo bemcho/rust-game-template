@@ -455,3 +455,15 @@ independence of the two plugins.
 - **Found:** 26/12/2026 by the worker and the confirming review of `task/natural-walk`. Not yet seen in a game.
 - **Suggested fix:** watch stairs with the game's own clip first; then a landing foot aimed at the tread's middle, and
   bars cut to the box's own faces.
+
+## gt_collision: a `BodySize` lower than it is wide reaches below its feet
+
+- **What:** `BodySize::capsule` puts the capsule's ends at `radius` and `height - radius`. With a height under twice the
+  radius they cross, and the body reaches from below the feet to above the height. `WalkerRules::default().rolling`
+  (radius 0.82, height 1.15) would reach 0.49 m under the floor.
+- **Shows:** `step` and `is_clear` answer for another body than the one stated: a roll that cannot move, or a posture
+  that never fits. `step_in_air` refuses such a body.
+- **Where:** `crates/gt_collision/src/sweep.rs` (`BodySize`).
+- **Found:** 28/12/2026 while writing `task/body-in-air`, by calculation.
+- **Suggested fix:** have `step` report `blocked` and `is_clear` answer `false` for it, or build `BodySize` through a
+  constructor that returns a typed error.

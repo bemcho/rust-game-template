@@ -798,8 +798,8 @@ faster per query, and the two can differ in the last bit on the same function
 | Flags | `--show-collision` |
 | Pillars | `Pillars(&'static [Pillar])` component (`posed(transform)`), `posed_pillars(colliders)`, `Pillar { x, z, radius, bottom, top }` (`centered(radius, height)`, `xz()`), `Upright { radius, height }` |
 | Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
-| Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose` and `Walker::hold` |
-| Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `ball_way`), `SolidMeshError`, `BodySize`, `StepLimits`, `Stepped` |
+| Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose`, `Walker::hold`; `WalkerRules::scaled`, `RollClock`, `RollStep` |
+| Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `step_in_air`, `ball_way`), `SolidMeshError`, `BodySize` and `StepLimits` (`scaled`), `Stepped`, `Flown`, `Support` |
 
 The optional `sweep` feature adds `parry3d` and needs no plugin. Build a
 `SolidMesh` once from two-sided triangles in world metres. Its tree serves
@@ -809,6 +809,28 @@ It sweeps an upright capsule in pieces of at most half its radius, slides
 along walls and stops before a drop or a slope beyond `StepLimits`. For a
 camera, `ball_way` gives the clear fraction of the way from one point to
 another, up to 1.
+
+**Jumping and falling.** While `Support` is `Floor`, walk with `step`. A jump
+is a `velocity` with an upward part: call `step_in_air` with it, gravity and the
+frame's seconds, keep the `Flown`'s `feet` and `velocity` for the next call, and
+walk again at `Floor`. It keeps the level speed unless a face takes it, so set
+it each frame to steer in the air. `Wedged` is rest between faces too steep to
+stand on: let the body jump from it. `step` never leaves a drop beyond its
+limits; a jump does.
+
+**Another unit than metres.** State the rules in metres and scale them once,
+where the game builds them: `WalkerRules::default().scaled(3.0)` (lengths,
+speeds, accelerations and gravity; times stay) and `StepLimits::scaled(3.0)`.
+A `BodySize` takes its radius and height from a scaled posture body, or is
+scaled by `BodySize::scaled`.
+
+**Crouching and rolling.** Stand up only where `is_clear` is true of the
+standing body. For a roll, start a `RollClock::default()`; each frame call
+`read_key` then `advance`, pass the `RollStep`'s `metres` along the roll's way
+to `step` with the rolling body, and end it when the step is `blocked` or the
+clock is `finished`. `clip_share` poses the clip. A `BodySize` is a capsule,
+so its radius is at most half its height: `WalkerRules::rolling`, wider than it
+is high, is a body for pillars only.
 
 The other models are `Solid` and `Unit`, flat and indexed, for many units,
 and [pillars](#pillars), with heights, for a walking hero, which the
