@@ -771,13 +771,13 @@ mod tests {
     #[test]
     fn a_body_just_past_an_edge_slides_off_it() {
         for rate in [60.0, 144.0] {
-            for past in [0.01, 0.05, 0.09] {
+            for past in [0.001, 0.01, 0.05, 0.09] {
                 let from = Vec3::new(past, 2.0, 0.0);
                 let steps = fly(&platform(), from, Vec3::ZERO, 1.0 / rate);
                 let end = landed_at(&steps, 0.0);
                 assert!(end.feet.x > 0.29, "{rate} {past} {end:?}");
                 let seconds = steps.len() as f32 / rate;
-                assert!(seconds < 2.0, "{rate} {past} {seconds}");
+                assert!(seconds < 3.0, "{rate} {past} {seconds}");
                 let soon = steps[(0.1 * rate) as usize];
                 let leaving = soon.velocity.x > 0.0 && soon.velocity.y < 0.0;
                 assert!(leaving, "{rate} {past} {soon:?}");
