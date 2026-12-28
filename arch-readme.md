@@ -841,9 +841,12 @@ to be free: a body that rises unbent may meet a roof, and a straight line from
 the feet to the landing was not asked about. `start` is close before the thing,
 but farther off where a leaning face, a kerb or a ditch keeps the feet from it.
 The way leads straight at the face it met, at most 45 degrees off the asked one.
-Ground behind that is higher than `lowest_m` counts as the thing itself. It asks
-the mesh about 100 times, and up to a few hundred times before it refuses, so not
-every frame.
+Ground behind that is higher than `lowest_m` counts as the thing itself. Heights
+count from the feet that asked, also where `start` lies lower. A gap before the
+thing is crossed too, however deep: look for it first if your game forbids that.
+Give up when a walk of short steps does not reach `start`. It asks the mesh about
+100 times for a way it finds. A refusal takes from a few hundred to about 3,000
+(reckoned, not timed), so not every frame.
 
 **Another unit than metres.** State the rules in metres and scale them once,
 where the game builds them: `WalkerRules::default().scaled(3.0)` (lengths,

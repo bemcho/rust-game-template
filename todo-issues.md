@@ -528,3 +528,17 @@ independence of the two plugins.
   `GAP` back). A jump straight up may keep the touch.
 - **Suggested fix:** leave a landed body `GAP` off a wall that it touches, or have `slide` take the side from the
   nearest point of the wall. Then ask every landing of the test above to walk on, not only the stuck ones.
+
+## gt_collision: `SolidMesh::over` can climb higher than `highest_m` from a sunken floor, crosses any gap, and refuses slowly
+
+- **What:** heights count from the feet that asked, while the climb begins at `start`, which may lie lower. Where the floor
+  before the thing is missing, the way over the gap is free and nobody is told. A refusal looks at every height again, also
+  after a crossing that was free to the end.
+- **Shows:** by reckoning, with a body of 1.74: a wall 1.55 high behind a floor that sinks by 0.3 is climbed from 1.85 below its
+  top. A bottomless gap of 0.95 before a wall of 0.9 is crossed. A thing of 0.45 with ground behind that is too steep asks the
+  mesh about 3,300 times.
+- **Where:** `crates/gt_collision/src/sweep/over.rs` (`over`, `crossings`, `places`).
+- **Found:** 28/12/2026 by the third review of `task/body-over`, by reading. Not run.
+- **Suggested fix:** also bound the rise by `start.y + highest_m`; refuse where a place before the thing has no ground within
+  `deepest_m`; try no higher level after a crossing that was free all the way. Tests still missing: a post beside a low thing
+  met aslant, a `start` below the feet, and the wider body in `standing_at`.

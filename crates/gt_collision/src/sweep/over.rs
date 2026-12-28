@@ -16,7 +16,7 @@ const LEVELS_PER_RADIUS: f32 = 6.0;
 /// An edge between two of those places stands up to 0.008 of the radius higher than the feet rest at
 /// either of them. The top is given so much higher.
 const EDGE_PER_RADIUS: f32 = 0.01;
-/// More questions than this are a mistake in the limits.
+/// More levels than this, or more places on one of them, are a mistake in the limits.
 const MOST_TRIES: f32 = 200.0;
 
 /// What a body climbs over or onto, in the mesh's units.
@@ -63,12 +63,14 @@ impl OverLimits {
 /// [`OverLimits::bent_m`], rises to the height of `top`, goes level over `landing` and comes down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Over {
-    /// Where `step` leads the body on its way to the thing: close before it, or before what keeps the
-    /// feet from it, as a leaning face or a ditch does.
+    /// Where one `step` leads the body on its way to the thing: close before it, or before what keeps
+    /// the feet from it, as a leaning face or a ditch does. It may lie lower or higher than the feet
+    /// that asked, and many short steps may end elsewhere.
     pub start: Vec3,
     /// Where the feet are at the highest point of the way, just over the thing.
     pub top: Vec3,
-    /// Where the body stands after it: on the ground behind, or up on the thing.
+    /// Where the body stands after it: on the ground behind, up on the thing or on what stands
+    /// behind it.
     pub landing: Vec3,
 }
 
@@ -466,8 +468,8 @@ mod tests {
         assert!(over.landing.x >= 1.1 - 2.0 * GAP, "{over:?}");
     }
 
-    /// Asks for the way over `solid` and walks it: to `start`, up, across and down, each time with
-    /// the body that `Over` names.
+    /// Asks for the way over `solid` and walks it: to `start`, up and across, each time with the body
+    /// that `Over` names.
     fn walked_over(solid: &SolidMesh) -> Over {
         let over = solid
             .over(Vec3::ZERO, Vec2::X * 1.2, BODY, LIMITS)
