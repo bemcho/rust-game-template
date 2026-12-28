@@ -1,8 +1,8 @@
 //! Whether a standing capsule has room in a mesh, measured in f64. Parry's own test takes a body beside
-//! a wall that stands aslant for one in the wall up to 2.5 mm off it, the more often the larger the
+//! a wall that stands aslant for one in the wall, still 2.5 mm off it, the more often the larger the
 //! triangles are.
 
-use bevy::math::DVec3;
+use parry3d::glamx::DVec3;
 use parry3d::math::Vec3;
 use parry3d::shape::{Shape, Triangle};
 
@@ -12,7 +12,7 @@ impl SolidMesh {
     /// Whether no triangle reaches farther into the body than `TOUCH_M`.
     pub(super) fn has_room(&self, feet: Vec3, body: BodySize) -> bool {
         let capsule = body.capsule();
-        let nearest = f64::from(capsule.radius) - f64::from(TOUCH_M);
+        let nearest = (f64::from(capsule.radius) - f64::from(TOUCH_M)).max(0.0);
         let [low, high] =
             [capsule.segment.a, capsule.segment.b].map(|end| feet.as_dvec3() + end.as_dvec3());
         // The box of the whole radius. It is wider than what is asked by more than its numbers round.
@@ -92,8 +92,9 @@ mod tests {
     use parry3d::math::Pose;
     use parry3d::query;
 
-    use super::super::tests::BODY;
+    use super::super::tests::{BODY, LIMITS};
     use super::*;
+    use crate::units::splitmix64;
 
     /// What `is_clear` asked before.
     fn has_room_by_parry(solid: &SolidMesh, feet: Vec3, body: BodySize) -> bool {
@@ -147,10 +148,12 @@ mod tests {
                     (end - a).dot(normal).abs() - f64::from(BODY.radius_m) + f64::from(TOUCH_M)
                 })
             });
-        spares.fold(
+        let found = spares.fold(
             [f64::INFINITY, f64::NEG_INFINITY],
             |[least, most], spare| [least.min(spare), most.max(spare)],
-        )
+        );
+        assert!(found[0].is_finite(), "no triangle beside {feet}");
+        found
     }
 
     fn cases_beside_walls() -> Vec<Case> {
@@ -180,6 +183,71 @@ mod tests {
     }
 
     #[test]
+    fn the_triangles_out_of_reach_would_change_no_answer() {
+        const FEW: usize = 300;
+        let nearest = f64::from(BODY.radius_m) - f64::from(TOUCH_M);
+        let few = |case: &Case| case.solid.mesh.num_triangles() < FEW;
+        for case in cases_beside_walls().into_iter().filter(few) {
+            let [low, high] = [BODY.radius_m, BODY.height_m - BODY.radius_m]
+                .map(|height| case.feet.as_dvec3() + DVec3::Y * f64::from(height));
+            let by_all = case.solid.mesh.triangles().all(|triangle| {
+                distance_squared(low, high, corners(&triangle)) >= nearest * nearest
+            });
+            let has_room = case.solid.has_room(case.feet, BODY);
+            assert_eq!(has_room, by_all, "{} at {}", case.name, case.feet);
+        }
+    }
+
+    #[test]
+    fn whoever_walked_into_a_wall_aslant_has_room_there() {
+        /// So much of `GAP` and of `TOUCH_M` together stays free for it.
+        const WIDER_M: f32 = 0.002;
+        let wider = BodySize {
+            radius_m: BODY.radius_m + WIDER_M,
+            ..BODY
+        };
+        let start = Vec3::new(300.0, 1600.0, -300.0);
+        let floor = [
+            Vec3::new(-50.0, 0.0, -50.0),
+            Vec3::new(0.0, 0.0, 100.0),
+            Vec3::new(50.0, 0.0, -50.0),
+        ]
+        .map(|corner| start + corner);
+        for degrees in 1_u8..=89 {
+            let (sin, cos) = f32::from(degrees).to_radians().sin_cos();
+            let (along, out) = (Vec3::new(cos, 0.0, sin), Vec3::new(-sin, 0.0, cos));
+            let middle = start - out;
+            let corner = |side: f32, up: f32| middle + along * side * 15.0 + Vec3::Y * up;
+            let [a, b, c, d] = [
+                corner(-1.0, -1.0),
+                corner(1.0, -1.0),
+                corner(1.0, 9.0),
+                corner(-1.0, 9.0),
+            ];
+            let solid = SolidMesh::new(&[floor, [a, b, c], [a, c, d]]).unwrap();
+            let stopped = solid.step(start, -out * 2.0, BODY, LIMITS);
+            assert!(stopped.blocked, "{degrees} degrees: {stopped:?}");
+            assert!(
+                solid.is_clear(stopped.feet, wider),
+                "{degrees} degrees: {stopped:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_thinner_than_what_it_forgives_has_room_until_it_is_crossed() {
+        let solid = wall(Vec3::ZERO, Vec3::new(0.8, 0.0, 0.6), 3.0, 1);
+        let out = Vec3::new(-0.6, 0.0, 0.8);
+        for radius_m in [0.0, 0.001, TOUCH_M] {
+            let thin = BodySize { radius_m, ..BODY };
+            for off in [0.0001, 0.0005, 0.0015] {
+                let feet = out * off - Vec3::Y * 0.87;
+                assert!(solid.has_room(feet, thin), "{radius_m} m wide, {off} m off");
+            }
+        }
+    }
+
+    #[test]
     fn a_wall_at_any_angle_is_as_near_as_it_is() {
         const ROUNDING_M: f64 = 0.00005;
         let (mut clear, mut held) = (0, 0);
@@ -202,14 +270,69 @@ mod tests {
         assert!(clear > 20_000 && held > 3_000, "{clear} clear, {held} held");
     }
 
-    /// Numbers from 0 to 1 that look like chance and are the same in every run.
-    fn scattered(count: usize) -> impl Iterator<Item = f64> {
-        (1..=count).map(|n| (n as f64 * 0.754_877_666_246_692_7).fract())
+    /// Numbers from 0 to 1, the same in every run.
+    fn scattered(count: u64) -> impl Iterator<Item = f64> {
+        (0..count).map(|n| (splitmix64(n) >> 32) as f64 / f64::from(u32::MAX))
+    }
+
+    #[test]
+    fn the_distance_is_exact_where_a_shape_or_a_place_is_special() {
+        let (low, high) = (DVec3::ZERO, DVec3::Y * 2.0);
+        let at = DVec3::new;
+        let face = [at(3.0, -9.0, -9.0), at(3.0, -9.0, 9.0), at(3.0, 20.0, 0.0)];
+        let level = [at(1.0, 0.0, 0.0), at(5.0, 0.0, -4.0), at(5.0, 0.0, 4.0)];
+        for (name, line, triangle, expected) in [
+            ("beside a face", (low, high), face, 3.0),
+            ("a body like a ball", (low, low), face, 3.0),
+            (
+                "a triangle like a point",
+                (low, high),
+                [at(3.0, 6.0, 0.0); 3],
+                5.0,
+            ),
+            (
+                "a triangle like a line",
+                (low, high),
+                [at(4.0, 5.0, -9.0), at(4.0, 5.0, 9.0), at(4.0, 5.0, 3.0)],
+                5.0,
+            ),
+            (
+                "a line in the triangle's plane",
+                (low, high),
+                [at(2.0, 0.0, 0.0), at(9.0, 0.0, 0.0), at(9.0, 9.0, 0.0)],
+                2.0,
+            ),
+            (
+                "a side that runs beside the line",
+                (low, high),
+                [at(2.0, -5.0, 0.0), at(2.0, 5.0, 0.0), at(9.0, 0.0, 0.0)],
+                2.0,
+            ),
+            ("a corner", (low, high), level, 1.0),
+            (
+                "an end over the face",
+                (at(4.0, 0.5, 0.0), high),
+                level,
+                0.5,
+            ),
+            (
+                "across the face",
+                (at(4.0, -1.0, 0.0), at(4.0, 1.0, 0.0)),
+                level,
+                0.0,
+            ),
+        ] {
+            let [a, b, c] = triangle;
+            for triangle in [[a, b, c], [c, b, a], [b, c, a]] {
+                let distance = distance_squared(line.0, line.1, triangle).sqrt();
+                assert!((distance - expected).abs() < 1e-9, "{name}: {distance}");
+            }
+        }
     }
 
     #[test]
     fn a_triangle_is_as_near_as_the_nearest_of_its_places() {
-        const STEPS: u32 = 60;
+        const STEPS: u32 = 100;
         let (low, high) = (DVec3::Y * -0.7, DVec3::Y * 0.7);
         let shares = || (0..=STEPS).map(|n| f64::from(n) / f64::from(STEPS));
         let numbers: Vec<_> = scattered(9 * 150).collect();
@@ -253,7 +376,7 @@ mod tests {
         }
     }
 
-    /// Prints how often each answer is wrong and how long it takes. Times need a release build and a
+    /// Prints how often each answer wrongly refuses a free place and how long it takes. Times need a release build and a
     /// computer that does nothing else.
     #[test]
     #[ignore = "a measurement"]
