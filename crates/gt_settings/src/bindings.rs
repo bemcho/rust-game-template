@@ -40,6 +40,19 @@ impl<A, K> Reservation<A, K> {
     }
 }
 
+/// Where a binding came from while a file is loaded. It only ever goes from an earlier one of
+/// these to a later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Stored,
+    /// The file gives no key that can be used.
+    Default,
+    /// Made room for a stored key.
+    Moved,
+    /// Back at its default with its whole scope, and stays there.
+    Reset,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RebindError {
     Reserved,
@@ -182,10 +195,12 @@ impl<A: Copy + Eq, K: Copy + Eq> BindingTable<A, K> {
     }
 
     /// Takes the stored keys by action name and returns a warning for each thing it could not take.
-    /// Swaps are not applied here: the stored keys are judged together, once all are in. Expects a
-    /// fresh table: a key already rebound counts in the clash check like a stored one.
+    /// Swaps are not applied here: the stored keys are judged together, once all are in. A stored
+    /// key wins over the default of an action that the file does not name. Expects a fresh table:
+    /// a key already rebound counts in the clash check like a stored one.
     pub fn load(&mut self, stored: &[(String, K)]) -> Vec<String> {
         let mut warnings = Vec::new();
+        let mut origins = vec![Origin::Default; self.defs.len()];
         for (name, key) in stored {
             let Some(i) = self.defs.iter().position(|def| def.name == *name) else {
                 warnings.push(format!("settings: keys.{name}: no such action; ignored"));
@@ -196,31 +211,71 @@ impl<A: Copy + Eq, K: Copy + Eq> BindingTable<A, K> {
                     "settings: keys.{name}: the key is reserved; using the default"
                 ));
                 self.keys[i] = self.defs[i].default;
+                origins[i] = Origin::Default;
             } else {
                 self.keys[i] = *key;
+                origins[i] = Origin::Stored;
             }
         }
-        // Reset the shared scope, as for single groups. A reset can introduce
-        // a clash with another scope; revisit all pairs until none remain.
-        // Every pass resets at least one non-default binding, so this terminates.
-        while let Some((i, other)) = (0..self.defs.len())
-            .find_map(|i| self.holders(i, self.keys[i]).next().map(|other| (i, other)))
-        {
-            let group = self.defs[i]
-                .shared_scope(&self.defs[other])
-                .expect("conflicting scopes");
-            warnings.push(format!(
-                "settings: keys.{} and keys.{} share a key in group {group:?}; \
-                 using the defaults for that group",
-                self.defs[i].name, self.defs[other].name
-            ));
-            for (def, key) in self.defs.iter().zip(&mut self.keys) {
-                if def.scopes().any(|scope| scope == group) {
-                    *key = def.default;
-                }
-            }
+        // Ending one clash can make another, so all pairs are looked at again until none is left.
+        // This ends: every step takes at least one action further along the order of `Origin`, and
+        // none goes back. Two that are both `Reset` have their defaults, which never clash.
+        while let Some((i, other)) = self.clash() {
+            warnings.push(self.end_clash(i, other, &mut origins));
         }
         warnings
+    }
+
+    fn clash(&self) -> Option<(usize, usize)> {
+        (0..self.defs.len())
+            .find_map(|i| self.holders(i, self.keys[i]).next().map(|other| (i, other)))
+    }
+
+    /// Ends the clash of two actions and says how.
+    fn end_clash(&mut self, i: usize, other: usize, origins: &mut [Origin]) -> String {
+        let (stored, new) = match (origins[i], origins[other]) {
+            (Origin::Stored, Origin::Default) => (i, other),
+            (Origin::Default, Origin::Stored) => (other, i),
+            _ => return self.reset_shared_scope(i, other, origins),
+        };
+        let (stored_name, new_name) = (&self.defs[stored].name, &self.defs[new].name);
+        let place = self.defs[stored].default;
+        if self.is_free_for(new, place) {
+            self.keys[new] = place;
+            origins[new] = Origin::Moved;
+            return format!(
+                "settings: keys.{stored_name} has the default key of keys.{new_name}; \
+                 keys.{new_name} takes the default key of keys.{stored_name}"
+            );
+        }
+        self.keys[stored] = place;
+        origins[stored] = Origin::Default;
+        format!(
+            "settings: keys.{stored_name} has the default key of keys.{new_name}, and there is no \
+             other place for that; using the default for keys.{stored_name}"
+        )
+    }
+
+    fn is_free_for(&self, i: usize, key: K) -> bool {
+        !is_reserved(&self.reserved, self.defs[i].action, key)
+            && self.holders(i, key).next().is_none()
+    }
+
+    fn reset_shared_scope(&mut self, i: usize, other: usize, origins: &mut [Origin]) -> String {
+        let group = self.defs[i]
+            .shared_scope(&self.defs[other])
+            .expect("conflicting scopes");
+        for ((def, key), origin) in self.defs.iter().zip(&mut self.keys).zip(origins) {
+            if def.scopes().any(|scope| scope == group) {
+                *key = def.default;
+                *origin = Origin::Reset;
+            }
+        }
+        format!(
+            "settings: keys.{} and keys.{} share a key in group {group:?}; \
+             using the defaults for that group",
+            self.defs[i].name, self.defs[other].name
+        )
     }
 
     fn index_of(&self, action: A) -> Option<usize> {
@@ -449,11 +504,88 @@ mod tests {
     }
 
     #[test]
-    fn loading_a_key_that_is_another_actions_default_resets_that_group() {
+    fn a_stored_key_wins_over_the_default_of_an_action_the_file_does_not_name() {
         let mut table = table();
-        let warnings = table.load(&stored(&[("interact", 'c')]));
+        // The file was written before there was a crouch.
+        let warnings = table.load(&stored(&[("jump", ' '), ("interact", 'c')]));
+        assert_eq!(keys(&table), [' ', 'e', 'c', 'w']);
+        assert_eq!(
+            warnings,
+            [
+                "settings: keys.interact has the default key of keys.crouch; \
+                 keys.crouch takes the default key of keys.interact"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_action_stays_when_its_other_place_is_taken() {
+        let mut table = table();
+        // Crouch is new, Interact has its key and Jump has that of Interact.
+        let warnings = table.load(&stored(&[("jump", 'e'), ("interact", 'c')]));
+        assert_eq!(keys(&table), ['e', 'c', ' ', 'w']);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("using the default for keys.interact"));
+        assert!(warnings[1].contains("keys.interact takes the default key of keys.jump"));
+    }
+
+    #[test]
+    fn a_new_action_is_not_moved_to_a_key_reserved_for_another() {
+        let mut table = digit_table();
+        let warnings = table.load(&stored(&[("roll.forward", 'f')]));
+        assert_eq!(table.binding(RollForward), Some('2'));
+        assert_eq!(table.binding(Interact), Some('f'));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("using the default for keys.roll.forward"));
+    }
+
+    #[test]
+    fn a_new_action_is_not_moved_to_a_key_that_one_of_its_scopes_has() {
+        let mut table = BindingTable::new(scoped_defs(), vec![]).unwrap();
+        // Interact counts in both scopes, and in the other one Drive has the default of Walk.
+        let warnings = table.load(&stored(&[("walk", 'f')]));
+        assert_eq!(keys(&table), ['w', ' ', 'w', ' ', 'f', 'm']);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("using the default for keys.walk"));
+    }
+
+    #[test]
+    fn two_stored_keys_that_meet_reset_their_group_beside_a_new_action() {
+        let mut table = table();
+        let warnings = table.load(&stored(&[("jump", 'x'), ("interact", 'x')]));
         assert_eq!(keys(&table), [' ', 'c', 'e', 'w']);
-        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("using the defaults for that group"));
+    }
+
+    #[test]
+    fn every_file_ends_without_a_clash_and_is_read_the_same_again() {
+        let choices = [None, Some(' '), Some('c'), Some('e'), Some('x'), Some('!')];
+        let names = ["jump", "crouch", "interact"];
+        for number in 0..choices.len().pow(3) {
+            let entries: Vec<_> = names
+                .iter()
+                .enumerate()
+                .filter_map(|(place, name)| {
+                    let choice = number / choices.len().pow(place as u32) % choices.len();
+                    choices[choice].map(|key| (*name, key))
+                })
+                .collect();
+            let mut first = table();
+            first.load(&stored(&entries));
+            assert_eq!(first.clash(), None, "{entries:?}");
+            let mut again = table();
+            again.load(&stored(&entries));
+            assert_eq!(keys(&again), keys(&first), "{entries:?}");
+            // What the game writes back names every action.
+            let written: Vec<_> = first
+                .bound()
+                .map(|(def, key)| (def.name.clone(), key))
+                .collect();
+            let mut rewritten = table();
+            assert_eq!(rewritten.load(&written), Vec::<String>::new());
+            assert_eq!(keys(&rewritten), keys(&first), "{entries:?}");
+        }
     }
 
     #[test]
