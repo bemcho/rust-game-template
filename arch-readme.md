@@ -983,7 +983,8 @@ over the pillars: `Walker` is its component, `WalkerRules` its numbers,
   stretches it up to the whole of it over `full_hold_seconds`. It steers at
   `steer_rate` toward the asked direction and ends at its first blocked
   piece. A game that moves its body itself runs the same roll with a
-  `RollClock`: `read_key`, then `advance`, then move by the `RollStep`'s metres.
+  `RollClock`: each step `read_key`, then `advance`, then move by the `RollStep`'s
+  metres, sweeping them, until it is `finished` or something stands in the way.
   `WalkerRules::scaled` gives the rules in other units than metres.
 
 **No plugin and no system**
