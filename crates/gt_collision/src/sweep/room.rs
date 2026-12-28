@@ -9,7 +9,7 @@ use parry3d::shape::{Shape, Triangle};
 use super::{BodySize, SolidMesh, TOUCH_M};
 
 impl SolidMesh {
-    /// Whether no triangle reaches farther into the body than `TOUCH_M`.
+    /// Whether no triangle reaches as far as `TOUCH_M` into the body, nor any into its middle line.
     pub(super) fn has_room(&self, feet: Vec3, body: BodySize) -> bool {
         let capsule = body.capsule();
         let nearest = (f64::from(capsule.radius) - f64::from(TOUCH_M)).max(0.0);
@@ -21,7 +21,7 @@ impl SolidMesh {
         around.maxs += feet;
         !self.mesh.bvh().intersect_aabb(&around).any(|triangle| {
             let corners = corners(&self.mesh.triangle(triangle));
-            distance_squared(low, high, corners) < nearest * nearest
+            distance_squared(low, high, corners) <= nearest * nearest
         })
     }
 }
@@ -156,30 +156,36 @@ mod tests {
         found
     }
 
-    fn cases_beside_walls() -> Vec<Case> {
-        let mut cases = Vec::new();
-        for far in [Vec3::ZERO, Vec3::new(3000.0, 1600.0, -3000.0)] {
-            for (size, squares) in [(3.0, 1), (3.0, 12), (30.0, 1), (100.0, 1), (100.0, 40)] {
-                for degrees in 0_u8..=90 {
-                    let (sin, cos) = f32::from(degrees).to_radians().sin_cos();
-                    let (along, out) = (Vec3::new(cos, 0.0, sin), Vec3::new(-sin, 0.0, cos));
-                    for tenths in -5_i8..=25 {
-                        let off = BODY.radius_m - TOUCH_M + f32::from(tenths) * 0.0001;
-                        // The middle of the wall is a corner or the line between two triangles.
-                        let beside = along * f32::from(tenths) * 0.013;
-                        let feet = far + out * off + beside - Vec3::Y * 0.87;
-                        let solid = wall(far, along, size, squares);
-                        cases.push(Case {
-                            spare: spare_beside(&solid, feet),
-                            solid,
-                            feet,
-                            name: format!("{far}, {size} m in {squares}, {degrees} degrees"),
-                        });
-                    }
-                }
-            }
+    /// Made one by one: all their triangles together would take gigabytes.
+    fn cases_beside_walls() -> impl Iterator<Item = Case> {
+        [Vec3::ZERO, Vec3::new(3000.0, 1600.0, -3000.0)]
+            .into_iter()
+            .flat_map(|far| {
+                [(3.0, 1), (3.0, 12), (30.0, 1), (100.0, 1), (100.0, 40)]
+                    .map(|(size, squares)| (far, size, squares))
+            })
+            .flat_map(|(far, size, squares)| {
+                (0_u8..=90).flat_map(move |degrees| {
+                    (-5_i8..=25).map(move |tenths| case_beside(far, size, squares, degrees, tenths))
+                })
+            })
+    }
+
+    /// `tenths` of a millimetre farther off the wall than a body may stand.
+    fn case_beside(far: Vec3, size: f32, squares: u8, degrees: u8, tenths: i8) -> Case {
+        let (sin, cos) = f32::from(degrees).to_radians().sin_cos();
+        let (along, out) = (Vec3::new(cos, 0.0, sin), Vec3::new(-sin, 0.0, cos));
+        let off = BODY.radius_m - TOUCH_M + f32::from(tenths) * 0.0001;
+        // The middle of the wall is a corner or the line between two triangles.
+        let beside = along * f32::from(tenths) * 0.013;
+        let feet = far + out * off + beside - Vec3::Y * 0.87;
+        let solid = wall(far, along, size, squares);
+        Case {
+            spare: spare_beside(&solid, feet),
+            solid,
+            feet,
+            name: format!("{far}, {size} m in {squares}, {degrees} degrees"),
         }
-        cases
     }
 
     #[test]
@@ -187,11 +193,11 @@ mod tests {
         const FEW: usize = 300;
         let nearest = f64::from(BODY.radius_m) - f64::from(TOUCH_M);
         let few = |case: &Case| case.solid.mesh.num_triangles() < FEW;
-        for case in cases_beside_walls().into_iter().filter(few) {
+        for case in cases_beside_walls().filter(few) {
             let [low, high] = [BODY.radius_m, BODY.height_m - BODY.radius_m]
                 .map(|height| case.feet.as_dvec3() + DVec3::Y * f64::from(height));
             let by_all = case.solid.mesh.triangles().all(|triangle| {
-                distance_squared(low, high, corners(&triangle)) >= nearest * nearest
+                distance_squared(low, high, corners(&triangle)) > nearest * nearest
             });
             let has_room = case.solid.has_room(case.feet, BODY);
             assert_eq!(has_room, by_all, "{} at {}", case.name, case.feet);
@@ -244,6 +250,13 @@ mod tests {
                 let feet = out * off - Vec3::Y * 0.87;
                 assert!(solid.has_room(feet, thin), "{radius_m} m wide, {off} m off");
             }
+            let sheet = SolidMesh::new(&[[
+                Vec3::new(-9.0, 0.9, -9.0),
+                Vec3::new(9.0, 0.9, -9.0),
+                Vec3::new(0.0, 0.9, 20.0),
+            ]])
+            .unwrap();
+            assert!(!sheet.has_room(Vec3::ZERO, thin), "{radius_m} m wide");
         }
     }
 
@@ -381,7 +394,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement"]
     fn beside_what_parry_answers() {
-        let cases = cases_beside_walls();
+        let cases: Vec<_> = cases_beside_walls().collect();
         let clear: Vec<_> = cases
             .iter()
             .filter(|case| case.spare[0] > 0.00005)
