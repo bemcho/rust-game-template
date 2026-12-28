@@ -801,7 +801,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Pillars | `Pillars(&'static [Pillar])` component (`posed(transform)`), `posed_pillars(colliders)`, `Pillar { x, z, radius, bottom, top }` (`centered(radius, height)`, `xz()`), `Upright { radius, height }` |
 | Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
 | Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose`, `Walker::hold`; `WalkerRules::scaled`, `RollClock`, `RollStep` |
-| Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `step_in_air`, `ball_way`), `SolidMeshError`, `BodySize` and `StepLimits` (`scaled`), `Stepped`, `Flown`, `Support` |
+| Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `step_in_air`, `over`, `ball_way`), `SolidMeshError`, `BodySize`, `StepLimits` and `OverLimits` (`scaled`), `Stepped`, `Flown`, `Support`, `Over` |
 
 The optional `sweep` feature adds `parry3d` and needs no plugin. Build a
 `SolidMesh` once from two-sided triangles in the game's units, metres unless it
@@ -829,6 +829,14 @@ rest, the level speed gone too, between faces that lean against each other and
 cannot be stood on: let the body jump from it. Leave the call out while the game
 is paused: 0 seconds answer `Air`, also on floor. `step` never leaves a drop
 beyond its limits; a jump does.
+
+**Climbing over a rail or onto a ledge.** Ask `over` once, when the player wants
+it, with the reach as a vector on (x, z). `Over { top, landing }` says how high
+the feet must come and where the body stands after it: behind a thing no thicker
+than `OverLimits::thickest_m`, else up on it. It only looks: move the body up to
+`top`, across and down yourself, or drop it behind with `step_in_air`. The way
+leads straight at the face it met, at most 45 degrees off the asked one. It asks
+the mesh some 40 times, so not every frame.
 
 **Another unit than metres.** State the rules in metres and scale them once,
 where the game builds them: `WalkerRules::default().scaled(3.0)` (lengths,
