@@ -801,7 +801,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Pillars | `Pillars(&'static [Pillar])` component (`posed(transform)`), `posed_pillars(colliders)`, `Pillar { x, z, radius, bottom, top }` (`centered(radius, height)`, `xz()`), `Upright { radius, height }` |
 | Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
 | Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose`, `Walker::hold`; `WalkerRules::scaled`, `RollClock`, `RollStep` |
-| Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `step_in_air`, `ball_way`), `SolidMeshError`, `BodySize` and `StepLimits` (`scaled`), `Stepped`, `Flown`, `Support` |
+| Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `step_in_air`, `over`, `ball_way`), `SolidMeshError`, `BodySize`, `StepLimits` and `OverLimits` (`scaled`), `Stepped`, `Flown`, `Support`, `Over` |
 
 The optional `sweep` feature adds `parry3d` and needs no plugin. Build a
 `SolidMesh` once from two-sided triangles in the game's units, metres unless it
@@ -829,6 +829,24 @@ rest, the level speed gone too, between faces that lean against each other and
 cannot be stood on: let the body jump from it. Leave the call out while the game
 is paused: 0 seconds answer `Air`, also on floor. `step` never leaves a drop
 beyond its limits; a jump does.
+
+**Climbing over a rail or onto a ledge.** Ask `over` once, when the player wants
+it, with the reach as a vector on (x, z). `Over { start, top, landing }` says
+where the climb begins, how high the feet must come and where the body stands
+after it: behind a thing no thicker than `OverLimits::thickest_m`, else up on it.
+It only looks: walk the body to `start` with `step`, bend it there to
+`OverLimits::bent_m`, raise it to the height of `top`, take it level over
+`landing` and down, or drop it behind with `step_in_air`. Only that way is known
+to be free: a body that rises unbent may meet a roof, and a straight line from
+the feet to the landing was not asked about. `start` is close before the thing,
+but farther off where a leaning face, a kerb or a ditch keeps the feet from it.
+The way leads straight at the face it met, at most 45 degrees off the asked one.
+Ground behind that is higher than `lowest_m` counts as the thing itself. Heights
+count from the feet that asked, also where `start` lies lower. A gap before the
+thing is crossed too, however deep: look for it first if your game forbids that.
+Give up when a walk of short steps does not reach `start`. It asks the mesh about
+100 times for a way it finds. A refusal takes from a few hundred to about 3,000
+(reckoned, not timed), so not every frame.
 
 **Another unit than metres.** State the rules in metres and scale them once,
 where the game builds them: `WalkerRules::default().scaled(3.0)` (lengths,

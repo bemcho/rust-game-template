@@ -1,7 +1,8 @@
 //! A standing capsule and a camera ball against a static, two-sided triangle mesh. The capsule
-//! walks it here and jumps and falls over it in `air`.
+//! walks it here, jumps and falls over it in `air` and looks for a way over things in `over`.
 
 mod air;
+mod over;
 mod room;
 
 use std::f32::consts::FRAC_1_SQRT_2;
@@ -12,6 +13,7 @@ use parry3d::query::{self, Ray, RayCast, ShapeCastHit, ShapeCastOptions};
 use parry3d::shape::{Ball, Capsule, Shape, TriMesh};
 
 pub use air::{Flown, Support};
+pub use over::{Over, OverLimits};
 
 /// Leave half a millimetre at a wall so a cast along it can start clear.
 const GAP: f32 = 0.0005;
