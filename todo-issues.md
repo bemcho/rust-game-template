@@ -471,7 +471,7 @@ independence of the two plugins.
 ## gt_collision: a body that starts deep inside a floor comes out of it very slowly
 
 - **What:** `SolidMesh::step_in_air` lifts a body whose feet are more than 5 mm inside a floor by only half a
-  millimetre a piece, about 3 cm a second, and reports `Air` until it is out.
+  millimetre a piece, about 3 cm a second at 60 pieces a second and 7 cm at 144, and reports `Air` until it is out.
 - **Shows:** a game that places or teleports a body into the ground sees it hang there for seconds.
 - **Where:** `crates/gt_collision/src/sweep/air.rs` (`run_into`, `floor_to_come_down_on`).
 - **Found:** 28/12/2026 by the review of `task/body-in-air`, by reading. Not run.

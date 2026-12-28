@@ -816,10 +816,12 @@ is a `velocity` with an upward part: call `step_in_air` with it, gravity and the
 frame's seconds, keep the `Flown`'s `feet` and `velocity` for the next call, and
 walk again at `Floor`: in the landing frame, walk the `seconds_left` too
 (`step` with the level velocity times them). It keeps the level speed unless a
-face takes it, so set it each frame to steer in the air; no face adds to the
-upward speed. Two faces that close in are followed along the line where they
-meet. `Wedged` is rest between faces that lean against each other and cannot be
-stood on: let the body jump from it. `step` never leaves a drop beyond its
+face takes it, so set it each frame to steer in the air; steering into a steep
+face does not slow the fall, and no face adds to the upward speed. Two faces
+that close in are followed along the line where they meet. `Wedged` is rest, the
+level speed gone too, between faces that lean against each other and cannot be
+stood on: let the body jump from it. Leave the call out while the game is
+paused: 0 seconds answer `Air`, also on floor. `step` never leaves a drop beyond its
 limits; a jump does.
 
 **Another unit than metres.** State the rules in metres and scale them once,
