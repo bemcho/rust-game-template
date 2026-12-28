@@ -16,6 +16,18 @@ Known limits and bugs in this repository. Delete an entry in the commit that fix
 - **Suggested fix:** despawn the screen root when its target window closes, and give `SettingsPlugin` an optional
   state (or a `CloseSettings` message) whose exit despawns it; test both paths reopen Settings afterwards.
 
+## gt_collision: a held roll may miss its end by one rounding step
+
+- **What:** `RollClock::advance` ends a held roll by adding the rest of the tap distance. For some speeds the sum rounds
+  one step below it, so `finished()` stays false and the roll moves 0 m until the key is let go. At other speeds
+  `clip_share` ends a hair over 1. The same clock takes a negative `dt`, and a `tap_window` over a third of `clip_seconds`
+  lets a tap overshoot; neither is said in the docs.
+- **Shows:** `WalkerRules::default().scaled(1.8)`, key held past 2 s. The default rules and a tap distance of 2 or 6 are safe.
+- **Where:** `crates/gt_collision/src/walker.rs` (`RollClock::advance`, `finished`, `clip_share`).
+- **Found:** 28/12/2026 by the review of `task/roll-clock`; the sum is older than that task.
+- **Suggested fix:** end a held roll exactly at `tap_metres()` once `full_hold_seconds` is reached, test it over a row of
+  scales, and state the two limits on `RollRules`. After `task/body-in-air` is merged, as both hold the same file.
+
 ## starters/rts: the motor lets a unit into a cell closed to its size class
 
 - **What:** the motor refuses a step only into a `BLOCKED` cell (`cost_at`), as the movement rule says. A large unit

@@ -377,15 +377,17 @@ faster per query, and the two can differ in the last bit on the same function
   Actions clash if they share any scope. A unique conflicting holder swaps
   keys if both resulting bindings are valid; multiple holders or a conflicting
   or reserved swapped-out key cause the rebind (or single reset) to be refused.
-  Reset all always restores the defaults. Stored clashes reset the shared scope
-  with a warning, repeating if a reset causes a clash in another scope.
+  Reset all always restores the defaults. Two stored keys that clash reset the
+  shared scope with a warning, repeating if a reset causes a clash in another
+  scope. An action that the file does not name makes room for a stored key: see
+  "Keys of new actions" in `crates/gt_settings/README.md`.
   The screen applies a valid draft together if replaying individual rebinds
   would require an invalid intermediate swap; in that case `Rebound` reports
   each changed action without a swap partner.
 - **Reserved keys.** `.reserve(&[Binding::Key(..)])` names the keys the game's
   own menus read raw (Esc, Enter, the arrows, say), on top of F12. No action may
-  have one: the screen refuses it, a stored one falls back to the default with a
-  warning, and a declared default among them panics when the plugin is built.
+  have one: the screen refuses it, a stored one is ignored with a warning, and
+  a declared default among them panics when the plugin is built.
   Calls add up.
 - **Per-action reservation exceptions.** `.reserve_except(binding, &[Action::Foo])`
   reserves a key for every other action; the listed actions may keep it as a
@@ -1012,7 +1014,10 @@ over the pillars: `Walker` is its component, `WalkerRules` its numbers,
   third of `RollRules::speed * clip_seconds`; holding the key past `tap_window`
   stretches it up to the whole of it over `full_hold_seconds`. It steers at
   `steer_rate` toward the asked direction and ends at its first blocked
-  piece.
+  piece. A game that moves its body itself runs the same roll with a
+  `RollClock`: each step `read_key`, then `advance`, then move by the `RollStep`'s
+  metres, sweeping them, until it is `finished` or something stands in the way.
+  `WalkerRules::scaled` gives the rules in other units than metres.
 
 **No plugin and no system**
 

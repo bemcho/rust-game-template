@@ -40,6 +40,12 @@ impl<A, K> Reservation<A, K> {
     }
 }
 
+/// No key is free for an action that the file does not name, and `holder` has its default.
+struct NoPlace {
+    unnamed: usize,
+    holder: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RebindError {
     Reserved,
@@ -181,11 +187,14 @@ impl<A: Copy + Eq, K: Copy + Eq> BindingTable<A, K> {
         Ok(())
     }
 
-    /// Takes the stored keys by action name and returns a warning for each thing it could not take.
-    /// Swaps are not applied here: the stored keys are judged together, once all are in. Expects a
-    /// fresh table: a key already rebound counts in the clash check like a stored one.
+    /// Starts from the defaults, takes the stored keys by action name and returns a warning for each
+    /// thing it could not take. Swaps are not applied here: the stored keys are judged together,
+    /// once all are in. They win over the default of an action that the file does not name, as long
+    /// as another default is free for that.
     pub fn load(&mut self, stored: &[(String, K)]) -> Vec<String> {
+        self.reset(None);
         let mut warnings = Vec::new();
+        let mut named = vec![false; self.defs.len()];
         for (name, key) in stored {
             let Some(i) = self.defs.iter().position(|def| def.name == *name) else {
                 warnings.push(format!("settings: keys.{name}: no such action; ignored"));
@@ -193,19 +202,42 @@ impl<A: Copy + Eq, K: Copy + Eq> BindingTable<A, K> {
             };
             if is_reserved(&self.reserved, self.defs[i].action, *key) {
                 warnings.push(format!(
-                    "settings: keys.{name}: the key is reserved; using the default"
+                    "settings: keys.{name}: the key is reserved; ignored"
                 ));
-                self.keys[i] = self.defs[i].default;
-            } else {
-                self.keys[i] = *key;
+                continue;
+            }
+            self.keys[i] = *key;
+            named[i] = true;
+        }
+        // This ends: every round but the last puts at least one stored key back to its default,
+        // and none ever leaves that again.
+        loop {
+            self.settle_named(&named, &mut warnings);
+            match self.place_unnamed(&named) {
+                Ok(moves) => {
+                    warnings.extend(moves);
+                    return warnings;
+                }
+                Err(NoPlace { unnamed, holder }) => {
+                    warnings.push(format!(
+                        "settings: keys.{0} has the default key of keys.{1}, and no other default \
+                         key is free for that; using the default for keys.{0}",
+                        self.defs[holder].name, self.defs[unnamed].name
+                    ));
+                    self.keys[holder] = self.defs[holder].default;
+                }
             }
         }
-        // Reset the shared scope, as for single groups. A reset can introduce
-        // a clash with another scope; revisit all pairs until none remain.
-        // Every pass resets at least one non-default binding, so this terminates.
-        while let Some((i, other)) = (0..self.defs.len())
-            .find_map(|i| self.holders(i, self.keys[i]).next().map(|other| (i, other)))
-        {
+    }
+
+    /// Resets each scope in which two stored keys clash. A reset can introduce a clash with
+    /// another scope, so all pairs are revisited until none remain.
+    fn settle_named(&mut self, named: &[bool], warnings: &mut Vec<String>) {
+        while let Some((i, other)) = (0..self.defs.len()).filter(|&i| named[i]).find_map(|i| {
+            self.holders(i, self.keys[i])
+                .find(|&other| named[other])
+                .map(|other| (i, other))
+        }) {
             let group = self.defs[i]
                 .shared_scope(&self.defs[other])
                 .expect("conflicting scopes");
@@ -220,7 +252,39 @@ impl<A: Copy + Eq, K: Copy + Eq> BindingTable<A, K> {
                 }
             }
         }
-        warnings
+    }
+
+    /// Gives each action that the file does not name its default key or, where a stored key has
+    /// that, a free default of an action it shares a scope with, that of the holder first.
+    /// Returns a warning for each one moved.
+    fn place_unnamed(&mut self, named: &[bool]) -> Result<Vec<String>, NoPlace> {
+        let unnamed = || (0..named.len()).filter(|&i| !named[i]);
+        for i in unnamed() {
+            self.keys[i] = self.defs[i].default;
+        }
+        let mut warnings = Vec::new();
+        for i in unnamed() {
+            let Some(holder) = self.holders(i, self.keys[i]).next() else {
+                continue;
+            };
+            let from = std::iter::once(holder)
+                .chain(0..self.defs.len())
+                .filter(|&other| self.defs[i].shared_scope(&self.defs[other]).is_some())
+                .find(|&other| self.is_free_for(i, self.defs[other].default))
+                .ok_or(NoPlace { unnamed: i, holder })?;
+            self.keys[i] = self.defs[from].default;
+            warnings.push(format!(
+                "settings: keys.{} has the default key of keys.{1}; \
+                 keys.{1} takes the default key of keys.{2}",
+                self.defs[holder].name, self.defs[i].name, self.defs[from].name
+            ));
+        }
+        Ok(warnings)
+    }
+
+    fn is_free_for(&self, i: usize, key: K) -> bool {
+        !is_reserved(&self.reserved, self.defs[i].action, key)
+            && self.holders(i, key).next().is_none()
     }
 
     fn index_of(&self, action: A) -> Option<usize> {
@@ -449,11 +513,182 @@ mod tests {
     }
 
     #[test]
-    fn loading_a_key_that_is_another_actions_default_resets_that_group() {
+    fn a_stored_key_wins_over_the_default_of_an_action_the_file_does_not_name() {
         let mut table = table();
-        let warnings = table.load(&stored(&[("interact", 'c')]));
+        // The file was written before there was a crouch.
+        let warnings = table.load(&stored(&[("jump", ' '), ("interact", 'c')]));
+        assert_eq!(keys(&table), [' ', 'e', 'c', 'w']);
+        assert_eq!(
+            warnings,
+            [
+                "settings: keys.interact has the default key of keys.crouch; \
+                 keys.crouch takes the default key of keys.interact"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_action_goes_past_a_place_that_is_taken_to_the_next() {
+        let mut table = table();
+        // Crouch is new, Interact has its key and Jump has that of Interact.
+        let warnings = table.load(&stored(&[("jump", 'e'), ("interact", 'c')]));
+        assert_eq!(keys(&table), ['e', ' ', 'c', 'w']);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].ends_with("keys.crouch takes the default key of keys.jump"));
+    }
+
+    #[test]
+    fn an_action_whose_stored_key_is_reserved_makes_room_like_a_new_one() {
+        let mut table = table();
+        let warnings = table.load(&stored(&[("jump", 'c'), ("crouch", '!')]));
+        assert_eq!(keys(&table), ['c', ' ', 'e', 'w']);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    #[test]
+    fn only_the_holder_goes_back_where_a_new_action_finds_no_place() {
+        let mut table = digit_table();
+        // The default that Roll forward leaves is reserved for it, so Interact cannot have it.
+        let warnings = table.load(&stored(&[("roll.forward", 'f'), ("jump", 'j')]));
+        assert_eq!(table.binding(RollForward), Some('2'));
+        assert_eq!(table.binding(Interact), Some('f'));
+        assert_eq!(table.binding(Jump), Some('j'));
+        assert_eq!(
+            warnings,
+            [
+                "settings: keys.roll.forward has the default key of keys.interact, and no other \
+                 default key is free for that; using the default for keys.roll.forward"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_action_finds_a_place_that_is_free_in_all_its_scopes() {
+        let mut table = BindingTable::new(scoped_defs(), vec![]).unwrap();
+        // Brake has the default of Jump in the vehicle, and W is free in both.
+        let warnings = table.load(&stored(&[("walk", 'x'), ("jump", 'f'), ("drive", 'f')]));
+        assert_eq!(keys(&table), ['x', 'f', 'f', ' ', 'w', 'm']);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn a_clash_in_one_scope_does_not_reset_the_other() {
+        let mut table = BindingTable::new(scoped_defs(), vec![]).unwrap();
+        let entries = [("walk", 'f'), ("jump", 'j'), ("drive", 'x'), ("brake", 'x')];
+        let warnings = table.load(&stored(&entries));
+        // Interact finds no place in both scopes, so Walk goes back, and Jump keeps its key.
+        assert_eq!(keys(&table), ['w', 'j', 'w', ' ', 'f', 'm']);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    #[test]
+    fn two_stored_keys_on_a_new_actions_default_reset_their_group() {
+        let mut table = table();
+        let warnings = table.load(&stored(&[("jump", 'c'), ("interact", 'c')]));
         assert_eq!(keys(&table), [' ', 'c', 'e', 'w']);
-        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("keys.jump and keys.interact share a key"));
+    }
+
+    #[test]
+    fn a_new_action_prefers_the_place_that_the_holder_of_its_key_has_left() {
+        let mut table = table();
+        table.load(&stored(&[("jump", 'x'), ("interact", 'c')]));
+        assert_eq!(keys(&table), ['x', 'e', 'c', 'w']);
+    }
+
+    #[test]
+    fn a_new_action_takes_no_default_of_a_group_it_is_not_in() {
+        let defs = vec![
+            def(Drive, "drive.forward", "drive", 'w'),
+            def(Jump, "jump", "", ' '),
+            def(Crouch, "crouch", "", 'c'),
+            def(Interact, "interact", "", 'e'),
+        ];
+        let mut table = BindingTable::new(defs, vec![]).unwrap();
+        let file = [("drive.forward", 'x'), ("jump", 'e'), ("interact", 'c')];
+        table.load(&stored(&file));
+        assert_eq!(keys(&table), ['x', 'e', ' ', 'c']);
+    }
+
+    #[test]
+    fn a_holder_that_goes_back_can_meet_another_stored_key() {
+        let mut table = BindingTable::new(scoped_defs(), vec![]).unwrap();
+        let warnings = table.load(&stored(&[("walk", 'f'), ("jump", 'w')]));
+        assert_eq!(keys(&table), ['w', ' ', 'w', ' ', 'f', 'm']);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    #[test]
+    fn loading_forgets_what_was_rebound_before() {
+        let mut table = table();
+        table.rebind(Jump, 'j').unwrap();
+        assert_eq!(
+            table.load(&stored(&[("crouch", 'j')])),
+            Vec::<String>::new()
+        );
+        assert_eq!(keys(&table), [' ', 'j', 'e', 'w']);
+    }
+
+    /// Every file that gives each action one of `choices` or does not name it.
+    fn every_file(defs: &[ActionDef<Act, char>], choices: &[char]) -> Vec<Vec<(String, char)>> {
+        defs.iter().fold(vec![vec![]], |files, def| {
+            let with = |key: char| {
+                files.iter().cloned().map(move |mut file: Vec<_>| {
+                    file.push((def.name.clone(), key));
+                    file
+                })
+            };
+            let named: Vec<_> = choices.iter().flat_map(|&key| with(key)).collect();
+            files.iter().cloned().chain(named).collect()
+        })
+    }
+
+    fn assert_no_clash(table: &BindingTable<Act, char>, file: &[(String, char)]) {
+        for (i, key) in keys(table).into_iter().enumerate() {
+            assert_eq!(table.holders(i, key).next(), None, "{file:?}");
+        }
+    }
+
+    #[test]
+    fn every_file_ends_without_a_clash_and_what_is_written_back_reads_the_same() {
+        let fresh = BindingTable::new(scoped_defs(), vec![Reservation::all('!')]).unwrap();
+        for file in every_file(fresh.defs(), &['w', 'f', ' ', '!']) {
+            let mut table = fresh.clone();
+            table.load(&file);
+            assert_no_clash(&table, &file);
+            // The game writes a line for every action.
+            let written: Vec<_> = table
+                .bound()
+                .map(|(def, key)| (def.name.clone(), key))
+                .collect();
+            let mut again = fresh.clone();
+            assert_eq!(again.load(&written), Vec::<String>::new(), "{file:?}");
+            assert_eq!(keys(&again), keys(&table), "{file:?}");
+        }
+    }
+
+    #[test]
+    fn in_one_group_a_new_action_never_costs_the_player_a_key() {
+        for file in every_file(table().defs(), &[' ', 'c', 'e', 'x']) {
+            let in_the_group = |name: &str| name != "drive.forward";
+            let clashes = file.iter().enumerate().any(|(i, (name, key))| {
+                in_the_group(name)
+                    && file[..i]
+                        .iter()
+                        .any(|(other, taken)| in_the_group(other) && taken == key)
+            });
+            if clashes {
+                continue;
+            }
+            let mut table = table();
+            table.load(&file);
+            for (def, key) in table.bound() {
+                if let Some((_, wanted)) = file.iter().find(|(name, _)| *name == def.name) {
+                    assert_eq!(key, *wanted, "{file:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -463,7 +698,7 @@ mod tests {
         assert_eq!(keys(&table), [' ', 'x', 'e', 'w']);
         assert_eq!(
             warnings,
-            ["settings: keys.jump: the key is reserved; using the default"]
+            ["settings: keys.jump: the key is reserved; ignored"]
         );
     }
 
