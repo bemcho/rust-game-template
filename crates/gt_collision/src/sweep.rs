@@ -1,4 +1,7 @@
-//! A standing capsule and a camera ball against a static, two-sided triangle mesh.
+//! A standing capsule and a camera ball against a static, two-sided triangle mesh. The capsule
+//! walks it here and jumps and falls over it in `air`.
+
+mod air;
 
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
@@ -6,6 +9,8 @@ use std::fmt;
 use parry3d::math::{Pose, Vec2, Vec3};
 use parry3d::query::{self, Ray, RayCast, ShapeCastHit, ShapeCastOptions};
 use parry3d::shape::{Ball, Capsule, Shape, TriMesh};
+
+pub use air::{Flown, Support};
 
 /// Leave half a millimetre at a wall so a cast along it can start clear.
 const GAP: f32 = 0.0005;
@@ -37,7 +42,8 @@ const LEAVING: ShapeCastOptions = ShapeCastOptions {
     compute_impact_geometry_on_penetration: true,
 };
 
-/// Triangles in world metres, indexed once for all the queries.
+/// Triangles in the game's units, metres unless it scales its rules, indexed once for all the
+/// queries.
 #[derive(Debug)]
 pub struct SolidMesh {
     mesh: TriMesh,
@@ -62,7 +68,8 @@ impl fmt::Display for SolidMeshError {
 
 impl std::error::Error for SolidMeshError {}
 
-/// An upright capsule. The height includes both round ends.
+/// An upright capsule in the mesh's units, metres in a mesh made in metres. The height includes
+/// both round ends, so it is at least twice the radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodySize {
     pub radius_m: f32,
@@ -70,6 +77,14 @@ pub struct BodySize {
 }
 
 impl BodySize {
+    /// This body, stated in metres, for a mesh of `units_per_metre`.
+    pub fn scaled(self, units_per_metre: f32) -> Self {
+        Self {
+            radius_m: self.radius_m * units_per_metre,
+            height_m: self.height_m * units_per_metre,
+        }
+    }
+
     fn is_finite(self) -> bool {
         self.radius_m.is_finite() && self.height_m.is_finite()
     }
@@ -92,6 +107,15 @@ pub struct StepLimits {
 }
 
 impl StepLimits {
+    /// These limits, stated in metres, for a mesh of `units_per_metre`. The slope stays.
+    pub fn scaled(self, units_per_metre: f32) -> Self {
+        Self {
+            up_m: self.up_m * units_per_metre,
+            down_m: self.down_m * units_per_metre,
+            steepest_rad: self.steepest_rad,
+        }
+    }
+
     fn is_finite(self) -> bool {
         self.up_m.is_finite() && self.down_m.is_finite() && self.steepest_rad.is_finite()
     }
@@ -464,24 +488,25 @@ fn way_out_from(wall_normal: Vec3, drop: f32) -> Option<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::walker::{KeyState, RollClock, WalkerRules};
     use std::f32::consts::FRAC_PI_4;
 
-    const BODY: BodySize = BodySize {
+    pub(super) const BODY: BodySize = BodySize {
         radius_m: 0.3,
         height_m: 1.74,
     };
-    const LIMITS: StepLimits = StepLimits {
+    pub(super) const LIMITS: StepLimits = StepLimits {
         up_m: 0.35,
         down_m: 0.40,
         steepest_rad: FRAC_PI_4,
     };
 
-    fn quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> [[Vec3; 3]; 2] {
+    pub(super) fn quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> [[Vec3; 3]; 2] {
         [[a, b, c], [a, c, d]]
     }
 
     // Extrude an (x, y) profile from z = -5 to z = 5.
-    fn strip(x: f32, y: f32, end_x: f32, end_y: f32) -> [[Vec3; 3]; 2] {
+    pub(super) fn strip(x: f32, y: f32, end_x: f32, end_y: f32) -> [[Vec3; 3]; 2] {
         quad(
             Vec3::new(x, y, -5.0),
             Vec3::new(end_x, end_y, -5.0),
@@ -490,11 +515,11 @@ mod tests {
         )
     }
 
-    fn level() -> [[Vec3; 3]; 2] {
+    pub(super) fn level() -> [[Vec3; 3]; 2] {
         strip(-5.0, 0.0, 5.0, 0.0)
     }
 
-    fn wall() -> SolidMesh {
+    pub(super) fn wall() -> SolidMesh {
         SolidMesh::new(&[level(), strip(1.0, 0.0, 1.0, 3.0)].concat()).unwrap()
     }
 
@@ -649,7 +674,7 @@ mod tests {
     }
 
     /// Twelve steps up along +x from x = 0, 4 m wide, with a landing behind them.
-    fn flight(riser: f32, tread: f32) -> Vec<[Vec3; 3]> {
+    pub(super) fn flight(riser: f32, tread: f32) -> Vec<[Vec3; 3]> {
         let mut triangles = strip(-5.0, 0.0, 0.0, 0.0).to_vec();
         for i in 0..12 {
             let (x, y) = (i as f32 * tread, i as f32 * riser);
@@ -660,7 +685,7 @@ mod tests {
         triangles
     }
 
-    fn moved_by(triangles: &[[Vec3; 3]], offset: Vec3) -> Vec<[Vec3; 3]> {
+    pub(super) fn moved_by(triangles: &[[Vec3; 3]], offset: Vec3) -> Vec<[Vec3; 3]> {
         triangles.iter().map(|t| t.map(|v| v + offset)).collect()
     }
 
@@ -978,6 +1003,87 @@ mod tests {
             assert!((fraction - 0.45).abs() < 0.001, "{fraction}");
         }
         assert_eq!(mesh.ball_way(a, a + Vec3::Z, 0.1), 1.0);
+    }
+
+    const CROUCHED: BodySize = BodySize {
+        radius_m: 0.3,
+        height_m: 1.15,
+    };
+
+    #[test]
+    fn under_a_low_flat_roof_a_crouched_body_may_not_stand_up() {
+        let mesh = SolidMesh::new(&[level(), strip(-5.0, 1.5, 5.0, 1.5)].concat()).unwrap();
+        assert!(mesh.is_clear(Vec3::ZERO, CROUCHED));
+        assert!(!mesh.is_clear(Vec3::ZERO, BODY));
+    }
+
+    #[test]
+    fn under_a_leaning_roof_a_body_stands_up_only_where_it_is_high_enough() {
+        // The roof is 2.0 over x = 0 and half as much higher as far along x.
+        let mesh = SolidMesh::new(&[level(), strip(-2.0, 1.0, 2.0, 3.0)].concat()).unwrap();
+        assert!(mesh.is_clear(Vec3::ZERO, BODY));
+        assert!(mesh.is_clear(Vec3::X * -0.5, CROUCHED));
+        assert!(!mesh.is_clear(Vec3::X * -0.5, BODY));
+    }
+
+    #[test]
+    fn at_the_edge_of_a_roof_a_body_stands_up_once_its_side_is_past() {
+        let mesh = SolidMesh::new(&[level(), strip(-5.0, 1.5, 0.0, 1.5)].concat()).unwrap();
+        assert!(mesh.is_clear(Vec3::X * 0.2, CROUCHED));
+        assert!(!mesh.is_clear(Vec3::X * 0.2, BODY));
+        assert!(mesh.is_clear(Vec3::X * 0.35, BODY));
+    }
+
+    /// The pillar rules' rolling body is wider than it is high, which no capsule can be.
+    const ROLLING: BodySize = BodySize {
+        radius_m: 0.45,
+        height_m: 1.15,
+    };
+
+    /// A held roll as a game runs one over a mesh: the clock gives the way, `step` the ground,
+    /// and the first thing in the way ends it.
+    fn roll(mesh: &SolidMesh, mut feet: Vec3, way: Vec2) -> (Stepped, RollClock) {
+        let rules = WalkerRules::default();
+        let held = KeyState {
+            held: true,
+            released: false,
+        };
+        let mut clock = RollClock::default();
+        for _ in 0..240 {
+            clock.read_key(held);
+            let metres = clock.advance(&rules.roll, 1.0 / 60.0).metres;
+            let stepped = mesh.step(feet, way * metres, ROLLING, LIMITS);
+            feet = stepped.feet;
+            if stepped.blocked || clock.finished(&rules.roll) {
+                return (stepped, clock);
+            }
+        }
+        panic!("the roll did not end at {feet}");
+    }
+
+    #[test]
+    fn a_roll_goes_up_and_down_stairs_of_18_cm() {
+        let mesh = SolidMesh::new(&flight(0.18, 0.28)).unwrap();
+        let rules = WalkerRules::default().roll;
+        let bottom = Vec3::X * -1.5;
+        let (up, clock) = roll(&mesh, bottom, Vec2::X);
+        assert!(!up.blocked, "{up:?}");
+        assert_eq!(clock.clip_share(&rules), 1.0);
+        let top = Vec3::new(4.5, 12.0 * 0.18, 0.0);
+        assert!(up.feet.distance(top) < 0.05, "{up:?}");
+        let (down, _) = roll(&mesh, up.feet, -Vec2::X);
+        assert!(!down.blocked, "{down:?}");
+        assert!(down.feet.distance(bottom) < 0.05, "{down:?}");
+    }
+
+    #[test]
+    fn a_wall_ends_a_roll() {
+        let rules = WalkerRules::default();
+        let (stopped, clock) = roll(&wall(), Vec3::ZERO, Vec2::X);
+        assert!(stopped.blocked, "{stopped:?}");
+        assert!(!clock.finished(&rules.roll));
+        let at = 1.0 - ROLLING.radius_m;
+        assert!((stopped.feet.x - at).abs() < 0.01, "{stopped:?}");
     }
 
     #[test]

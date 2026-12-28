@@ -467,3 +467,64 @@ independence of the two plugins.
 - **Found:** 26/12/2026 by the worker and the confirming review of `task/natural-walk`. Not yet seen in a game.
 - **Suggested fix:** watch stairs with the game's own clip first; then a landing foot aimed at the tread's middle, and
   bars cut to the box's own faces.
+
+## gt_collision: a `BodySize` lower than it is wide reaches below its feet
+
+- **What:** `BodySize::capsule` puts the capsule's ends at `radius` and `height - radius`. With a height under twice the
+  radius they cross, and the body reaches from below the feet to above the height. `WalkerRules::default().rolling`
+  (radius 0.82, height 1.15) would reach 0.49 m under the floor.
+- **Shows:** `step` and `is_clear` answer for another body than the one stated: a roll that cannot move, or a posture
+  that never fits. `step_in_air` refuses such a body.
+- **Where:** `crates/gt_collision/src/sweep.rs` (`BodySize`).
+- **Found:** 28/12/2026 while writing `task/body-in-air`, by calculation.
+- **Suggested fix:** have `step` report `blocked` and `is_clear` answer `false` for it, or build `BodySize` through a
+  constructor that returns a typed error.
+
+## gt_collision: a body that starts deep inside a floor comes out slowly, or sinks
+
+- **What:** `SolidMesh::step_in_air` lifts a body whose feet are more than 5 mm inside a floor by only half a
+  millimetre a piece, about 3 cm a second at 60 pieces a second and 7 cm at 144, and reports `Air` until it is out.
+  Deeper than its radius inside a sloping floor it does not come out: the middle of its round end lies under the
+  face, which then counts as a roof and pushes it about 2 mm down each piece. On a level floor the direction is
+  rounding noise there.
+- **Shows:** a game that places or teleports a body into the ground sees it hang there for seconds, or sink.
+- **Where:** `crates/gt_collision/src/sweep/air.rs` (`run_into`, `way_off`, `floor_to_come_down_on`).
+- **Found:** 28/12/2026 by two reviews of `task/body-in-air`, by reading. Not run.
+- **Suggested fix:** look for the floor from the body's middle height when a piece starts in penetration, or state
+  that the caller places a body clear of the mesh (`is_clear`).
+
+## gt_collision: a single landing beside a steep face may come late, up to 14 ms on level floor
+
+- **What:** beside a steep face `way_off` can name that face for the floor under the body, and a piece uses all its
+  `TURNS` without getting on. Just over the floor that counts as landed (`HANG_M`). Well over it, in the middle of a
+  slide, the rest of the piece's way is dropped and the body falls on from there.
+- **Shows:** 13 of 2,400 measured landings come more than 5 ms late, the worst 13.95 ms, less than one picture
+  at 60 a second. The test allows 30 ms. All of them are on level floor. On a sloping floor the body rests higher
+  over the floor under its middle, by calculation out of `HANG_M`'s reach from about 4 degrees on for a radius of
+  0.9: there a landing may still hang as long as before the rule, once 0.5 s. Not measured.
+- **Where:** `crates/gt_collision/src/sweep/air.rs` (`way_off`, `glide`, `fly_piece`), test
+  `a_body_lands_in_the_time_of_a_fall_beside_a_face_and_walks_on_where_it_was_stuck`.
+- **Found:** 28/12/2026 by the measurements of `task/body-in-air`.
+- **Way out in play:** steer off the face (by reading).
+- **Not covered by a test (review 6):** `limits.down_m.min(HANG_M)`, the rule's place before `is_held`, a stuck body that
+  walks INTO the face (it stays up, about 3 mm at 3 units to the metre), landings at 20 steps a second.
+- **Suggested fix:** measure the same landings on a floor of 10 and 30 degrees first; a likely cure is `rest_on_slope`
+  (`sweep.rs`) added to the reach in `floor_to_hang_over`. On level floor none is needed
+  while it cannot be seen. Another source for the normal and reckoning near the mesh
+  were tried and did not cure it.
+
+## gt_collision: a body in exact touch with a wall may be unable to walk away from it
+
+- **What:** `SolidMesh::step` answers `blocked` and moves nothing where a body landed in touch with a wall. By
+  reading, not traced: in exact touch the side of the wall is not known (the comment in `slide`), and `step_in_air`
+  puts a body that comes down on floor where it touches, without the `GAP` that it keeps after a wall.
+- **Shows:** 1 of 2,400 measured landings: pressed against a wall at (900, 1600, 900), a mesh of 3 units to the metre,
+  144 steps a second. The body stands at the wall without a gap. `step` straight and slantwise off the
+  wall and one way along it is `blocked`, the other way along it is free.
+- **Where:** `crates/gt_collision/src/sweep.rs` (`slide`), `crates/gt_collision/src/sweep/air.rs` (`glide`, the
+  `Contact::Floor` arm). The landing is the same without `HANG_M`: none of its pieces used all its turns.
+- **Found:** 28/12/2026 by the measurements of the sixth repair of `task/body-in-air` (case 3, place 5).
+- **Way out in play:** jump and steer off the wall (by reading: `way_off` then takes the right side and the body gets its
+  `GAP` back). A jump straight up may keep the touch.
+- **Suggested fix:** leave a landed body `GAP` off a wall that it touches, or have `slide` take the side from the
+  nearest point of the wall. Then ask every landing of the test above to walk on, not only the stuck ones.
