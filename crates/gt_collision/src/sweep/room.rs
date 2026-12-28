@@ -89,7 +89,7 @@ mod tests {
     use std::time::Instant;
 
     use parry3d::bounding_volume::Aabb;
-    use parry3d::math::Pose;
+    use parry3d::math::{Pose, Vec2};
     use parry3d::query;
 
     use super::super::tests::{BODY, LIMITS};
@@ -225,7 +225,7 @@ mod tests {
                 corner(-1.0, 9.0),
             ];
             let solid = SolidMesh::new(&[floor, [a, b, c], [a, c, d]]).unwrap();
-            let stopped = solid.step(start, -out * 2.0, BODY, LIMITS);
+            let stopped = solid.step(start, Vec2::new(-out.x, -out.z) * 2.0, BODY, LIMITS);
             assert!(stopped.blocked, "{degrees} degrees: {stopped:?}");
             assert!(
                 solid.is_clear(stopped.feet, wider),
