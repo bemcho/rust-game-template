@@ -29,6 +29,9 @@ const GENTLEST_LIMIT_RAD: f32 = FRAC_PI_4 - 1e-3;
 const PROBE_M: f32 = 0.01;
 /// A try that goes down by no more than this share of itself has no way down.
 const LEVEL_SHARE: f32 = 1e-4;
+/// How far over floor a body that used all its turns counts as down on it. It hangs
+/// `GAP / LEAST_CLOSING`, 0.01, over floor that it takes for the slope it glides on.
+const HANG_M: f32 = 0.012;
 
 /// What holds a body up after a step in the air.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -196,6 +199,13 @@ struct Glide {
     unflown: f32,
 }
 
+impl Glide {
+    /// Whether it met so many faces that the rest of the way was dropped.
+    fn used_all_turns(&self) -> bool {
+        self.faces.count == TURNS
+    }
+}
+
 /// The first face on a capsule's way.
 struct Met {
     /// Where the feet are when it touches.
@@ -213,7 +223,8 @@ impl SolidMesh {
     /// its rise, and it comes down on floor within `limits.steepest_rad`. Where two faces close in
     /// on it, it goes along the line where they meet. No face adds to its upward speed. A take-off
     /// is an upward `velocity`; a body that stands on floor and is not rising is on that floor at
-    /// once.
+    /// once. One that got stuck between faces just over such floor counts as down on it, and its
+    /// feet stay there for `step` to draw down.
     ///
     /// What is steeper than the limit pushes the body aside and bears none of its weight: along a
     /// slope it falls as fast as beside it, whether or not the player steers into it. That push
@@ -276,6 +287,12 @@ impl SolidMesh {
         flown.velocity += pull * seconds;
         flown.support = Support::Air;
         let glide = self.glide(flown, way, capsule, limits);
+        if glide.used_all_turns()
+            && flown.velocity.y <= 0.0
+            && let Some(normal) = self.floor_to_hang_over(flown.feet, limits)
+        {
+            flown.support = Support::Floor { normal };
+        }
         if matches!(flown.support, Support::Floor { .. }) {
             flown.velocity.y = 0.0;
             flown.seconds_left = seconds * glide.unflown;
@@ -373,6 +390,12 @@ impl SolidMesh {
             .filter(|&normal| limits.is_walkable(normal))
     }
 
+    /// The same for a body that got stuck: no more than `HANG_M` below the feet.
+    fn floor_to_hang_over(&self, feet: Vec3, limits: StepLimits) -> Option<Vec3> {
+        let down_m = limits.down_m.min(HANG_M);
+        self.floor_to_come_down_on(feet, StepLimits { down_m, ..limits })
+    }
+
     /// Whether faces that lean against each other leave a body no way down.
     fn is_held(&self, feet: Vec3, capsule: &Capsule, limits: StepLimits) -> bool {
         let mut tried = Flown::in_the_air(feet, Vec3::ZERO);
@@ -385,6 +408,8 @@ impl SolidMesh {
 
 #[cfg(test)]
 mod tests {
+    use parry3d::math::Vec2;
+
     use super::super::tests::{BODY, LIMITS, flight, level, moved_by, quad, strip, wall};
     use super::*;
     use crate::pillar::Upright;
@@ -921,40 +946,49 @@ mod tests {
         assert!(meetings > 10, "{touching} {rate} {meetings}");
     }
 
-    /// A mesh in units of a third of a metre, as far from the origin as a city reaches, where a step
-    /// of `f32` is a fifth of the gap that is kept to a face.
+    /// How late a single landing may come: two pictures at 60 a second, too short to be seen. A body
+    /// that used all its turns well over the floor still loses the rest of that piece.
+    const LATEST_LANDING_S: f32 = 0.030;
+    /// How early: a body that hangs just over the floor counts as down before it touches.
+    const EARLIEST_LANDING_S: f32 = -0.002;
+
+    /// A mesh in units of a third of a metre, at the origin and as far from it as a city reaches,
+    /// where a step of `f32` is a fifth of the gap that is kept to a face.
     #[test]
-    fn a_body_lands_in_the_time_of_a_fall_beside_a_face_far_from_the_origin() {
+    fn a_body_lands_in_the_time_of_a_fall_beside_a_face_and_walks_on() {
         const UNITS: f32 = 3.0;
-        let origin = Vec3::new(900.0, 1600.0, 900.0);
         let side = quad(
             Vec3::new(-5.0, 0.0, -0.3),
             Vec3::new(5.0, 0.0, -0.3),
             Vec3::new(5.0, 4.0, -0.3),
             Vec3::new(-5.0, 4.0, -0.3),
         );
-        // Each with where the body starts, half a metre up, and how it is steered.
+        let bank = ramp(50.0, 0.0, 3.0);
+        let on_the_bank = Vec3::new(0.2, 0.5, 0.0);
+        let at_the_side = Vec3::new(0.0, 0.5, 0.01);
+        // Each with where the body starts, half a metre up, how it is steered, and the way off
+        // the face.
         let beside = [
-            (ramp(50.0, 0.0, 3.0), Vec3::new(0.2, 0.5, 0.0), Vec3::ZERO),
-            (
-                ramp(50.0, 0.0, 3.0),
-                Vec3::new(0.2, 0.5, 0.0),
-                Vec3::X * 4.5,
-            ),
-            (side, Vec3::new(0.0, 0.5, 0.01), Vec3::new(4.5, 0.0, -0.02)),
-            (side, Vec3::new(0.0, 0.5, 0.01), Vec3::new(1.4, 0.0, -1.0)),
+            (bank, on_the_bank, Vec3::ZERO, Vec2::NEG_X),
+            (bank, on_the_bank, Vec3::X * 4.5, Vec2::NEG_X),
+            (side, at_the_side, Vec3::new(4.5, 0.0, -0.02), Vec2::Y),
+            (side, at_the_side, Vec3::new(1.4, 0.0, -1.0), Vec2::Y),
         ];
-        for (case, (face, start, steered)) in beside.into_iter().enumerate() {
-            let placed: Vec<[Vec3; 3]> = [level(), face]
-                .concat()
-                .iter()
-                .map(|triangle| triangle.map(|v| origin + v * UNITS))
-                .collect();
-            let mesh = SolidMesh::new(&placed).unwrap();
-            let (body, limits) = (BODY.scaled(UNITS), LIMITS.scaled(UNITS));
-            for rate in [30.0, 60.0, 144.0] {
-                let dt = 1.0 / rate;
-                for place in 0..100 {
+        let (body, limits) = (BODY.scaled(UNITS), LIMITS.scaled(UNITS));
+        for origin in [Vec3::new(900.0, 1600.0, 900.0), Vec3::ZERO] {
+            for (case, (face, start, steered, off)) in beside.into_iter().enumerate() {
+                let placed: Vec<[Vec3; 3]> = [level(), face]
+                    .concat()
+                    .iter()
+                    .map(|triangle| triangle.map(|v| origin + v * UNITS))
+                    .collect();
+                let mesh = SolidMesh::new(&placed).unwrap();
+                for (rate, place) in [30.0, 60.0, 144.0]
+                    .into_iter()
+                    .flat_map(|rate| (0..100).map(move |place| (rate, place)))
+                {
+                    let landing = format!("{origin} {case} {rate} {place}");
+                    let dt = 1.0 / rate;
                     let from = start + Vec3::new(-0.0013, 0.0031, 0.0) * place as f32;
                     let steps =
                         steps_until_held(origin + from * UNITS, Vec3::ZERO, dt, |feet, left| {
@@ -964,13 +998,164 @@ mod tests {
                         });
                     let end = last(&steps);
                     let on_floor = matches!(end.support, Support::Floor { .. });
-                    assert!(on_floor, "{case} {rate} {place} {end:?}");
+                    assert!(on_floor, "{landing} {end:?}");
                     let seconds = steps.len() as f32 * dt - end.seconds_left;
                     let late = seconds - (2.0 * from.y / GRAVITY).sqrt();
-                    assert!(late.abs() < 0.01, "{case} {rate} {place} {late}");
+                    let in_time = (EARLIEST_LANDING_S..LATEST_LANDING_S).contains(&late);
+                    assert!(in_time, "{landing} {late}");
+
+                    let walked = mesh.step(end.feet, off * 0.1 * UNITS, body, limits);
+                    let gone = (walked.feet - end.feet).dot(Vec3::new(off.x, 0.0, off.y));
+                    let walks = !walked.blocked && (gone - 0.1 * UNITS).abs() < 0.001;
+                    assert!(walks, "{landing} {gone} {walked:?}");
+                    let over_floor = walked.feet.y - origin.y;
+                    assert!(over_floor.abs() < 0.002, "{landing} {over_floor}");
                 }
             }
         }
+    }
+
+    /// `feet` and `velocity` for one step that meets so many sides of a round wall that it uses
+    /// all its turns, and the mesh of that wall and `ground`. The middle stays within 0.15 of the
+    /// wall's axis.
+    fn along_a_round_wall(ground: &[[Vec3; 3]], height: f32, rise: f32) -> (SolidMesh, Vec3, Vec3) {
+        let half_side = 2.5f32.to_radians();
+        let corner = |number: i32| {
+            let (sin, cos) = (half_side * (2 * number - 1) as f32).sin_cos();
+            Vec3::new(cos, 0.0, sin) * ((0.15 + BODY.radius_m) / half_side.cos())
+        };
+        let (down, up) = (Vec3::NEG_Y, Vec3::Y * 3.0);
+        let sides = (0..72).flat_map(|number| {
+            let (from, to) = (corner(number), corner(number + 1));
+            quad(from + down, to + down, to + up, from + up)
+        });
+        let mesh =
+            SolidMesh::new(&ground.iter().copied().chain(sides).collect::<Vec<_>>()).unwrap();
+        let (feet, velocity) = (Vec3::new(0.1495, height, 0.0), Vec3::new(0.0, rise, 4.5));
+        assert_uses_all_turns(&mesh, feet, velocity * DT, BODY);
+        (mesh, feet, velocity)
+    }
+
+    fn assert_uses_all_turns(mesh: &SolidMesh, feet: Vec3, way: Vec3, body: BodySize) {
+        let mut flown = Flown::in_the_air(feet, way / DT);
+        let glide = mesh.glide(&mut flown, way, &body.capsule(), LIMITS);
+        assert_eq!(glide.faces.count, TURNS, "{flown:?}");
+    }
+
+    fn one_step((mesh, feet, velocity): &(SolidMesh, Vec3, Vec3)) -> Flown {
+        mesh.step_in_air(*feet, *velocity, GRAVITY, DT, BODY, LIMITS)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_body_stuck_just_over_floor_has_landed_and_walks_on() {
+        let stuck = along_a_round_wall(&level(), 0.01, 0.0);
+        let end = one_step(&stuck);
+        assert_eq!(end.support, Support::Floor { normal: Vec3::Y });
+        assert_eq!(end.velocity.y, 0.0, "{end:?}");
+        assert!((0.008..0.01).contains(&end.feet.y), "{end:?}");
+        assert!((0.001..DT).contains(&end.seconds_left), "{end:?}");
+
+        let walked = stuck.0.step(end.feet, Vec2::NEG_X * 0.1, BODY, LIMITS);
+        assert!(!walked.blocked, "{walked:?}");
+        assert!((end.feet.x - walked.feet.x - 0.1).abs() < 0.001);
+        assert!(walked.feet.y.abs() < 0.002, "{walked:?}");
+    }
+
+    #[test]
+    fn a_body_stuck_well_over_floor_is_still_in_the_air() {
+        let flown = one_step(&along_a_round_wall(&level(), 0.02, 0.0));
+        assert_eq!(flown.support, Support::Air, "{flown:?}");
+    }
+
+    #[test]
+    fn a_body_just_over_floor_with_turns_to_spare_flies_on() {
+        let falling = (mesh(&[level()]), Vec3::Y * 0.01, Vec3::ZERO);
+        let flown = one_step(&falling);
+        assert_eq!(flown.support, Support::Air, "{flown:?}");
+    }
+
+    #[test]
+    fn a_body_that_rises_beside_a_wall_is_not_held_on_the_floor() {
+        let flown = one_step(&along_a_round_wall(&level(), 0.001, 0.5));
+        assert!(flown.feet.y < HANG_M, "{flown:?}");
+        assert_eq!(flown.support, Support::Air, "{flown:?}");
+        assert!(flown.velocity.y > 0.3, "{flown:?}");
+    }
+
+    #[test]
+    fn a_body_that_slides_past_an_edge_is_not_caught_on_the_floor_beside_its_middle() {
+        let ledge = strip(0.2, 0.0, 1.0, 0.0);
+        let flown = one_step(&along_a_round_wall(&ledge, 0.01, 0.0));
+        assert!(flown.feet.x + BODY.radius_m > 0.3, "{flown:?}");
+        assert_eq!(flown.support, Support::Air, "{flown:?}");
+    }
+
+    /// Faces that a body of `radius` slides down one after another toward -x, each so many degrees
+    /// steep and so long for the middle of its round end, which passes from the first to the
+    /// second at the origin.
+    fn hollow_slope(radius: f32, faces: &[(f32, f32)]) -> Vec<[Vec3; 3]> {
+        let way_down = |degrees: f32| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            Vec3::new(-cos, -sin, 0.0)
+        };
+        let normal = |degrees: f32| way_down(degrees).cross(Vec3::Z);
+        let mut middle = -way_down(faces[0].0) * faces[0].1;
+        let mut above = middle - normal(faces[0].0) * radius;
+        let mut triangles = Vec::new();
+        for (number, &(degrees, length)) in faces.iter().enumerate() {
+            middle += way_down(degrees) * length;
+            let next = faces.get(number + 1).map_or(degrees, |&(next, _)| next);
+            let (here, there) = (normal(degrees), normal(next));
+            let below = middle - (here + there) * (radius / (1.0 + here.dot(there)));
+            triangles.extend(strip(above.x, above.y, below.x, below.y));
+            above = below;
+        }
+        triangles
+    }
+
+    #[test]
+    fn a_body_that_slides_down_a_steep_slope_is_not_caught_on_it() {
+        // So thin that the slope under its middle is within `HANG_M` of its feet.
+        let thin = BodySize {
+            radius_m: 0.005,
+            ..BODY
+        };
+        let faces = [
+            (75.0, 0.5),
+            (70.0, 0.02),
+            (65.0, 0.02),
+            (60.0, 0.02),
+            (55.0, 1.0),
+        ];
+        let mesh = SolidMesh::new(&hollow_slope(thin.radius_m, &faces)).unwrap();
+        let feet = Vec3::new(0.0021, 0.0098 - thin.radius_m, 0.0);
+        let falling = Vec3::Y * -6.0;
+        assert_uses_all_turns(&mesh, feet, falling * DT, thin);
+        let flown = mesh
+            .step_in_air(feet, falling, GRAVITY, DT, thin, LIMITS)
+            .unwrap();
+        let (slope, normal) = mesh.floor(flown.feet, 0.0, HANG_M).unwrap();
+        assert!(normal.y < 0.6, "{slope} {normal}");
+        assert_eq!(flown.support, Support::Air, "{flown:?}");
+        assert!((flown.velocity.y + 6.0 + GRAVITY * DT).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_body_that_faces_hold_just_over_floor_is_still_held() {
+        let radius = BODY.radius_m;
+        let slope = hollow_slope(radius, &[(80.0, 1.0), (70.0, 0.0021), (60.0, 0.05)]);
+        // The wall opposite, for the middle of the round end to pass at x = -0.003, y = -0.004.
+        let (sin, cos) = 80f32.to_radians().sin_cos();
+        let touched = Vec3::new(-0.003, -0.004, 0.0) - Vec3::new(sin, cos, 0.0) * radius;
+        let along = Vec3::new(-cos, sin, 0.0);
+        let [low, high] = [touched - along * 0.05, touched + along];
+        let opposite = strip(low.x, low.y, high.x, high.y);
+        let feet = Vec3::new(0.0002, 0.004 - radius, 0.0);
+        let floor = strip(-0.1, feet.y - 0.016, 0.1, feet.y - 0.016);
+        let mesh = SolidMesh::new(&[slope, opposite.to_vec(), floor.to_vec()].concat()).unwrap();
+        assert_uses_all_turns(&mesh, feet, Vec3::NEG_Y * PROBE_M, BODY);
+        assert!(mesh.is_held(feet, &BODY.capsule(), LIMITS));
     }
 
     #[test]
