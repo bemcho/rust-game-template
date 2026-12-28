@@ -858,6 +858,70 @@ mod tests {
         }
     }
 
+    /// A body that glides along a wall meets the face ahead and gets that face's normal, and not
+    /// the wall's, which is only half a millimetre farther off.
+    #[test]
+    fn a_body_that_glides_along_a_wall_gets_the_normal_of_the_face_it_meets_next() {
+        let up = Vec3::Y * 3.0;
+        let side = quad(
+            Vec3::new(-3.0, 0.0, -0.3),
+            Vec3::new(3.0, 0.0, -0.3),
+            Vec3::new(3.0, 3.0, -0.3),
+            Vec3::new(-3.0, 3.0, -0.3),
+        );
+        // From z on, so that the body meets its upright end.
+        let across = |z: f32| {
+            let [near, far] = [Vec3::new(1.0, 0.0, z), Vec3::new(1.0, 0.0, 3.0)];
+            quad(near, far, far + up, near + up)
+        };
+        let steep = 50f32.to_radians();
+        let slope = Vec3::new(-steep.sin(), steep.cos(), 0.0);
+        let end = Vec3::new(-0.75f32.sqrt(), 0.0, -0.5);
+        let ahead = [
+            (ramp(50.0, 0.0, 3.0), slope),
+            (across(-0.3), Vec3::NEG_X),
+            (across(0.15), end),
+        ];
+        for origin in [Vec3::ZERO, Vec3::new(900.0, 1600.0, 900.0)] {
+            for (face, normal) in ahead {
+                let placed: Vec<[Vec3; 3]> = [side, face]
+                    .concat()
+                    .iter()
+                    .map(|triangle| triangle.map(|v| v + origin))
+                    .collect();
+                let mesh = SolidMesh::new(&placed).unwrap();
+                for rate in RATES {
+                    meets_ahead(&mesh, origin + Vec3::Y * 0.5, rate, normal);
+                }
+            }
+        }
+    }
+
+    /// Presses a body against the wall at its side, then runs it into the face ahead from 40
+    /// places.
+    fn meets_ahead(mesh: &SolidMesh, from: Vec3, rate: f32, normal: Vec3) {
+        let capsule = BODY.capsule();
+        let mut meetings = 0;
+        for place in 0..40 {
+            let start = from + Vec3::new(place as f32 * 0.02 - 0.5, 0.0, 0.01);
+            let beside = mesh.run_into(start, Vec3::Z * -0.05, &capsule).unwrap();
+            assert!(
+                beside.normal.distance(Vec3::Z) < 0.01,
+                "{:?}",
+                beside.normal
+            );
+            for run in [Vec3::X * 4.5, Vec3::new(4.5, -3.0, 0.0)] {
+                let Some(met) = mesh.run_into(beside.short, run / rate, &capsule) else {
+                    continue;
+                };
+                meetings += 1;
+                let wrong = met.normal.distance(normal);
+                assert!(wrong < 0.01, "{from} {rate} {place} {:?}", met.normal);
+            }
+        }
+        assert!(meetings > 0, "{from} {rate} {normal}");
+    }
+
     #[test]
     fn a_limit_below_45_degrees_is_refused() {
         let step = |degrees: f32| {
