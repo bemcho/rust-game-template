@@ -811,18 +811,20 @@ along walls and stops before a drop or a slope beyond `StepLimits`. For a
 camera, `ball_way` gives the clear fraction of the way from one point to
 another, up to 1.
 
-**Jumping and falling.** While `Support` is `Floor`, walk with `step`. A jump
-is a `velocity` with an upward part: call `step_in_air` with it, gravity and the
+**Jumping and falling.** While `Support` is `Floor`, walk with `step`. A jump is
+a `velocity` with an upward part: call `step_in_air` with it, gravity and the
 frame's seconds, keep the `Flown`'s `feet` and `velocity` for the next call, and
-walk again at `Floor`: in the landing frame, walk the `seconds_left` too
-(`step` with the level velocity times them). It keeps the level speed unless a
-face takes it, so set it each frame to steer in the air; steering into a steep
-face does not slow the fall, and no face adds to the upward speed. Two faces
-that close in are followed along the line where they meet. `Wedged` is rest, the
-level speed gone too, between faces that lean against each other and cannot be
-stood on: let the body jump from it. Leave the call out while the game is
-paused: 0 seconds answer `Air`, also on floor. `step` never leaves a drop beyond its
-limits; a jump does.
+walk again at `Floor`: in the landing frame, walk the `seconds_left` too (`step`
+with the level velocity times them). It keeps the level speed unless a face
+takes it, so set it each frame to steer in the air; a face beyond the limit
+pushes it aside and bears no weight, so it falls as fast along a steep slope as
+beside it, steered into or not, and that push is level speed it did not have. No
+face adds to the upward speed. `StepLimits` below 45 degrees are refused. Two
+faces that close in are followed along the line where they meet. `Wedged` is
+rest, the level speed gone too, between faces that lean against each other and
+cannot be stood on: let the body jump from it. Leave the call out while the game
+is paused: 0 seconds answer `Air`, also on floor. `step` never leaves a drop
+beyond its limits; a jump does.
 
 **Another unit than metres.** State the rules in metres and scale them once,
 where the game builds them: `WalkerRules::default().scaled(3.0)` (lengths,

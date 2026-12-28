@@ -1,6 +1,6 @@
 //! A standing capsule in the air over a [`SolidMesh`]: jumping and falling.
 
-use std::f32::consts::FRAC_1_SQRT_2;
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
 
 use parry3d::math::Vec3;
 use parry3d::shape::Capsule;
@@ -21,6 +21,10 @@ const GRAZING: f32 = 1e-4;
 /// The least share of a line's length that is upright, or of a face's normal that is level, for one
 /// of 45 degrees or more.
 const STEEP_SHARE: f32 = FRAC_1_SQRT_2;
+/// The largest upright share of a line that counts as level: about one degree.
+const LEVEL_LINE_SHARE: f32 = 0.02;
+/// The gentlest limit a step in the air takes: 45 degrees, less what rounding may cost.
+const GENTLEST_LIMIT_RAD: f32 = FRAC_PI_4 - 1e-3;
 /// How far down a body is tried to see whether faces hold it.
 const PROBE_M: f32 = 0.01;
 /// A try that goes down by no more than this share of itself has no way down.
@@ -114,11 +118,6 @@ fn along(motion: Vec3, normal: Vec3) -> Vec3 {
 /// steers into the face anew every step would otherwise brake the fall every step.
 fn aside(motion: Vec3, normal: Vec3) -> Vec3 {
     let out = normal.with_y(0.0);
-    if out.length() < STEEP_SHARE {
-        // The push would be faster than the fall. The level way into the face is lost first, so
-        // that it never lifts the body.
-        return along(along(motion, out.normalize_or_zero()), normal);
-    }
     motion - out * (motion.dot(normal).min(0.0) / out.length_squared())
 }
 
@@ -127,16 +126,15 @@ fn goes_into(motion: Vec3, normal: Vec3) -> bool {
 }
 
 /// `motion` along the line where two faces meet. A steep line leads it on as fast as it rises or
-/// falls. A gentler one may lead it uphill, as a floor would, but never under a face that leans
-/// over it.
+/// falls. A gentler one never lifts it: what would lead it uphill is lost, unless the line is as
+/// good as level.
 fn along_the_crease(motion: Vec3, normal: Vec3, other: Vec3) -> Vec3 {
     let line = normal.cross(other).normalize_or_zero();
     if line.y.abs() >= STEEP_SHARE {
         return line * (motion.y / line.y);
     }
     let whole = line * motion.dot(line);
-    let leaning_over = normal.y.min(other.y) < 0.0;
-    if leaning_over && whole.y > motion.y.max(0.0) {
+    if line.y.abs() > LEVEL_LINE_SHARE && whole.y > motion.y.max(0.0) {
         line * (motion.y * line.y)
     } else {
         whole
@@ -166,29 +164,15 @@ impl Faces {
         self.count += 1;
     }
 
-    /// `motion` after meeting `face`.
+    /// `motion` after meeting `face`. Where that leads into a face met before, it goes along the
+    /// line where the two meet, and nowhere when a third is in the way of that.
     fn turn(&self, face: Face, motion: Vec3, normal: Vec3) -> Vec3 {
         let motion = face.entering(motion);
-        self.clear_of_all(face.turn(motion, normal), |earlier| {
-            along_the_crease(motion, normal, earlier)
-        })
-    }
-
-    /// What is left of gravity's `pull` on a body that slides on these faces and on one more.
-    fn bear(&self, pull: Vec3, normal: Vec3) -> Vec3 {
-        self.clear_of_all(along(pull, normal), |earlier| {
-            let line = normal.cross(earlier).normalize_or_zero();
-            line * pull.dot(line)
-        })
-    }
-
-    /// `turned`, or where that leads into a face met before, the way `in_the_crease` of the two,
-    /// and nowhere when a third is in the way of that.
-    fn clear_of_all(&self, turned: Vec3, in_the_crease: impl Fn(Vec3) -> Vec3) -> Vec3 {
+        let turned = face.turn(motion, normal);
         let Some(&earlier) = self.met().iter().find(|&&met| goes_into(turned, met)) else {
             return turned;
         };
-        let crease = in_the_crease(earlier);
+        let crease = along_the_crease(motion, normal, earlier);
         if self.met().iter().any(|&met| goes_into(crease, met)) {
             Vec3::ZERO
         } else {
@@ -209,8 +193,6 @@ struct Glide {
     faces: Faces,
     /// The way as the last face left it.
     way: Vec3,
-    /// What gravity adds to the velocity over this way, less what the faces bear.
-    gained: Vec3,
     /// The share of the way's time not flown, for a body that came down.
     unflown: f32,
 }
@@ -229,17 +211,21 @@ struct Met {
 impl SolidMesh {
     /// Moves a standing body through `seconds` in the air: `velocity` carries it and `gravity`,
     /// downward, pulls it. It moves along walls and loses only the speed into them, a roof ends
-    /// its rise, it comes down on floor within `limits.steepest_rad` and slides down what is
-    /// steeper. Where two faces close in on it, it goes along the line where they meet. No face
-    /// adds to its upward speed. A take-off is an upward `velocity`; a body that stands on floor
-    /// and is not rising is on that floor at once. The level speed is kept unless a face takes
-    /// it, so a game that steers in the air sets it before each call: steering into a steep face
-    /// does not slow the fall. A step of 0 seconds looks for nothing and answers `Air`, so leave
-    /// it out while the game is paused.
+    /// its rise, and it comes down on floor within `limits.steepest_rad`. Where two faces close in
+    /// on it, it goes along the line where they meet. No face adds to its upward speed. A take-off
+    /// is an upward `velocity`; a body that stands on floor and is not rising is on that floor at
+    /// once.
     ///
-    /// Everything is in the mesh's units. `None`, and nothing has moved, for numbers that are
-    /// not finite, a body with no radius or lower than it is wide, and `seconds` below 0 or
-    /// above 1.
+    /// What is steeper than the limit pushes the body aside and bears none of its weight: along a
+    /// slope it falls as fast as beside it, whether or not the player steers into it. That push
+    /// is level speed the body did not have, up to its falling speed on a slope of 45 degrees.
+    /// All other level speed is kept unless a face takes it, so a game that steers in the air
+    /// sets it before each call.
+    ///
+    /// Everything is in the mesh's units. 0 seconds change nothing and answer `Air`, so leave the
+    /// call out while the game is paused. `None`, and nothing has moved, for numbers that are not
+    /// finite, a body with no radius or lower than it is wide, `limits.steepest_rad` below 45
+    /// degrees, and `seconds` below 0 or above 1.
     pub fn step_in_air(
         &self,
         feet: Vec3,
@@ -255,10 +241,15 @@ impl SolidMesh {
             && body.is_finite()
             && limits.is_finite();
         let capsule_shaped = body.radius_m > 0.0 && body.height_m >= 2.0 * body.radius_m;
-        if !(finite && capsule_shaped && (0.0..=LONGEST_STEP_S).contains(&seconds)) {
+        let slopes_fit = limits.steepest_rad >= GENTLEST_LIMIT_RAD;
+        let time_fits = (0.0..=LONGEST_STEP_S).contains(&seconds);
+        if !(finite && capsule_shaped && slopes_fit && time_fits) {
             return None;
         }
-        let pieces = (seconds / PIECE_S).ceil().max(1.0) as u32;
+        if seconds == 0.0 {
+            return Some(Flown::in_the_air(feet, velocity));
+        }
+        let pieces = (seconds / PIECE_S).ceil() as u32;
         let piece_s = seconds / pieces as f32;
         let capsule = body.capsule();
         let mut flown = Flown::in_the_air(feet, velocity);
@@ -283,9 +274,9 @@ impl SolidMesh {
         let pull = Vec3::NEG_Y * gravity;
         // The exact arc under gravity, so that its height does not depend on the step.
         let way = (flown.velocity + pull * (0.5 * seconds)) * seconds;
+        flown.velocity += pull * seconds;
         flown.support = Support::Air;
-        let glide = self.glide(flown, way, pull * seconds, capsule, limits);
-        flown.velocity += glide.gained;
+        let glide = self.glide(flown, way, capsule, limits);
         if matches!(flown.support, Support::Floor { .. }) {
             flown.velocity.y = 0.0;
             flown.seconds_left = seconds * glide.unflown;
@@ -295,20 +286,11 @@ impl SolidMesh {
         }
     }
 
-    /// Carries a body along `way`, turned along the faces it meets, until it comes down. `gained`
-    /// is what gravity adds to its velocity meanwhile.
-    fn glide(
-        &self,
-        flown: &mut Flown,
-        way: Vec3,
-        gained: Vec3,
-        capsule: &Capsule,
-        limits: StepLimits,
-    ) -> Glide {
+    /// Carries a body along `way`, turned along the faces it meets, until it comes down.
+    fn glide(&self, flown: &mut Flown, way: Vec3, capsule: &Capsule, limits: StepLimits) -> Glide {
         let mut glide = Glide {
             faces: Faces::default(),
             way,
-            gained,
             unflown: 1.0,
         };
         for _ in 0..TURNS {
@@ -334,9 +316,6 @@ impl SolidMesh {
                     glide.way = glide.faces.turn(face, met.left, met.normal);
                     let turned = glide.faces.turn(face, flown.velocity, met.normal);
                     flown.velocity = rising_no_faster(turned, flown.velocity);
-                    if flown.velocity.y <= 0.0 {
-                        glide.gained = glide.faces.bear(glide.gained, met.normal);
-                    }
                     glide.faces.remember(met.normal);
                 }
             }
@@ -368,7 +347,7 @@ impl SolidMesh {
                 Some(under) if way.y <= 0.0 => Contact::Floor(under),
                 _ => Contact::Face(Face::Gentle),
             }
-        } else if met.normal.y < -FRAC_1_SQRT_2 {
+        } else if met.normal.y < -STEEP_SHARE {
             Contact::Face(Face::Roof)
         } else {
             Contact::Face(Face::Steep)
@@ -386,8 +365,7 @@ impl SolidMesh {
     /// Whether faces that lean against each other leave a body no way down.
     fn is_held(&self, feet: Vec3, capsule: &Capsule, limits: StepLimits) -> bool {
         let mut tried = Flown::in_the_air(feet, Vec3::ZERO);
-        let down = Vec3::NEG_Y * PROBE_M;
-        let probe = self.glide(&mut tried, down, Vec3::ZERO, capsule, limits);
+        let probe = self.glide(&mut tried, Vec3::NEG_Y * PROBE_M, capsule, limits);
         tried.support == Support::Air
             && probe.faces.oppose_each_other()
             && probe.way.y >= -LEVEL_SHARE * PROBE_M
@@ -409,6 +387,8 @@ mod tests {
     const AIR_S: f32 = 0.744;
     /// A frame, and a long one.
     const STEPS: [f32; 2] = [DT, 0.1];
+    /// Steps a second. Below 60 a step is flown in pieces of the same length as at 60.
+    const RATES: [f32; 3] = [60.0, 144.0, 240.0];
 
     fn mesh(parts: &[[[Vec3; 3]; 2]]) -> SolidMesh {
         SolidMesh::new(&parts.concat()).unwrap()
@@ -866,19 +846,54 @@ mod tests {
     }
 
     #[test]
-    fn one_slope_too_steep_never_holds_the_body() {
-        let mesh = mesh(&[ramp(15.0, -3.0, 3.0)]);
-        let strict = StepLimits {
-            steepest_rad: 10f32.to_radians(),
-            ..LIMITS
+    fn a_limit_below_45_degrees_is_refused() {
+        let step = |degrees: f32| {
+            let limits = StepLimits {
+                steepest_rad: degrees.to_radians(),
+                ..LIMITS
+            };
+            wall().step_in_air(Vec3::ZERO, Vec3::Y, GRAVITY, DT, BODY, limits)
         };
-        let steps = fly_with(&mesh, Vec3::Y, Vec3::ZERO, GRAVITY, DT, BODY, strict);
-        assert!(steps.len() > 60, "{:?}", last(&steps));
-        let after_a_second = steps[59];
-        assert_eq!(after_a_second.support, Support::Air);
-        assert!(after_a_second.feet.x < -0.5, "{after_a_second:?}");
-        // The face bears it: it does not gather the speed of a free fall.
-        assert!(after_a_second.velocity.y > -2.0, "{after_a_second:?}");
+        assert_eq!(step(44.0), None);
+        assert!(step(45.0).is_some());
+    }
+
+    #[test]
+    fn a_step_of_0_seconds_changes_nothing_even_where_faces_hold_the_body() {
+        let mesh = narrowing_gap();
+        let held = last(&fly(&mesh, Vec3::Y * 2.0, Vec3::ZERO, DT));
+        let paused = mesh.step_in_air(held.feet, Vec3::Z, GRAVITY, 0.0, BODY, LIMITS);
+        assert_eq!(paused, Some(Flown::in_the_air(held.feet, Vec3::Z)));
+    }
+
+    #[test]
+    fn a_free_slide_down_a_steep_slope_is_as_fast_as_a_fall_at_any_step_rate() {
+        let mesh = mesh(&[strip(-5.0, 0.0, 0.0, 0.0), ramp(50.0, 0.0, 3.0)]);
+        // The feet of a body that touches the slope over x = 2.
+        let from = Vec3::new(2.0, 2.552, 0.0);
+        for rate in RATES {
+            let steps = fly(&mesh, from, Vec3::ZERO, 1.0 / rate);
+            let touching = steps.iter().filter(|s| s.met_wall).count();
+            assert!(touching > 5, "{rate} {touching}");
+            let (_, sliding) = steps.split_last().unwrap();
+            for (step, slid) in sliding.iter().enumerate() {
+                let falling = GRAVITY * (step + 1) as f32 / rate;
+                assert!((slid.velocity.y + falling).abs() < 0.01, "{rate} {slid:?}");
+            }
+            let seconds = steps.len() as f32 / rate - landed_at(&steps, 0.0).seconds_left;
+            let fall_s = (2.0 * from.y / GRAVITY).sqrt();
+            assert!((seconds - fall_s).abs() < 0.01, "{rate} {seconds}");
+        }
+    }
+
+    #[test]
+    fn a_hard_landing_on_a_steep_slope_gives_level_speed_down_it() {
+        let mesh = mesh(&[strip(-5.0, 0.0, 0.0, 0.0), ramp(50.0, 0.0, 3.0)]);
+        let steps = fly(&mesh, Vec3::new(2.0, 5.5, 0.0), Vec3::ZERO, DT);
+        let met = steps.iter().find(|s| s.met_wall).unwrap();
+        assert!(met.velocity.y < -7.0, "{met:?}");
+        let down_the_slope = met.velocity.y / 50f32.to_radians().tan();
+        assert!((met.velocity.x - down_the_slope).abs() < 0.01, "{met:?}");
     }
 
     /// A level floor and two upright walls `degrees` apart that meet at x = 1.
@@ -1121,18 +1136,21 @@ mod tests {
     fn far_from_the_origin_no_less_than_0_seconds_are_left() {
         let far = Vec3::new(900.0, 1600.0, 900.0);
         let mesh = SolidMesh::new(&moved_by(&level(), far)).unwrap();
+        let mut landings = 0;
         for step in 0..60 {
             let feet = far + Vec3::Y * (0.0001 * step as f32);
             let flown = mesh
                 .step_in_air(feet, Vec3::Y * -0.1, GRAVITY, DT, BODY, LIMITS)
                 .unwrap();
             assert!((0.0..=DT).contains(&flown.seconds_left), "{flown:?}");
+            landings += usize::from(flown.support != Support::Air);
         }
+        assert!(landings > 10, "{landings}");
     }
 
     /// The seconds a body takes to the floor while its player holds forward, at three step rates.
     fn seconds_down_while_forward_is_held(mesh: &SolidMesh, from: Vec3) -> [f32; 3] {
-        [30.0, 60.0, 144.0].map(|rate| {
+        RATES.map(|rate| {
             let steps = fly_forward(mesh, from, Vec3::X * 4.5, 1.0 / rate, LIMITS);
             assert!(steps.iter().any(|s| s.met_wall), "{rate}");
             steps.len() as f32 / rate - landed_at(&steps, 0.0).seconds_left
@@ -1189,15 +1207,18 @@ mod tests {
     }
 
     #[test]
-    fn a_crease_leads_uphill_only_where_no_face_leans_over_the_body() {
-        // Both lines rise by 30 degrees along +z.
-        let rising = Vec3::new(0.0, 0.5, 0.866);
-        let across = Vec3::new(0.0, 0.866, -0.5);
-        let (gutter, other) = (across + Vec3::X, across - Vec3::X);
-        let motion = Vec3::new(0.0, -0.01, 1.0);
-        let uphill = along_the_crease(motion, gutter.normalize(), other.normalize());
-        assert!(uphill.dot(rising) > 0.8, "{uphill}");
-        let under = along_the_crease(motion, -gutter.normalize(), other.normalize());
-        assert!(under.y <= 0.0, "{under}");
+    fn a_body_does_not_climb_a_gutter_it_is_driven_up() {
+        let slope = 10f32.to_radians().tan();
+        let mesh = falling_gutter(slope);
+        let from = Vec3::Y * (BODY.radius_m * ((4.0 + slope * slope).sqrt() - 1.0) + 0.001);
+        let uphill = Vec3::Z * -3.0;
+        for rate in RATES {
+            let dt = 1.0 / rate;
+            let coasting = fly(&mesh, from, uphill, dt);
+            let steered = fly_forward(&mesh, from, uphill, dt, LIMITS);
+            for flown in coasting.iter().chain(&steered) {
+                assert!(flown.feet.y < from.y + 0.01, "{rate} {flown:?}");
+            }
+        }
     }
 }
