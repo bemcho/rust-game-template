@@ -1,6 +1,6 @@
 {
   "phases": {
-    "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --no-run"]},
+    "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --no-run --jobs 2"]},
     "test": {"run": ["cargo test \"$@\""]},
     "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "cargo clippy -p gt_collision --all-targets -- -D warnings", "cargo test -p gt_collision", "cargo clippy -p gt_collision --all-features --all-targets -- -D warnings", "cargo test -p gt_collision --features sweep"]},
     "build": {"run": ["cargo build --profile playtest -p dataviz", "cargo build --profile playtest -p rts"]},
