@@ -516,7 +516,10 @@ mod tests {
             let back = 0.5 + degrees.to_radians().tan();
             let solid = yard(0.0, &[leaning(back)]);
             let over = walked_over(&solid);
-            assert!(over.start.x < 0.21, "{degrees}: {over:?}");
+            // Where the round foot touches the face.
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let touches = 0.5 - 0.3 * (1.0 - sin) / cos;
+            assert!(is_near(over.start.x, touches), "{degrees}: {over:?}");
             assert!(is_near(over.landing.y, 0.0), "{degrees}: {over:?}");
         }
     }
