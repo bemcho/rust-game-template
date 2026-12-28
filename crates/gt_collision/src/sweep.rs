@@ -3,6 +3,7 @@
 
 mod air;
 mod over;
+mod room;
 
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
@@ -206,18 +207,13 @@ impl SolidMesh {
         if !(feet.is_finite() && body.is_finite()) {
             return false;
         }
-        let mut capsule = body.capsule();
-        capsule.radius -= TOUCH_M;
         let rest = self
             .floor(feet, SKIN_M, SKIN_M)
             .map_or(0.0, |(_, normal)| rest_on_slope(normal, body));
         // Where a lintel leaves no room for the rest, the body can still stand at `feet` itself.
-        [0.0, rest].into_iter().any(|lift| {
-            let pose = Pose::from_translation(feet + Vec3::Y * lift);
-            !query::intersection_test(&Pose::IDENTITY, &self.mesh, &pose, &capsule)
-                .expect("Parry supports capsule against TriMesh")
-                .intersecting
-        })
+        [0.0, rest]
+            .into_iter()
+            .any(|lift| self.has_room(feet + Vec3::Y * lift, body))
     }
 
     fn cast(
