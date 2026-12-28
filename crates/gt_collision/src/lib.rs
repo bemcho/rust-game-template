@@ -25,6 +25,6 @@ pub use shape::{Footprint, Shape};
 pub use sweep::{BodySize, SolidMesh, SolidMeshError, StepLimits, Stepped};
 pub use units::SeparationRules;
 pub use walker::{
-    Gait, JumpPose, KeyState, Posture, RollDirection, RollRules, WalkAction, WalkLimits,
-    WalkerRules,
+    Gait, JumpPose, KeyState, Posture, RollClock, RollDirection, RollRules, RollStep, WalkAction,
+    WalkLimits, WalkerRules,
 };
