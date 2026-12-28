@@ -809,8 +809,8 @@ impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
     }
 
     /// The stored bindings of declared actions, and the entries that name no
-    /// declared action, kept as they are. A name that is no binding warns and
-    /// leaves the default.
+    /// declared action, kept as they are. A text that is no binding warns and
+    /// counts as not in the file.
     fn split_keys(
         &self,
         keys: Entries,
@@ -825,7 +825,7 @@ impl<A: Copy + Eq + Send + Sync + 'static> SettingsPlugin<A> {
                 stored.push((name, binding));
             } else {
                 warnings.push(format!(
-                    "settings: keys.{name} = {text}: not a key name; using the default"
+                    "settings: keys.{name} = {text}: not a key name; ignored"
                 ));
             }
         }
@@ -1623,6 +1623,24 @@ mod tests {
 
         let again = self::app(plugin_for_test(&scratch));
         assert_eq!(settings(&again).game_value("language"), Some("en"));
+    }
+
+    #[test]
+    fn an_action_whose_stored_text_is_no_key_makes_room_for_a_stored_key() {
+        let scratch =
+            Scratch::new("an_action_whose_stored_text_is_no_key_makes_room_for_a_stored_key");
+        scratch.put("keys.jump = KeyC\nkeys.crouch = Banana\n");
+        let loaded = plugin_for_test(&scratch).load();
+        assert_eq!(loaded.bindings.binding(Jump), Binding::Key(KeyCode::KeyC));
+        assert_eq!(loaded.bindings.binding(Crouch), SPACE);
+        assert_eq!(
+            loaded.warnings,
+            [
+                "settings: keys.crouch = Banana: not a key name; ignored",
+                "settings: keys.jump has the default key of keys.crouch; \
+                 keys.crouch takes the default key of keys.jump"
+            ]
+        );
     }
 
     #[test]
