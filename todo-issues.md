@@ -493,17 +493,20 @@ independence of the two plugins.
 - **Suggested fix:** look for the floor from the body's middle height when a piece starts in penetration, or state
   that the caller places a body clear of the mesh (`is_clear`).
 
-## gt_collision: a single landing beside a steep face may come up to 14 ms late
+## gt_collision: a single landing beside a steep face may come late, up to 14 ms on level floor
 
 - **What:** beside a steep face `way_off` can name that face for the floor under the body, and a piece uses all its
   `TURNS` without getting on. Just over the floor that counts as landed (`HANG_M`). Well over it, in the middle of a
   slide, the rest of the piece's way is dropped and the body falls on from there.
 - **Shows:** 13 of 2,400 measured landings come more than 5 ms late, the worst 13.95 ms, less than one picture
-  at 60 a second. The test allows 30 ms.
+  at 60 a second. The test allows 30 ms. All of them are on level floor. On a sloping floor the body rests higher
+  over the floor under its middle, by calculation out of `HANG_M`'s reach from about 4 degrees on for a radius of
+  0.9: there a landing may still hang as long as before the rule, once 0.5 s. Not measured.
 - **Where:** `crates/gt_collision/src/sweep/air.rs` (`way_off`, `glide`, `fly_piece`), test
   `a_body_lands_in_the_time_of_a_fall_beside_a_face_and_walks_on_where_it_was_stuck`.
 - **Found:** 28/12/2026 by the measurements of `task/body-in-air`.
-- **Suggested fix:** none needed while it cannot be seen. Another source for the normal and reckoning near the mesh
+- **Suggested fix:** measure the same landings on a floor of 10 and 30 degrees first. On level floor none is needed
+  while it cannot be seen. Another source for the normal and reckoning near the mesh
   were tried and did not cure it.
 
 ## gt_collision: a body in exact touch with a wall may be unable to walk away from it
