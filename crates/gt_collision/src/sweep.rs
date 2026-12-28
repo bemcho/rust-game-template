@@ -42,7 +42,8 @@ const LEAVING: ShapeCastOptions = ShapeCastOptions {
     compute_impact_geometry_on_penetration: true,
 };
 
-/// Triangles in world metres, indexed once for all the queries.
+/// Triangles in the game's units, metres unless it scales its rules, indexed once for all the
+/// queries.
 #[derive(Debug)]
 pub struct SolidMesh {
     mesh: TriMesh,

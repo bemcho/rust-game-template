@@ -412,8 +412,10 @@ impl RollClock {
     }
 
     /// The opening burst and the recovery both travel at the roll's speed. While held, the
-    /// remainder of the tumble and the extra metres are spread over the full hold.
+    /// remainder of the tumble and the extra metres are spread over the full hold. A `dt` that
+    /// is not finite is no time.
     pub fn advance(&mut self, rules: &RollRules, dt: f32) -> RollStep {
+        let dt = if dt.is_finite() { dt } else { 0.0 };
         let before = self.tumble_metres;
         let mut extension = 0.0;
         let seconds = if self.released {
@@ -692,6 +694,33 @@ mod tests {
             assert_eq!(tumble.steers, frame > 0, "frame {frame}");
         }
         assert!((metres - rules.full_metres()).abs() < 1e-4, "{metres} m");
+    }
+
+    #[test]
+    fn half_way_through_a_roll_half_of_the_clip_is_played() {
+        let rules = WalkerRules::default().roll;
+        let mut clock = RollClock::default();
+        clock.read_key(KeyState {
+            held: false,
+            released: true,
+        });
+        // A released roll takes a third of the clip's seconds.
+        clock.advance(&rules, rules.clip_seconds / 6.0);
+        let share = clock.clip_share(&rules);
+        assert!((share - 0.5).abs() < 1e-5, "{share}");
+    }
+
+    #[test]
+    fn a_time_that_is_not_finite_moves_no_roll() {
+        let rules = WalkerRules::default().roll;
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut clock = RollClock::default();
+            clock.advance(&rules, DT);
+            let before = clock;
+            let step = clock.advance(&rules, dt);
+            assert_eq!((step.metres, step.seconds), (0.0, 0.0), "{dt}");
+            assert_eq!(clock, before, "{dt}");
+        }
     }
 
     #[test]
