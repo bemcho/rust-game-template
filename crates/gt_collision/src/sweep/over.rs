@@ -4,7 +4,9 @@ use std::f32::consts::FRAC_1_SQRT_2;
 
 use parry3d::math::{Vec2, Vec3};
 
-use super::{BodySize, GAP, LEAVING, LIFT_M, SolidMesh, StepLimits, TOUCH_M};
+use super::{
+    BodySize, GAP, LEAVING, LIFT_M, SKIN_M, SolidMesh, StepLimits, TOUCH_M, rest_on_slope,
+};
 
 /// The body is set down along its way at places this share of its radius apart.
 const PLACES_PER_RADIUS: f32 = 4.0;
@@ -192,20 +194,27 @@ impl SolidMesh {
             Some(Over { top, landing })
         };
         let on = places.iter().enumerate().skip(first_up);
-        let behind = on.clone().filter(|(_, place)| !is_up(place));
-        if let Some(over) = behind.clone().find_map(standing) {
+        let mut behind = on.clone().filter(|(_, place)| !is_up(place));
+        if let Some(over) = behind.find_map(standing) {
             return Some(over);
         }
-        // It ends before that in a drop, or with nowhere to stand.
-        let middle_is_on = |place: &Place| place.gone <= body.radius_m + limits.thickest_m;
-        if behind.clone().any(|(_, place)| middle_is_on(place)) {
+        // The round foot still rests on the rim of a thing that ends in a drop.
+        let lowest_y = feet_y + limits.lowest_m;
+        let over_the_thing = 2.0 * GAP..=limits.thickest_m;
+        let goes_on = places
+            .iter()
+            .filter(|place| over_the_thing.contains(&(place.gone - body.radius_m)))
+            .filter_map(|place| place.rest)
+            .all(|rest| self.floor(rest, SKIN_M, rest.y - lowest_y).is_some());
+        if !goes_on {
             return None;
         }
         on.filter(|(_, place)| is_up(place) && place.gone >= 2.0 * body.radius_m)
             .find_map(standing)
     }
 
-    /// Where the whole body stands under or near `rest`, free of every wall.
+    /// Where the whole body stands under or near `rest`, with floor under its middle and free of
+    /// every wall.
     fn standing_at(&self, rest: Vec3, body: BodySize, limits: StepLimits) -> Option<Vec3> {
         let stood = self.step(rest, Vec2::ZERO, body, limits);
         // In touch with a wall it could not walk away from there.
@@ -213,7 +222,9 @@ impl SolidMesh {
             radius_m: body.radius_m + TOUCH_M + GAP,
             ..body
         };
-        (!stood.blocked && self.is_clear(stood.feet, wider)).then_some(stood.feet)
+        let rests = rest_on_slope(stood.ground_normal, body) + SKIN_M;
+        let is_down = self.floor(stood.feet, SKIN_M, rests).is_some();
+        (!stood.blocked && is_down && self.is_clear(stood.feet, wider)).then_some(stood.feet)
     }
 
     fn walks_to(&self, to: Vec3, from: Vec3, body: BodySize, limits: StepLimits) -> bool {
