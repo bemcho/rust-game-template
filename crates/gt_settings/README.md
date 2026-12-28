@@ -11,8 +11,9 @@ The player keeps that key. The new action takes the default key that the other
 action has left or, if that is not free, another free default key of its scopes.
 Reserved keys are never taken. Only where none is free, which needs overlapping
 scopes or reservations, does the other action go back to its own default. Two
-keys in the file that clash still reset their group. The log says what was done.
-An entry with a reserved key or no key at all counts as not in the file.
+keys in the file that clash still reset their group, also when such a step back
+makes them clash. The log says what was done. An entry with a reserved key, or
+with text that names no key, counts as not in the file.
 
 ## GameRows
 

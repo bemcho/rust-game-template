@@ -189,7 +189,8 @@ impl<A: Copy + Eq, K: Copy + Eq> BindingTable<A, K> {
 
     /// Starts from the defaults, takes the stored keys by action name and returns a warning for each
     /// thing it could not take. Swaps are not applied here: the stored keys are judged together,
-    /// once all are in. They win over the default of an action that the file does not name.
+    /// once all are in. They win over the default of an action that the file does not name, as long
+    /// as another default is free for that.
     pub fn load(&mut self, stored: &[(String, K)]) -> Vec<String> {
         self.reset(None);
         let mut warnings = Vec::new();
@@ -571,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn two_stored_keys_that_clash_in_one_scope_leave_the_other_alone() {
+    fn a_clash_in_one_scope_does_not_reset_the_other() {
         let mut table = BindingTable::new(scoped_defs(), vec![]).unwrap();
         let entries = [("walk", 'f'), ("jump", 'j'), ("drive", 'x'), ("brake", 'x')];
         let warnings = table.load(&stored(&entries));
@@ -586,7 +587,47 @@ mod tests {
         let warnings = table.load(&stored(&[("jump", 'c'), ("interact", 'c')]));
         assert_eq!(keys(&table), [' ', 'c', 'e', 'w']);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("using the defaults for that group"));
+        assert!(warnings[0].contains("keys.jump and keys.interact share a key"));
+    }
+
+    #[test]
+    fn a_new_action_prefers_the_place_that_the_holder_of_its_key_has_left() {
+        let mut table = table();
+        table.load(&stored(&[("jump", 'x'), ("interact", 'c')]));
+        assert_eq!(keys(&table), ['x', 'e', 'c', 'w']);
+    }
+
+    #[test]
+    fn a_new_action_takes_no_default_of_a_group_it_is_not_in() {
+        let defs = vec![
+            def(Drive, "drive.forward", "drive", 'w'),
+            def(Jump, "jump", "", ' '),
+            def(Crouch, "crouch", "", 'c'),
+            def(Interact, "interact", "", 'e'),
+        ];
+        let mut table = BindingTable::new(defs, vec![]).unwrap();
+        let file = [("drive.forward", 'x'), ("jump", 'e'), ("interact", 'c')];
+        table.load(&stored(&file));
+        assert_eq!(keys(&table), ['x', 'e', ' ', 'c']);
+    }
+
+    #[test]
+    fn a_holder_that_goes_back_can_meet_another_stored_key() {
+        let mut table = BindingTable::new(scoped_defs(), vec![]).unwrap();
+        let warnings = table.load(&stored(&[("walk", 'f'), ("jump", 'w')]));
+        assert_eq!(keys(&table), ['w', ' ', 'w', ' ', 'f', 'm']);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    #[test]
+    fn loading_forgets_what_was_rebound_before() {
+        let mut table = table();
+        table.rebind(Jump, 'j').unwrap();
+        assert_eq!(
+            table.load(&stored(&[("crouch", 'j')])),
+            Vec::<String>::new()
+        );
+        assert_eq!(keys(&table), [' ', 'j', 'e', 'w']);
     }
 
     /// Every file that gives each action one of `choices` or does not name it.
