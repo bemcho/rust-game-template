@@ -877,13 +877,14 @@ mod tests {
         let steep = 50f32.to_radians();
         let slope = Vec3::new(-steep.sin(), steep.cos(), 0.0);
         let end = Vec3::new(-0.75f32.sqrt(), 0.0, -0.5);
+        // Each with the x at which a body half a metre up touches it.
         let ahead = [
-            (ramp(50.0, 0.0, 3.0), slope),
-            (across(-0.3), Vec3::NEG_X),
-            (across(0.15), end),
+            (ramp(50.0, 0.0, 3.0), slope, 0.279),
+            (across(-0.3), Vec3::NEG_X, 0.7),
+            (across(0.15), end, 0.74),
         ];
         for origin in [Vec3::ZERO, Vec3::new(900.0, 1600.0, 900.0)] {
-            for (face, normal) in ahead {
+            for (face, normal, x) in ahead {
                 let placed: Vec<[Vec3; 3]> = [side, face]
                     .concat()
                     .iter()
@@ -891,19 +892,19 @@ mod tests {
                     .collect();
                 let mesh = SolidMesh::new(&placed).unwrap();
                 for rate in RATES {
-                    meets_ahead(&mesh, origin + Vec3::Y * 0.5, rate, normal);
+                    meets_ahead(&mesh, origin + Vec3::new(x, 0.5, 0.01), rate, normal);
                 }
             }
         }
     }
 
     /// Presses a body against the wall at its side, then runs it into the face ahead from 40
-    /// places.
-    fn meets_ahead(mesh: &SolidMesh, from: Vec3, rate: f32, normal: Vec3) {
+    /// places in the last 8 cm before `touching`.
+    fn meets_ahead(mesh: &SolidMesh, touching: Vec3, rate: f32, normal: Vec3) {
         let capsule = BODY.capsule();
         let mut meetings = 0;
-        for place in 0..40 {
-            let start = from + Vec3::new(place as f32 * 0.02 - 0.5, 0.0, 0.01);
+        for place in 1..=40 {
+            let start = touching - Vec3::X * (place as f32 * 0.002);
             let beside = mesh.run_into(start, Vec3::Z * -0.05, &capsule).unwrap();
             assert!(
                 beside.normal.distance(Vec3::Z) < 0.01,
@@ -916,10 +917,10 @@ mod tests {
                 };
                 meetings += 1;
                 let wrong = met.normal.distance(normal);
-                assert!(wrong < 0.01, "{from} {rate} {place} {:?}", met.normal);
+                assert!(wrong < 0.01, "{touching} {rate} {place} {:?}", met.normal);
             }
         }
-        assert!(meetings > 0, "{from} {rate} {normal}");
+        assert!(meetings > 10, "{touching} {rate} {meetings}");
     }
 
     #[test]
