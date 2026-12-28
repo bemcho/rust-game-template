@@ -798,7 +798,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Flags | `--show-collision` |
 | Pillars | `Pillars(&'static [Pillar])` component (`posed(transform)`), `posed_pillars(colliders)`, `Pillar { x, z, radius, bottom, top }` (`centered(radius, height)`, `xz()`), `Upright { radius, height }` |
 | Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
-| Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose`, `Walker::hold`; `WalkerRules::scaled`, `RollClock`, `RollStep` |
+| Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose` and `Walker::hold` |
 | Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `ball_way`), `SolidMeshError`, `BodySize`, `StepLimits`, `Stepped` |
 
 The optional `sweep` feature adds `parry3d` and needs no plugin. Build a
@@ -982,7 +982,9 @@ over the pillars: `Walker` is its component, `WalkerRules` its numbers,
   third of `RollRules::speed * clip_seconds`; holding the key past `tap_window`
   stretches it up to the whole of it over `full_hold_seconds`. It steers at
   `steer_rate` toward the asked direction and ends at its first blocked
-  piece.
+  piece. A game that moves its body itself runs the same roll with a
+  `RollClock`: `read_key`, then `advance`, then move by the `RollStep`'s metres.
+  `WalkerRules::scaled` gives the rules in other units than metres.
 
 **No plugin and no system**
 
