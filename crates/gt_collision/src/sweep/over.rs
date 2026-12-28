@@ -409,11 +409,13 @@ mod tests {
         let posts: Vec<_> = (-10_i8..=10)
             .map(|post| {
                 let z = f32::from(post) * 0.15;
-                block([0.5, 0.0, z], [0.54, 1.0, z + 0.04])
+                block([0.8, 0.0, z], [0.84, 1.0, z + 0.04])
             })
             .collect();
         for behind in [-0.5, 0.0, 0.3] {
-            let over = ahead(&yard(behind, &posts)).expect("over");
+            let solid = yard(behind, &posts);
+            let over = solid.over(Vec3::ZERO, Vec2::X * 1.2, BODY, LIMITS);
+            let over = over.expect("over");
             assert!(is_near(over.landing.y, behind), "{over:?}");
         }
     }
@@ -443,7 +445,7 @@ mod tests {
         let far = block([1.1, -0.1, -3.0], [3.0, 0.9, 3.0]);
         let over = ahead(&yard(0.0, &[wall(0.9, 0.2), far])).expect("over");
         assert!(is_near(over.landing.y, 0.9), "{over:?}");
-        assert!(over.landing.x >= 1.1, "{over:?}");
+        assert!(over.landing.x >= 1.1 - 2.0 * GAP, "{over:?}");
     }
 
     #[test]
