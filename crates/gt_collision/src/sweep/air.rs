@@ -362,7 +362,7 @@ impl SolidMesh {
 
     /// The way off the mesh for a capsule that touches it at `height`. The cast's own normal is
     /// up to 10 degrees wrong on a seam between two triangles of one flat face.
-    fn way_off(&self, feet: Vec3, height: f32, capsule: &Capsule) -> Option<Vec3> {
+    pub(super) fn way_off(&self, feet: Vec3, height: f32, capsule: &Capsule) -> Option<Vec3> {
         let [low, high] = [capsule.segment.a, capsule.segment.b].map(|end| feet.y + end.y);
         let inside = feet.with_y(height.clamp(low, high));
         let nearest = self.mesh.project_local_point(inside, false).point;

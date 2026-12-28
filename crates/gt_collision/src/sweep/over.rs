@@ -10,8 +10,12 @@ use super::{
 
 /// The body is set down along its way at places this share of its radius apart.
 const PLACES_PER_RADIUS: f32 = 4.0;
-/// Heights to cross at are tried this share of its radius apart.
-const LEVELS_PER_RADIUS: f32 = 3.0;
+/// Heights to cross at are tried this share of its radius apart. An opening that is higher than the
+/// bent body by less than that may be missed.
+const LEVELS_PER_RADIUS: f32 = 6.0;
+/// An edge between two of those places stands up to 0.008 of the radius higher than the feet rest at
+/// either of them. The top is given so much higher.
+const EDGE_PER_RADIUS: f32 = 0.01;
 /// More questions than this are a mistake in the limits.
 const MOST_TRIES: f32 = 200.0;
 
@@ -54,21 +58,41 @@ impl OverLimits {
     }
 }
 
-/// A way over a thing, or onto it.
+/// A way over a thing, or onto it. It is free if the body walks to `start`, rises there to the height
+/// of `top`, goes level over `landing` and comes down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Over {
-    /// Where the feet are at the highest point of the way, at rest on the thing.
+    /// Where the body stands close before the thing, as high as the feet are now.
+    pub start: Vec3,
+    /// Where the feet are at the highest point of the way, just over the thing.
     pub top: Vec3,
     /// Where the body stands after it: on the ground behind, or up on the thing.
     pub landing: Vec3,
 }
 
+/// The side of a thing that a body meets.
+struct Front {
+    /// Where the body stands close before it.
+    start: Vec3,
+    /// The level way straight at it, of length 1.
+    across: Vec3,
+}
+
+/// A level way of the bent body over a thing.
+struct Crossing {
+    from: Vec3,
+    across: Vec3,
+    /// How far it is free.
+    free: f32,
+}
+
 /// A place on the way across.
+#[derive(Clone, Copy)]
 struct Place {
-    /// How far the body has come since it touched the thing.
-    gone: f32,
-    /// Where its feet come to rest. Nothing where that is too deep.
-    rest: Option<Vec3>,
+    /// How far the body's middle has come beyond the front of the thing.
+    beyond: f32,
+    /// Where its feet come to rest.
+    rest: Vec3,
 }
 
 impl SolidMesh {
@@ -77,7 +101,7 @@ impl SolidMesh {
     /// is too low or too high, where a roof leaves no room, where the body cannot stand after it,
     /// where it can simply walk there, or with numbers that are not finite.
     ///
-    /// This only looks. The caller moves the body: up to the height of `top`, across, and down.
+    /// This only looks. The caller moves the body along the way that `Over` describes.
     pub fn over(
         &self,
         feet: Vec3,
@@ -85,141 +109,184 @@ impl SolidMesh {
         body: BodySize,
         limits: OverLimits,
     ) -> Option<Over> {
-        let is_sound = feet.is_finite() && ahead.is_finite() && body.is_finite();
-        if !is_sound || !limits.is_sound() || body.radius_m <= 0.0 {
+        let is_finite = feet.is_finite() && ahead.is_finite() && body.is_finite();
+        let is_capsule = body.radius_m > 0.0 && body.height_m >= 2.0 * body.radius_m;
+        if !(is_finite && is_capsule && limits.is_sound()) {
             return None;
         }
-        let (start, across) = self.stopped_by(feet, ahead, body, limits.lowest_m)?;
+        let front = self.front_of_what_stops(feet, ahead, body, limits.lowest_m)?;
         let bent = BodySize {
             height_m: limits.bent_m.max(2.0 * body.radius_m),
             ..body
         };
-        let (raised, free) = self.lowest_way_across(start, across, bent, limits)?;
-        let places = self.places(raised, across, free, bent, feet.y - limits.deepest_m);
-        let over = self.come_down(&places, feet.y, body, limits)?;
-        (!self.walks_to(over.landing, feet, body, limits.stand)).then_some(over)
+        let crossing = self.lowest_crossing(&front, bent, limits)?;
+        let places = self.places(&crossing, bent, feet.y - limits.deepest_m - LIFT_M);
+        let lowest_y = feet.y + limits.lowest_m;
+        let (at, landing) = self
+            .landing_behind(&places, lowest_y, body, limits)
+            .or_else(|| self.landing_on(&places, lowest_y, body, limits))?;
+        let way = places[..=at].iter().map(|place| place.rest);
+        let highest = way.max_by(|a, b| a.y.total_cmp(&b.y))?;
+        let top_y = (highest.y + EDGE_PER_RADIUS * body.radius_m).min(crossing.from.y);
+        let over = Over {
+            start: front.start,
+            top: highest.with_y(top_y),
+            landing,
+        };
+        (!self.walks_to(landing, feet, body, limits.stand)).then_some(over)
     }
 
-    /// Where the body touches what is in its way higher than `lowest`, and the level way straight
-    /// at it.
-    fn stopped_by(
+    /// The front of what is in the body's way higher than `lowest`. A wall that it only brushes
+    /// turns the way aside once.
+    fn front_of_what_stops(
         &self,
         feet: Vec3,
         ahead: Vec2,
         body: BodySize,
         lowest: f32,
-    ) -> Option<(Vec3, Vec3)> {
-        let ahead = Vec3::new(ahead.x, 0.0, ahead.y);
-        let way = ahead.try_normalize()?;
+    ) -> Option<Front> {
+        let mut left = Vec3::new(ahead.x, 0.0, ahead.y);
+        let way = left.try_normalize()?;
         let upper = BodySize {
             height_m: (body.height_m - lowest).max(2.0 * body.radius_m),
             ..body
-        };
-        let from = feet + Vec3::Y * lowest;
-        let hit = self.cast(&upper.capsule(), from, ahead, LEAVING)?;
-        let across = -hit.normal1.with_y(0.0).try_normalize()?;
-        let is_faced = across.dot(way) >= FRAC_1_SQRT_2 - 1e-3;
-        is_faced.then(|| (feet + ahead * hit.time_of_impact - across * GAP, across))
+        }
+        .capsule();
+        let mut at = feet + Vec3::Y * lowest;
+        for _ in 0..2 {
+            let hit = self.cast(&upper, at, left, LEAVING)?;
+            at += left * hit.time_of_impact;
+            let normal = self
+                .way_off(at, hit.witness1.y, &upper)
+                .unwrap_or(hit.normal1);
+            let out = normal.with_y(0.0).try_normalize()?;
+            if -out.dot(way) >= FRAC_1_SQRT_2 - 1e-3 {
+                // The round end passes a little over a low edge before it touches it.
+                let passed = body.radius_m - (at - hit.witness1).dot(out);
+                let start = at + out * (passed + GAP) - Vec3::Y * lowest;
+                return Some(Front {
+                    start,
+                    across: -out,
+                });
+            }
+            left *= 1.0 - hit.time_of_impact;
+            left -= out * left.dot(out).min(0.0);
+            at += out * GAP;
+        }
+        None
     }
 
-    /// The lowest place over `start` from which the bent body gets across far enough to stand on
-    /// the thing, and how far it gets.
-    fn lowest_way_across(
+    /// The lowest way of the bent body over a thing that gets far enough to stand on it.
+    fn lowest_crossing(
         &self,
-        start: Vec3,
-        across: Vec3,
+        front: &Front,
         bent: BodySize,
         limits: OverLimits,
-    ) -> Option<(Vec3, f32)> {
-        let capsule = bent.capsule();
+    ) -> Option<Crossing> {
+        let radius = bent.radius_m;
+        let farthest = 2.0 * radius + limits.thickest_m + radius / PLACES_PER_RADIUS;
         // A thing exactly as high as the limit must not hold the body.
-        let highest = self.raise(start, &capsule, limits.highest_m + LIFT_M);
-        let (low, high) = (limits.lowest_m, highest.y - start.y);
-        let levels = ((high - low) / bent.radius_m * LEVELS_PER_RADIUS).ceil();
-        if !(0.0..=MOST_TRIES).contains(&levels) {
+        let most = limits.highest_m - limits.lowest_m + LIFT_M;
+        let levels = (most / radius * LEVELS_PER_RADIUS).ceil();
+        if levels > MOST_TRIES || farthest / radius * PLACES_PER_RADIUS > MOST_TRIES {
             return None;
         }
-        let farthest = 2.0 * bent.radius_m + limits.thickest_m + bent.radius_m / PLACES_PER_RADIUS;
-        (0..=levels as u8).find_map(|level| {
-            let up = (low + f32::from(level) * bent.radius_m / LEVELS_PER_RADIUS).min(high);
-            let raised = start + Vec3::Y * up;
-            let free = self
-                .cast(&capsule, raised, across * farthest, LEAVING)
-                .map_or(farthest, |hit| farthest * hit.time_of_impact - GAP);
-            (free >= 2.0 * bent.radius_m).then_some((raised, free))
-        })
+        let capsule = bent.capsule();
+        let lowest = front.start + Vec3::Y * limits.lowest_m;
+        let high = self.raise(lowest, &capsule, most).y - lowest.y;
+        (0..=levels as u8)
+            .map(|level| f32::from(level) * radius / LEVELS_PER_RADIUS)
+            // Under a roof the last level is as high as it lets the body.
+            .take_while(|up| up - radius / LEVELS_PER_RADIUS < high)
+            .find_map(|up| {
+                let from = lowest + Vec3::Y * up.min(high);
+                let free = self
+                    .cast(&capsule, from, front.across * farthest, LEAVING)
+                    .map_or(farthest, |hit| farthest * hit.time_of_impact - GAP);
+                (free >= 2.0 * radius).then_some(Crossing {
+                    from,
+                    across: front.across,
+                    free,
+                })
+            })
     }
 
-    /// Sets the bent body down at places from `raised` on, no deeper than `deepest_y`.
-    fn places(
-        &self,
-        raised: Vec3,
-        across: Vec3,
-        free: f32,
-        bent: BodySize,
-        deepest_y: f32,
-    ) -> Vec<Place> {
+    /// Where the bent body comes to rest when it is set down along the crossing, no deeper than
+    /// `deepest_y`.
+    fn places(&self, crossing: &Crossing, bent: BodySize, deepest_y: f32) -> Vec<Place> {
         let apart = bent.radius_m / PLACES_PER_RADIUS;
-        let down = Vec3::Y * (deepest_y - raised.y);
-        let count = (free / apart).min(MOST_TRIES) as u8;
+        let down = Vec3::Y * (deepest_y - crossing.from.y);
+        let count = (crossing.free / apart) as u8;
         (1..=count)
-            .map(|place| {
+            .filter_map(|place| {
                 let gone = f32::from(place) * apart;
-                let from = raised + across * gone;
-                let rest = self
-                    .cast(&bent.capsule(), from, down, LEAVING)
-                    .map(|hit| from + down * hit.time_of_impact);
-                Place { gone, rest }
+                let from = crossing.from + crossing.across * gone;
+                let hit = self.cast(&bent.capsule(), from, down, LEAVING)?;
+                Some(Place {
+                    beyond: gone - bent.radius_m - GAP,
+                    rest: from + down * hit.time_of_impact,
+                })
             })
             .collect()
     }
 
-    fn come_down(
+    /// The first place behind the thing where the body stands, and its number.
+    fn landing_behind(
         &self,
         places: &[Place],
-        feet_y: f32,
+        lowest_y: f32,
         body: BodySize,
         limits: OverLimits,
-    ) -> Option<Over> {
-        let is_up = |place: &Place| {
-            place
-                .rest
-                .is_some_and(|rest| rest.y - feet_y >= limits.lowest_m)
-        };
-        let first_up = places.iter().position(is_up)?;
-        let standing = |(at, place): (usize, &Place)| {
-            let landing = self.standing_at(place.rest?, body, limits.stand)?;
-            let way = places[..=at].iter().filter_map(|place| place.rest);
-            let top = way.max_by(|a, b| a.y.total_cmp(&b.y))?;
-            Some(Over { top, landing })
-        };
-        let on = places.iter().enumerate().skip(first_up);
-        let mut behind = on.clone().filter(|(_, place)| !is_up(place));
-        if let Some(over) = behind.find_map(standing) {
-            return Some(over);
-        }
+    ) -> Option<(usize, Vec3)> {
+        let first_up = places.iter().position(|place| place.rest.y >= lowest_y)?;
+        let after = places.iter().enumerate().skip(first_up);
+        after
+            .filter(|(_, place)| place.rest.y < lowest_y)
+            .find_map(|(at, place)| Some((at, self.standing_at(place.rest, body, limits.stand)?)))
+    }
+
+    /// The first place on top of the thing where the body stands, and its number. The thing has to
+    /// go on beyond `thickest_m`, or up to the wall that ends the way before that.
+    fn landing_on(
+        &self,
+        places: &[Place],
+        lowest_y: f32,
+        body: BodySize,
+        limits: OverLimits,
+    ) -> Option<(usize, Vec3)> {
         // The round foot still rests on the rim of a thing that ends in a drop.
-        let lowest_y = feet_y + limits.lowest_m;
-        let over_the_thing = 2.0 * GAP..=limits.thickest_m;
-        let goes_on = places
-            .iter()
-            .filter(|place| over_the_thing.contains(&(place.gone - body.radius_m)))
-            .filter_map(|place| place.rest)
-            .all(|rest| self.floor(rest, SKIN_M, rest.y - lowest_y).is_some());
+        let is_over_it = |place: &Place| {
+            let above = place.rest.y - lowest_y;
+            above >= 0.0 && self.floor(place.rest, SKIN_M, above).is_some()
+        };
+        let is_beyond = |place: &Place| place.beyond > limits.thickest_m;
+        let last = places.last()?;
+        let goes_on = if is_beyond(last) {
+            places
+                .iter()
+                .any(|place| is_beyond(place) && is_over_it(place))
+        } else {
+            is_over_it(last)
+        };
         if !goes_on {
             return None;
         }
-        on.filter(|(_, place)| is_up(place) && place.gone >= 2.0 * body.radius_m)
-            .find_map(standing)
+        let whole_on_it = |place: &Place| place.beyond + GAP >= body.radius_m;
+        let mut on = places.iter().enumerate();
+        on.find_map(|(at, place)| {
+            let is_on_it = place.rest.y >= lowest_y && whole_on_it(place);
+            let landing = is_on_it.then(|| self.standing_at(place.rest, body, limits.stand))??;
+            Some((at, landing))
+        })
     }
 
     /// Where the whole body stands under or near `rest`, with floor under its middle and free of
     /// every wall.
     fn standing_at(&self, rest: Vec3, body: BodySize, limits: StepLimits) -> Option<Vec3> {
         let stood = self.step(rest, Vec2::ZERO, body, limits);
-        // In touch with a wall it could not walk away from there.
+        // In touch with a wall it could not walk away from there. A step leaves `GAP`.
         let wider = BodySize {
-            radius_m: body.radius_m + TOUCH_M + GAP,
+            radius_m: body.radius_m + TOUCH_M + 0.5 * GAP,
             ..body
         };
         let rests = rest_on_slope(stood.ground_normal, body) + SKIN_M;
@@ -298,6 +365,13 @@ mod tests {
         block([0.5, -0.1, -3.0], [0.5 + thick, top, 3.0])
     }
 
+    fn moved_ahead(faces: Vec<[Vec3; 3]>, by: f32) -> Vec<[Vec3; 3]> {
+        faces
+            .into_iter()
+            .map(|face| face.map(|at| at + Vec3::X * by))
+            .collect()
+    }
+
     fn ahead(solid: &SolidMesh) -> Option<Over> {
         solid.over(Vec3::ZERO, REACH, BODY, LIMITS)
     }
@@ -308,15 +382,68 @@ mod tests {
 
     #[test]
     fn a_thin_wall_is_crossed_from_the_lowest_height_to_the_highest() {
-        for top in [0.41, 0.7, 1.1, 1.55] {
-            let over = ahead(&yard(0.0, &[wall(top, 0.2)])).expect("over");
-            assert!(is_near(over.top.y, top), "{top}: {over:?}");
+        for top in (41_u8..=155).map(|cm| f32::from(cm) * 0.01) {
+            let over = ahead(&yard(0.0, &[wall(top, 0.2)])).unwrap_or_else(|| panic!("{top}"));
+            assert!(is_near(over.start.x, 0.2), "{top}: {over:?}");
+            assert_eq!(over.start.y, 0.0, "{top}");
+            assert!((top..top + 0.01).contains(&over.top.y), "{top}: {over:?}");
             assert!(is_near(over.landing.y, 0.0), "{top}: {over:?}");
             assert!((1.0..1.12).contains(&over.landing.x), "{top}: {over:?}");
         }
         for top in [0.3, 0.39, 1.56, 4.0] {
             assert_eq!(ahead(&yard(0.0, &[wall(top, 0.2)])), None, "{top}");
         }
+    }
+
+    #[test]
+    fn what_is_low_is_as_thick_as_what_is_high() {
+        for top in [0.41, 0.55, 1.4] {
+            let landing = |thick| ahead(&yard(0.0, &[wall(top, thick)])).unwrap().landing.y;
+            assert!(is_near(landing(0.7), 0.0), "{top}");
+            assert!(is_near(landing(0.8), top), "{top}");
+        }
+    }
+
+    #[test]
+    fn posts_and_ground_that_is_higher_or_lower_behind_do_not_matter() {
+        let posts: Vec<_> = (-10_i8..=10)
+            .map(|post| {
+                let z = f32::from(post) * 0.15;
+                block([0.5, 0.0, z], [0.54, 1.0, z + 0.04])
+            })
+            .collect();
+        for behind in [-0.5, 0.0, 0.3] {
+            let over = ahead(&yard(behind, &posts)).expect("over");
+            assert!(is_near(over.landing.y, behind), "{over:?}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_touches_the_thing_already_gets_over() {
+        let solid = yard(0.0, &[wall(0.9, 0.2)]);
+        for x in [0.1995, 0.2] {
+            let over = solid.over(Vec3::X * x, REACH, BODY, LIMITS);
+            assert!(over.is_some(), "{x}");
+        }
+    }
+
+    #[test]
+    fn a_wall_beside_the_way_does_not_hide_the_thing() {
+        let beside = block([-6.0, -0.1, -3.0], [6.0, 4.0, -0.3005]);
+        let solid = yard(0.0, &[wall(0.9, 0.2), beside]);
+        for degrees in [0.0_f32, -1.0, -20.0] {
+            let way = Vec2::from_angle(degrees.to_radians()) * 0.8;
+            let over = solid.over(Vec3::ZERO, way, BODY, LIMITS).expect("over");
+            assert!(is_near(over.landing.y, 0.0), "{degrees}: {over:?}");
+        }
+    }
+
+    #[test]
+    fn a_thick_thing_may_have_a_gutter() {
+        let far = block([1.1, -0.1, -3.0], [3.0, 0.9, 3.0]);
+        let over = ahead(&yard(0.0, &[wall(0.9, 0.2), far])).expect("over");
+        assert!(is_near(over.landing.y, 0.9), "{over:?}");
+        assert!(over.landing.x >= 1.1, "{over:?}");
     }
 
     #[test]
@@ -340,6 +467,7 @@ mod tests {
     fn a_drop_behind_is_taken_down_to_the_deepest() {
         let over = ahead(&yard(-2.9, &[wall(0.9, 0.5)])).expect("over");
         assert!(is_near(over.landing.y, -2.9), "{over:?}");
+        assert!(ahead(&yard(-3.0, &[wall(0.9, 0.5)])).is_some(), "the limit");
         assert_eq!(ahead(&yard(-3.1, &[wall(0.9, 0.5)])), None);
     }
 
@@ -348,8 +476,27 @@ mod tests {
         let roof = |low: f32, from: f32| block([from, low, -3.0], [6.0, low + 0.2, 3.0]);
         let under = |low, from| ahead(&yard(0.0, &[wall(0.9, 0.2), roof(low, from)]));
         assert!(under(1.85, -3.0).is_some());
-        assert_eq!(under(1.65, 0.4), None, "no room over the wall");
         assert_eq!(under(1.75, 0.4), None, "no room to stand behind it");
+    }
+
+    #[test]
+    fn a_roof_over_the_thing_alone_must_leave_room_for_the_bent_body() {
+        let under = |low: f32| {
+            let roof = block([0.5, low, -3.0], [0.7, low + 0.2, 3.0]);
+            ahead(&yard(0.0, &[wall(0.9, 0.2), roof]))
+        };
+        assert_eq!(under(1.65), None);
+        assert!(under(1.8).is_some());
+    }
+
+    #[test]
+    fn the_body_rises_before_the_thing_and_not_under_the_roof_behind_it() {
+        let roof = block([-0.5, 1.9, -3.0], [0.3, 2.1, 3.0]);
+        let solid = yard(0.0, &[moved_ahead(wall(1.2, 0.2), 0.5), roof]);
+        let over = solid
+            .over(Vec3::ZERO, Vec2::X * 1.2, BODY, LIMITS)
+            .expect("over");
+        assert!(is_near(over.start.x, 0.7), "{over:?}");
     }
 
     #[test]
@@ -360,8 +507,8 @@ mod tests {
     }
 
     #[test]
-    fn it_needs_a_free_place_to_stand_behind() {
-        let niche = block([1.0, 0.0, -3.0], [1.2, 4.0, 3.0]);
+    fn it_needs_room_between_the_thing_and_a_wall_behind_it() {
+        let niche = block([1.25, 0.0, -3.0], [1.4, 4.0, 3.0]);
         assert_eq!(ahead(&yard(0.0, &[wall(0.9, 0.2), niche])), None);
     }
 
@@ -405,13 +552,23 @@ mod tests {
                 .into_iter()
                 .map(move |face| face.map(|at| at * 3.0 + far))
         };
-        for (top, crosses) in [(0.42, true), (1.54, true), (1.57, false)] {
+        for top in (41_u8..=157).map(|cm| f32::from(cm) * 0.01) {
             let mut faces: Vec<_> = scaled(block([-6.0, -1.0, -6.0], [8.0, 0.0, 6.0])).collect();
             faces.extend(scaled(wall(top, 0.2)));
             let solid = SolidMesh::new(&faces).unwrap();
             let feet = Vec3::new(900.0, 1600.0, 900.0);
             let over = solid.over(feet, REACH * 3.0, BODY.scaled(3.0), LIMITS.scaled(3.0));
-            assert_eq!(over.is_some(), crosses, "{top}: {over:?}");
+            let Some(over) = over else {
+                assert!(top > 1.55, "{top}");
+                continue;
+            };
+            assert!(top < 1.56, "{top}: {over:?}");
+            assert!(
+                is_near((over.landing.y - feet.y) / 3.0, 0.0),
+                "{top}: {over:?}"
+            );
+            let gone = (over.landing.x - feet.x) / 3.0;
+            assert!((1.0..1.12).contains(&gone), "{top}: {over:?}");
         }
     }
 
@@ -421,10 +578,17 @@ mod tests {
         let nan = Vec3::new(f32::NAN, 0.0, 0.0);
         assert_eq!(solid.over(nan, REACH, BODY, LIMITS), None);
         assert_eq!(solid.over(Vec3::ZERO, Vec2::ZERO, BODY, LIMITS), None);
-        let endless = OverLimits {
-            highest_m: f32::INFINITY,
-            ..LIMITS
+        for wrong in [f32::NAN, f32::INFINITY, 1e6, 0.0, -1.0] {
+            let limits = OverLimits {
+                highest_m: wrong,
+                ..LIMITS
+            };
+            assert_eq!(solid.over(Vec3::ZERO, REACH, BODY, limits), None, "{wrong}");
+        }
+        let flat = BodySize {
+            radius_m: 0.0,
+            ..BODY
         };
-        assert_eq!(solid.over(Vec3::ZERO, REACH, BODY, endless), None);
+        assert_eq!(solid.over(Vec3::ZERO, REACH, flat, LIMITS), None);
     }
 }

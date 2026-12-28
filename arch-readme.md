@@ -831,12 +831,15 @@ is paused: 0 seconds answer `Air`, also on floor. `step` never leaves a drop
 beyond its limits; a jump does.
 
 **Climbing over a rail or onto a ledge.** Ask `over` once, when the player wants
-it, with the reach as a vector on (x, z). `Over { top, landing }` says how high
-the feet must come and where the body stands after it: behind a thing no thicker
-than `OverLimits::thickest_m`, else up on it. It only looks: move the body up to
-`top`, across and down yourself, or drop it behind with `step_in_air`. The way
-leads straight at the face it met, at most 45 degrees off the asked one. It asks
-the mesh some 40 times, so not every frame.
+it, with the reach as a vector on (x, z). `Over { start, top, landing }` says
+where the climb begins, how high the feet must come and where the body stands
+after it: behind a thing no thicker than `OverLimits::thickest_m`, else up on it.
+It only looks: walk the body to `start`, raise it there to the height of `top`,
+take it level over `landing` and down, or drop it behind with `step_in_air`. Only
+that way is known to be free: there may be a roof over the feet, and a straight
+line from them to the landing was not asked about. The way leads straight at the
+face it met, at most 45 degrees off the asked one. It asks the mesh about 100
+times, and some hundred times more before it refuses, so not every frame.
 
 **Another unit than metres.** State the rules in metres and scale them once,
 where the game builds them: `WalkerRules::default().scaled(3.0)` (lengths,
