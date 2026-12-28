@@ -834,12 +834,16 @@ beyond its limits; a jump does.
 it, with the reach as a vector on (x, z). `Over { start, top, landing }` says
 where the climb begins, how high the feet must come and where the body stands
 after it: behind a thing no thicker than `OverLimits::thickest_m`, else up on it.
-It only looks: walk the body to `start`, raise it there to the height of `top`,
-take it level over `landing` and down, or drop it behind with `step_in_air`. Only
-that way is known to be free: there may be a roof over the feet, and a straight
-line from them to the landing was not asked about. The way leads straight at the
-face it met, at most 45 degrees off the asked one. It asks the mesh about 100
-times, and some hundred times more before it refuses, so not every frame.
+It only looks: walk the body to `start` with `step`, bend it there to
+`OverLimits::bent_m`, raise it to the height of `top`, take it level over
+`landing` and down, or drop it behind with `step_in_air`. Only that way is known
+to be free: a body that rises unbent may meet a roof, and a straight line from
+the feet to the landing was not asked about. `start` is close before the thing,
+but farther off where a leaning face, a kerb or a ditch keeps the feet from it.
+The way leads straight at the face it met, at most 45 degrees off the asked one.
+Ground behind that is higher than `lowest_m` counts as the thing itself. It asks
+the mesh about 100 times, and up to a few hundred times before it refuses, so not
+every frame.
 
 **Another unit than metres.** State the rules in metres and scale them once,
 where the game builds them: `WalkerRules::default().scaled(3.0)` (lengths,
