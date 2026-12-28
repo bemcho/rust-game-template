@@ -819,7 +819,7 @@ with the level velocity times them). It keeps the level speed unless a face
 takes it, so set it each frame to steer in the air; a face beyond the limit
 pushes it aside and bears no weight, so it falls as fast along a steep slope as
 beside it, steered into or not, and that push is level speed it did not have. No
-face adds to the upward speed. `StepLimits` below 45 degrees are refused. Two
+face adds to the upward speed. It refuses `StepLimits` below 45 degrees. Two
 faces that close in are followed along the line where they meet. `Wedged` is
 rest, the level speed gone too, between faces that lean against each other and
 cannot be stood on: let the body jump from it. Leave the call out while the game

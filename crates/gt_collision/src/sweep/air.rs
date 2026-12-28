@@ -19,8 +19,7 @@ const TURNS: usize = 4;
 const LEAST_CLOSING: f32 = 0.05;
 /// A way of which less than this share leads into a face only runs along it.
 const GRAZING: f32 = 1e-4;
-/// The least share of a line's length that is upright, or of a face's normal that is level, for one
-/// of 45 degrees or more.
+/// The least upright share of a line, or of a roof's normal, of 45 degrees or more.
 const STEEP_SHARE: f32 = FRAC_1_SQRT_2;
 /// The largest upright share of a line that counts as level: about one degree.
 const LEVEL_LINE_SHARE: f32 = 0.02;
@@ -102,7 +101,7 @@ impl Face {
         }
     }
 
-    /// `motion` after meeting this face alone: only what goes into it is lost.
+    /// `motion` after meeting this face alone.
     fn turn(self, motion: Vec3, normal: Vec3) -> Vec3 {
         match self {
             Self::Gentle | Self::Roof => along(motion, normal),
@@ -127,8 +126,7 @@ fn goes_into(motion: Vec3, normal: Vec3) -> bool {
 }
 
 /// `motion` along the line where two faces meet. A steep line leads it on as fast as it rises or
-/// falls. A gentler one never lifts it: what would lead it uphill is lost, unless the line is as
-/// good as level.
+/// falls. A gentler one leads it uphill only while it rises, unless the line is as good as level.
 fn along_the_crease(motion: Vec3, normal: Vec3, other: Vec3) -> Vec3 {
     let line = normal.cross(other).normalize_or_zero();
     if line.y.abs() >= STEEP_SHARE {
@@ -923,6 +921,58 @@ mod tests {
         assert!(meetings > 10, "{touching} {rate} {meetings}");
     }
 
+    /// A mesh in units of a third of a metre, as far from the origin as a city reaches, where a step
+    /// of `f32` is a fifth of the gap that is kept to a face.
+    #[test]
+    fn a_body_lands_in_the_time_of_a_fall_beside_a_face_far_from_the_origin() {
+        const UNITS: f32 = 3.0;
+        let origin = Vec3::new(900.0, 1600.0, 900.0);
+        let side = quad(
+            Vec3::new(-5.0, 0.0, -0.3),
+            Vec3::new(5.0, 0.0, -0.3),
+            Vec3::new(5.0, 4.0, -0.3),
+            Vec3::new(-5.0, 4.0, -0.3),
+        );
+        // Each with where the body starts, half a metre up, and how it is steered.
+        let beside = [
+            (ramp(50.0, 0.0, 3.0), Vec3::new(0.2, 0.5, 0.0), Vec3::ZERO),
+            (
+                ramp(50.0, 0.0, 3.0),
+                Vec3::new(0.2, 0.5, 0.0),
+                Vec3::X * 4.5,
+            ),
+            (side, Vec3::new(0.0, 0.5, 0.01), Vec3::new(4.5, 0.0, -0.02)),
+            (side, Vec3::new(0.0, 0.5, 0.01), Vec3::new(1.4, 0.0, -1.0)),
+        ];
+        for (case, (face, start, steered)) in beside.into_iter().enumerate() {
+            let placed: Vec<[Vec3; 3]> = [level(), face]
+                .concat()
+                .iter()
+                .map(|triangle| triangle.map(|v| origin + v * UNITS))
+                .collect();
+            let mesh = SolidMesh::new(&placed).unwrap();
+            let (body, limits) = (BODY.scaled(UNITS), LIMITS.scaled(UNITS));
+            for rate in [30.0, 60.0, 144.0] {
+                let dt = 1.0 / rate;
+                for place in 0..100 {
+                    let from = start + Vec3::new(-0.0013, 0.0031, 0.0) * place as f32;
+                    let steps =
+                        steps_until_held(origin + from * UNITS, Vec3::ZERO, dt, |feet, left| {
+                            let velocity = (steered * UNITS).with_y(left.y);
+                            mesh.step_in_air(feet, velocity, GRAVITY * UNITS, dt, body, limits)
+                                .unwrap()
+                        });
+                    let end = last(&steps);
+                    let on_floor = matches!(end.support, Support::Floor { .. });
+                    assert!(on_floor, "{case} {rate} {place} {end:?}");
+                    let seconds = steps.len() as f32 * dt - end.seconds_left;
+                    let late = seconds - (2.0 * from.y / GRAVITY).sqrt();
+                    assert!(late.abs() < 0.01, "{case} {rate} {place} {late}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_limit_below_45_degrees_is_refused() {
         let step = |degrees: f32| {
@@ -1286,19 +1336,22 @@ mod tests {
 
     #[test]
     fn a_body_does_not_climb_a_gutter_it_is_driven_up() {
-        let slope = 10f32.to_radians().tan();
-        let mesh = falling_gutter(slope);
-        let from = Vec3::Y * (BODY.radius_m * ((4.0 + slope * slope).sqrt() - 1.0) + 0.001);
-        let uphill = Vec3::Z * -3.0;
-        for rate in RATES {
-            let dt = 1.0 / rate;
-            let a_second = rate as usize;
-            let coasting = fly(&mesh, from, uphill, dt);
-            let steered = fly_forward(&mesh, from, uphill, dt, LIMITS);
-            for steps in [coasting, steered] {
-                // The play between the two faces lets it creep. Running up would be 0.5 m.
-                let highest = peak(&steps[..a_second]);
-                assert!(highest < from.y + 0.04, "{rate} {highest}");
+        for degrees in [2.0f32, 10.0] {
+            let slope = degrees.to_radians().tan();
+            let mesh = falling_gutter(slope);
+            let from = Vec3::Y * (BODY.radius_m * ((4.0 + slope * slope).sqrt() - 1.0) + 0.001);
+            let uphill = Vec3::Z * -3.0;
+            for rate in RATES {
+                let dt = 1.0 / rate;
+                let coasting = fly(&mesh, from, uphill, dt);
+                let steered = fly_forward(&mesh, from, uphill, dt, LIMITS);
+                for steps in [coasting, steered] {
+                    // The play between the two faces lets it creep. Running up would be 0.1 m and
+                    // 0.5 m.
+                    let a_second = steps.len().min(rate as usize);
+                    let highest = peak(&steps[..a_second]);
+                    assert!(highest < from.y + 0.04, "{degrees} {rate} {highest}");
+                }
             }
         }
     }
