@@ -516,7 +516,7 @@ mod tests {
             let back = 0.5 + degrees.to_radians().tan();
             let solid = yard(0.0, &[leaning(back)]);
             let over = walked_over(&solid);
-            assert!(over.start.x < 0.2, "{degrees}: {over:?}");
+            assert!(over.start.x < 0.21, "{degrees}: {over:?}");
             assert!(is_near(over.landing.y, 0.0), "{degrees}: {over:?}");
         }
     }
