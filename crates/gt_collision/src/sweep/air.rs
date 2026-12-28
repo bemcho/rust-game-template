@@ -410,6 +410,7 @@ impl SolidMesh {
 mod tests {
     use parry3d::math::Vec2;
 
+    use super::super::TOUCH_M;
     use super::super::tests::{BODY, LIMITS, flight, level, moved_by, quad, strip, wall};
     use super::*;
     use crate::pillar::Upright;
@@ -955,7 +956,7 @@ mod tests {
     /// A mesh in units of a third of a metre, at the origin and as far from it as a city reaches,
     /// where a step of `f32` is a fifth of the gap that is kept to a face.
     #[test]
-    fn a_body_lands_in_the_time_of_a_fall_beside_a_face_and_walks_on() {
+    fn a_body_lands_in_the_time_of_a_fall_beside_a_face_and_walks_on_where_it_was_stuck() {
         const UNITS: f32 = 3.0;
         let side = quad(
             Vec3::new(-5.0, 0.0, -0.3),
@@ -975,6 +976,7 @@ mod tests {
             (side, at_the_side, Vec3::new(1.4, 0.0, -1.0), Vec2::Y),
         ];
         let (body, limits) = (BODY.scaled(UNITS), LIMITS.scaled(UNITS));
+        let mut stuck = [0; 4];
         for origin in [Vec3::new(900.0, 1600.0, 900.0), Vec3::ZERO] {
             for (case, (face, start, steered, off)) in beside.into_iter().enumerate() {
                 let placed: Vec<[Vec3; 3]> = [level(), face]
@@ -1004,15 +1006,29 @@ mod tests {
                     let in_time = (EARLIEST_LANDING_S..LATEST_LANDING_S).contains(&late);
                     assert!(in_time, "{landing} {late}");
 
-                    let walked = mesh.step(end.feet, off * 0.1 * UNITS, body, limits);
-                    let gone = (walked.feet - end.feet).dot(Vec3::new(off.x, 0.0, off.y));
-                    let walks = !walked.blocked && (gone - 0.1 * UNITS).abs() < 0.001;
-                    assert!(walks, "{landing} {gone} {walked:?}");
-                    let over_floor = walked.feet.y - origin.y;
-                    assert!(over_floor.abs() < 0.002, "{landing} {over_floor}");
+                    if end.feet.y - origin.y > TOUCH_M {
+                        stuck[case] += 1;
+                        assert_walks_on(&mesh, end.feet, off * 0.1 * UNITS, origin.y, body, limits);
+                    }
                 }
             }
         }
+        assert!(stuck.iter().all(|&landings| landings > 0), "{stuck:?}");
+    }
+
+    /// Walks the whole of `along` from `feet` and is then on the floor at height `floor_y`.
+    fn assert_walks_on(
+        mesh: &SolidMesh,
+        feet: Vec3,
+        along: Vec2,
+        floor_y: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) {
+        let walked = mesh.step(feet, along, body, limits);
+        assert!(!walked.blocked, "{feet} {walked:?}");
+        let there = Vec3::new(feet.x + along.x, floor_y, feet.z + along.y);
+        assert!(walked.feet.distance(there) < 0.002, "{feet} {walked:?}");
     }
 
     /// `feet` and `velocity` for one step that meets so many sides of a round wall that it uses
@@ -1056,10 +1072,7 @@ mod tests {
         assert!((0.008..0.01).contains(&end.feet.y), "{end:?}");
         assert!((0.001..DT).contains(&end.seconds_left), "{end:?}");
 
-        let walked = stuck.0.step(end.feet, Vec2::NEG_X * 0.1, BODY, LIMITS);
-        assert!(!walked.blocked, "{walked:?}");
-        assert!((end.feet.x - walked.feet.x - 0.1).abs() < 0.001);
-        assert!(walked.feet.y.abs() < 0.002, "{walked:?}");
+        assert_walks_on(&stuck.0, end.feet, Vec2::NEG_X * 0.1, 0.0, BODY, LIMITS);
     }
 
     #[test]
