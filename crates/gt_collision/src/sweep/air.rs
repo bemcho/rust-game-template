@@ -30,7 +30,7 @@ const PROBE_M: f32 = 0.01;
 /// A try that goes down by no more than this share of itself has no way down.
 const LEVEL_SHARE: f32 = 1e-4;
 /// How far over floor a body that used all its turns counts as down on it. It hangs
-/// `GAP / LEAST_CLOSING`, 0.01, over floor that it takes for the slope it glides on.
+/// up to `GAP / LEAST_CLOSING`, 0.01, from floor that it takes for the slope it glides on.
 const HANG_M: f32 = 0.012;
 
 /// What holds a body up after a step in the air.
@@ -224,7 +224,7 @@ impl SolidMesh {
     /// on it, it goes along the line where they meet. No face adds to its upward speed. A take-off
     /// is an upward `velocity`; a body that stands on floor and is not rising is on that floor at
     /// once. One that got stuck between faces just over such floor counts as down on it, and its
-    /// feet stay there for `step` to draw down.
+    /// feet stay there until a `step` that leads off the faces draws them down.
     ///
     /// What is steeper than the limit pushes the body aside and bears none of its weight: along a
     /// slope it falls as fast as beside it, whether or not the player steers into it. That push

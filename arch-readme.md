@@ -818,8 +818,8 @@ a `velocity` with an upward part: call `step_in_air` with it, gravity and the
 frame's seconds, keep the `Flown`'s `feet` and `velocity` for the next call, and
 walk again at `Floor`: in the landing frame, walk the `seconds_left` too (`step`
 with the level velocity times them). A body that gets stuck between faces no
-more than 0.012 units over floor it can stand on is down on it too, and `step`
-draws its feet down. The body keeps the level speed unless a face
+more than 0.012 units over floor it can stand on is down on it too, and the first
+`step` that leads off the faces draws its feet down. The body keeps the level speed unless a face
 takes it, so set it each frame to steer in the air; a face beyond the limit
 pushes it aside and bears no weight, so it falls as fast along a steep slope as
 beside it, steered into or not, and that push is level speed it did not have. No

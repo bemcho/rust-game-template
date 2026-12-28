@@ -505,7 +505,11 @@ independence of the two plugins.
 - **Where:** `crates/gt_collision/src/sweep/air.rs` (`way_off`, `glide`, `fly_piece`), test
   `a_body_lands_in_the_time_of_a_fall_beside_a_face_and_walks_on_where_it_was_stuck`.
 - **Found:** 28/12/2026 by the measurements of `task/body-in-air`.
-- **Suggested fix:** measure the same landings on a floor of 10 and 30 degrees first. On level floor none is needed
+- **Way out in play:** steer off the face (by reading).
+- **Not covered by a test (review 6):** `limits.down_m.min(HANG_M)`, the rule's place before `is_held`, a stuck body that
+  walks INTO the face (it stays up, about 3 mm at 3 units to the metre), landings at 20 steps a second.
+- **Suggested fix:** measure the same landings on a floor of 10 and 30 degrees first; a likely cure is `rest_on_slope`
+  (`sweep.rs`) added to the reach in `floor_to_hang_over`. On level floor none is needed
   while it cannot be seen. Another source for the normal and reckoning near the mesh
   were tried and did not cure it.
 
@@ -520,5 +524,7 @@ independence of the two plugins.
 - **Where:** `crates/gt_collision/src/sweep.rs` (`slide`), `crates/gt_collision/src/sweep/air.rs` (`glide`, the
   `Contact::Floor` arm). The landing is the same without `HANG_M`: none of its pieces used all its turns.
 - **Found:** 28/12/2026 by the measurements of the sixth repair of `task/body-in-air` (case 3, place 5).
+- **Way out in play:** jump and steer off the wall (by reading: `way_off` then takes the right side and the body gets its
+  `GAP` back). A jump straight up may keep the touch.
 - **Suggested fix:** leave a landed body `GAP` off a wall that it touches, or have `slide` take the side from the
   nearest point of the wall. Then ask every landing of the test above to walk on, not only the stuck ones.
