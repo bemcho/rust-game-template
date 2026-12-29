@@ -48,9 +48,13 @@ pub(super) fn track_vram(
             log.warned = true;
             let assumed = settings.assumed_card_gb;
             let s = gb(models.budget());
-            warn!(
-                "The driver cannot report VRAM; assuming {assumed} GB, so {nouns} may use {s:.1} GB"
-            );
+            if read_metal_working_set(&device).is_some() {
+                info!("Metal: no live VRAM heap budget, {nouns} may use {s:.1} GB");
+            } else {
+                warn!(
+                    "The driver cannot report VRAM; assuming {assumed} GB, so {nouns} may use {s:.1} GB"
+                );
+            }
         }
         return;
     };
