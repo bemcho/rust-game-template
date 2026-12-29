@@ -1,7 +1,7 @@
 {
   "phases": {
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --no-run"]},
-    "test": {"run": ["cargo test \"$@\""]},
+    "test": {"run": ["if [ \"$#\" = 1 ] && [ \"$1\" = --check-metal ]; then cargo check -p gt_stream --tests --target aarch64-apple-darwin --target x86_64-apple-darwin; else cargo test \"$@\"; fi"]},
     "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "cargo clippy -p gt_collision --all-targets -- -D warnings", "cargo test -p gt_collision", "cargo clippy -p gt_collision --all-features --all-targets -- -D warnings", "cargo test -p gt_collision --features sweep"]},
     "build": {"run": ["cargo build --profile playtest -p dataviz", "cargo build --profile playtest -p rts"]},
     "verify": {

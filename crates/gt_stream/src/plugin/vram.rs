@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
 
-use crate::budget::{VramReading, gb, gib, reading_due};
+use crate::budget::{MetalWorkingSet, VramReading, gb, gib, reading_due};
 
 use super::models::StreamedModels;
 use super::{StreamSettings, log_notes};
@@ -122,6 +122,39 @@ pub fn read_vram(device: &RenderDevice) -> Option<VramReading> {
         &budget.heap_budget[..count],
         &budget.heap_usage[..count],
     )
+}
+
+/// The working set of the Metal device that Bevy is actually using. Older devices
+/// and proxy objects without all three selectors keep the caller's fallback.
+#[cfg(target_os = "macos")]
+pub fn read_metal_working_set(device: &RenderDevice) -> Option<MetalWorkingSet> {
+    use objc2::{runtime::AnyObject, sel};
+    use objc2_metal::MTLDevice;
+    use wgpu::hal::api::Metal;
+
+    // SAFETY: Only read properties of the borrowed native device while the
+    // wgpu guard is alive. No handles escape and no resources are destroyed.
+    let hal = unsafe { device.wgpu_device().as_hal::<Metal>() }?;
+    let metal = &**hal.raw_device();
+    let class = AnyObject::class(metal.as_ref());
+    if !class.responds_to(sel!(hasUnifiedMemory))
+        || !class.responds_to(sel!(recommendedMaxWorkingSetSize))
+        || !class.responds_to(sel!(currentAllocatedSize))
+    {
+        return None;
+    }
+    let recommended = metal.recommendedMaxWorkingSetSize();
+    (recommended > 0).then(|| MetalWorkingSet {
+        recommended,
+        allocated: metal.currentAllocatedSize() as u64,
+        unified: metal.hasUnifiedMemory(),
+    })
+}
+
+/// Metal working-set guidance is available on macOS only.
+#[cfg(not(target_os = "macos"))]
+pub fn read_metal_working_set(_device: &RenderDevice) -> Option<MetalWorkingSet> {
+    None
 }
 
 /// No Vulkan backend here (the web, macOS): the fallback budget stays.

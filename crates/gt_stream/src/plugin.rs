@@ -28,8 +28,8 @@ pub use ram::{RamDir, RamFill, RamFillPlugin};
 pub use recovery::recover_from_out_of_memory;
 use residency::{ImageOwners, ModelParts, ModelResidency, publish_residency};
 use upload::{UploadQueue, release_parts};
-pub use vram::read_vram;
 use vram::track_vram;
+pub use vram::{read_metal_working_set, read_vram};
 
 /// Loads the models `StreamedModels` admits, held back in the main world until
 /// measured, hands them to the render world a few parts a frame, learns when they

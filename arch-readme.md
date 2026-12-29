@@ -1998,7 +1998,15 @@ whose types do not mix. `sleep_linear` holds under any `PhysicsLengthUnit`:
   (wgpu-hal drops it on Mesa's AMD driver, RADV, so AMD cards on that driver get
   no reading), the fallback `assumed_card_gb - fallback_rest_gb - margin_gb`
   stays. A reading taken while a model uploads does not move the budget.
-  `read_vram` holds the template's only `unsafe` code.
+  The backend queries in `gt_stream` borrow wgpu's native handles.
+- **Metal on macOS.** `read_metal_working_set(&RenderDevice)` returns
+  `Option<MetalWorkingSet>` for the device selected by Bevy. Its
+  `recommended` and `allocated` fields are in bytes. `remaining()` saturates
+  at zero. With `unified`, also leave room for the CPU and other applications.
+  This estimate is for choosing a working set. The streaming ledger continues
+  to use its existing fallback without a live VRAM reading. Unsupported queries
+  return `None`. With both Rust targets installed, `pwq test -- --check-metal`
+  type-checks the Metal path for Apple Silicon and Intel Macs.
 - **Loading.** Admitted models load through `asset_path(path)` with meshes and
   materials in the main world only, are measured when the load finishes
   (vertices, indices and the five core PBR maps; with a `pbr_*_textures` feature

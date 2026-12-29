@@ -10,11 +10,11 @@ mod plugin;
 #[cfg(not(target_arch = "wasm32"))]
 mod ram;
 
-pub use budget::{VramReading, fallback_budget, live_budget};
+pub use budget::{MetalWorkingSet, VramReading, fallback_budget, live_budget};
 pub use ledger::{Admission, StreamRules};
 pub use plugin::{
     RAM_SOURCE, RamFiles, StreamPlugin, StreamSystems, StreamTraffic, StreamedModels, from_ram,
-    read_vram, recover_from_out_of_memory,
+    read_metal_working_set, read_vram, recover_from_out_of_memory,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use plugin::{RamDir, RamFill, RamFillPlugin};
