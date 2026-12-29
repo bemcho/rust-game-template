@@ -349,7 +349,7 @@ mod tests {
         let (low, high) = (DVec3::Y * -0.7, DVec3::Y * 0.7);
         let shares = || (0..=STEPS).map(|n| f64::from(n) / f64::from(STEPS));
         let numbers: Vec<_> = scattered(9 * 150).collect();
-        for (case, of) in numbers.chunks_exact(9).enumerate() {
+        for (case, of) in numbers.as_chunks::<9>().0.iter().enumerate() {
             let corner = |n: usize| DVec3::new(of[n], of[n + 1], of[n + 2]) * 3.0 - 1.5;
             let [a, b, mut c] = [corner(0), corner(3), corner(6)];
             if case % 5 == 0 {
@@ -399,7 +399,8 @@ mod tests {
             .iter()
             .filter(|case| case.spare[0] > 0.00005)
             .collect();
-        let ask: [(&str, fn(&SolidMesh, Vec3, BodySize) -> bool); 2] =
+        type HasRoom = fn(&SolidMesh, Vec3, BodySize) -> bool;
+        let ask: [(&str, HasRoom); 2] =
             [("parry", has_room_by_parry), ("ours", SolidMesh::has_room)];
         for (name, has_room) in ask {
             let wrong = clear
