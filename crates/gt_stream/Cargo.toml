@@ -10,4 +10,9 @@ bevy = { workspace = true, features = ["bevy_gltf", "bevy_log", "bevy_render", "
 # Where wgpu builds its Vulkan backend (the cfg of `read_vram`).
 [target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
 ash.workspace = true
-wgpu.workspace = true
+wgpu = { workspace = true, features = ["vulkan"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+objc2.workspace = true
+objc2-metal.workspace = true

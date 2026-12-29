@@ -10,6 +10,25 @@ pub struct VramReading {
     pub card: u64,
 }
 
+/// Metal's performance guidance for the selected device, in bytes. This is
+/// separate from a dedicated VRAM heap and its live driver budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetalWorkingSet {
+    /// Metal's recommended maximum size of the application's resources and heaps.
+    pub recommended: u64,
+    /// Bytes allocated by the current Metal device.
+    pub allocated: u64,
+    /// The CPU and GPU share physical memory.
+    pub unified: bool,
+}
+
+impl MetalWorkingSet {
+    /// Space below the recommendation. Available system RAM may be lower.
+    pub fn remaining(self) -> u64 {
+        self.recommended.saturating_sub(self.allocated)
+    }
+}
+
 /// GiB as bytes; negative sizes are none.
 pub(crate) fn gib(gb: f32) -> u64 {
     (gb.max(0.0) * (1u64 << 30) as f32) as u64
@@ -100,6 +119,20 @@ pub(crate) fn heap_reading(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metal_headroom_uses_the_working_set_and_saturates() {
+        let mut reading = MetalWorkingSet {
+            recommended: 16 << 30,
+            allocated: 2 << 30,
+            unified: true,
+        };
+        assert_eq!(reading.remaining(), 14 << 30);
+        reading.allocated = reading.recommended;
+        assert_eq!(reading.remaining(), 0);
+        reading.allocated += 1;
+        assert_eq!(reading.remaining(), 0);
+    }
 
     #[test]
     fn a_held_reserve_shortens_the_wait_at_once() {
