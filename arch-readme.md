@@ -2006,7 +2006,9 @@ whose types do not mix. `sleep_linear` holds under any `PhysicsLengthUnit`:
   This estimate is for choosing a working set. The streaming ledger continues
   to use its existing fallback without a live VRAM reading. Unsupported queries
   return `None`. With both Rust targets installed, `pwq test -- --check-metal`
-  type-checks the Metal path for Apple Silicon and Intel Macs.
+  type-checks the Metal path for Apple Silicon and Intel Macs. On a cross host,
+  pass `--config PATH` after `--check-metal` for Cargo's target C compiler,
+  archiver and Darwin headers. This check doesn't link or run a Mac executable.
 - **Loading.** Admitted models load through `asset_path(path)` with meshes and
   materials in the main world only, are measured when the load finishes
   (vertices, indices and the five core PBR maps; with a `pbr_*_textures` feature
