@@ -102,6 +102,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn metal_headroom_uses_the_working_set_and_saturates() {
+        let mut reading = MetalWorkingSet {
+            recommended: 16 << 30,
+            allocated: 2 << 30,
+            unified: true,
+        };
+        assert_eq!(reading.remaining(), 14 << 30);
+        reading.allocated = reading.recommended;
+        assert_eq!(reading.remaining(), 0);
+        reading.allocated += 1;
+        assert_eq!(reading.remaining(), 0);
+    }
+
+    #[test]
     fn a_held_reserve_shortens_the_wait_at_once() {
         // Taking a reserve 0.9 s after a reading reads on the next frame,
         // not 0.1 s later: the wait is measured from the last reading.
