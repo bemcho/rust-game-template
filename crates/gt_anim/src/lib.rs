@@ -1,14 +1,16 @@
-//! Helpers for skinned characters: rigs no view sees stop costing bone animation, a bounded
+//! Helpers for skinned characters: a budget for visible rigs, freezing of unseen rigs, a bounded
 //! two-bone solver and its joint write, foot contact and swing curves over a stride phase
 //! kept by distance, the legs found by role names, and a role pose laid over the pose a body
 //! was holding, each frame, and given back.
 
+mod budget;
 mod plugin;
 mod roles;
 mod step;
 mod stride;
 mod walk;
 
+pub use budget::{RigCandidate, RigRange, select_rigs};
 pub use plugin::{
     Ground, LegBones, OverlayPlugin, OverlayRig, OverlaySystems, OverlayTree, RoleBone, RolePose,
     SeenRigs, UnseenRig, UnseenRigPlugin, UnseenRigSystems, WalkRig, aim_end, bind_legs,
