@@ -2138,6 +2138,7 @@ whose types do not mix. `sleep_linear` holds under any `PhysicsLengthUnit`:
 | Stride | `FootCycle` (`Planted`, `Stride(Stance)`, `Lifted`), `Stance`, `StrideRules`, `contact_weight`, `swing_lift`, `advance_phase` |
 | Walking | `WalkState::advance`, `WalkRules`, `WalkFrame`, `WalkRig::{bind, pose, planted, reset}`, `Ground`, `WalkError` |
 | Legs | `solve_two_link`, `solve_leg(.., reach)`, `turn_joints`, `aim_end`, `LegBones`, `bind_legs` |
+| Visible rig budget | `RigRange::candidate`, `RigCandidate<Id>`, `select_rigs` |
 | Unseen rigs | `UnseenRigPlugin`, `UnseenRigSystems::{Note, Freeze}`, `SeenRigs` (`is_seen`, `mark_seen`, `is_known`), `UnseenRig` (`graph`), the systems `note_seen_rigs` and `freeze_unseen_rigs` |
 | Overlay | `RolePose` (`STILL`, `role`), `OverlayRig` (`new`), `RoleBone` (`role`, `body`, `is_held`), `tag_role_bones` with `OverlayTree`, `OverlayPlugin`, `OverlaySystems::{Capture, Lay}`, the systems `capture_held`, `lay_roots`, `lay_bones`, and the maths `posed_root`, `posed_bone` |
 | Plugin | `UnseenRigPlugin`, `OverlayPlugin` |
@@ -2195,6 +2196,18 @@ whose types do not mix. `sleep_linear` holds under any `PhysicsLengthUnit`:
   pelvis can have; a stepping foot narrows them as far as it can and then falls
   short of its target by a few centimetres. `Unreachable` means that no height
   serves the standing feet. Tune `ankle_width`, `narrowing` and `flexion` per clip.
+- **Visible rig budget.** For each eligible character, give `RigRange::candidate`
+  its stable ID, squared distance from the eye and whether it already has a rig.
+  Supply `enter` and `keep` as ordinary distances in the same world units.
+  A wider `keep` range prevents swapping at the distance cutoff. A
+  `keep_weight` below 1 reduces the squared distance used for ranking an
+  existing rig, so a small camera movement need not change who gets a slot.
+  Give `select_rigs` a reusable vector of candidates and a slot count. It
+  drains the vector and returns the selected IDs in unspecified order.
+  For views sharing a budget, submit each character once using the nearest
+  eye that sees it. Keep visibility, model loading and clocks in the game.
+  Keep the simple mesh until every part of the replacement can draw, and
+  use the current stride when a rig returns.
 - **Unseen rigs.** Bevy evaluates every bone of every rig each frame, seen or
   not. In `PostUpdate`, after the camera and light visibility checks (a rig whose
   shadow is seen counts as seen), `Note` records which players have a skinned mesh
