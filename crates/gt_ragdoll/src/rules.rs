@@ -1,18 +1,32 @@
 //! How a ragdoll is simulated and hit, and when it counts as lying still.
 
+/// Which turn a ball joint takes from its current orientation to its goal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BallArc {
+    /// Take the shorter turn. Opposite quaternion signs give the same pose.
+    #[default]
+    Shortest,
+    /// Keep the sign of the error quaternion. For existing drives that rely
+    /// on this convention, a negative scalar selects a turn beyond half a
+    /// revolution. Flipping either orientation's sign can reverse the drive.
+    Signed,
+}
+
 /// Ball joint gains at one reference torque. A weaker joint scales both gains
 /// by its torque limit divided by `reference_torque`. Hinges use Avian's motor.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DriveRules {
+pub struct JointDriveRules {
     /// Restoring torque per radian of error (N·m/rad).
     pub stiffness: f32,
     /// Resistance to relative spin (N·m per rad/s).
     pub damping: f32,
     /// Positive torque in N·m at which both gains apply in full.
     pub reference_torque: f32,
+    /// Prefer [BallArc::Shortest] for a new character.
+    pub ball_arc: BallArc,
 }
 
-impl DriveRules {
+impl JointDriveRules {
     pub(crate) fn is_valid(self) -> bool {
         self.stiffness.is_finite()
             && self.stiffness >= 0.0

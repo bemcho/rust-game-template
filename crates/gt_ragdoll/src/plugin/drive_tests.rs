@@ -3,14 +3,15 @@ use super::{
     fixture::{humanoid, humanoid_fixture, physics_app},
     response_tests::compact,
 };
-use crate::{DriveRules, JointLimit, JointTarget, Ragdoll};
+use crate::{BallArc, JointDriveRules, JointLimit, JointTarget, Ragdoll};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
-const GAINS: DriveRules = DriveRules {
+const GAINS: JointDriveRules = JointDriveRules {
     stiffness: 20.0,
     damping: 4.0,
     reference_torque: 10.0,
+    ball_arc: BallArc::Shortest,
 };
 
 fn activate(rig: &mut Ragdoll, world: &mut World) {
@@ -215,6 +216,117 @@ fn a_zero_or_invalid_cap_never_asks_avian_for_unlimited_torque() {
 }
 
 #[test]
+fn opposite_quaternion_signs_choose_the_same_axis_even_at_a_half_turn() {
+    let mut app = physics_app();
+    let world = app.world_mut();
+    let mut rig = compact(world, 1.0);
+    activate(&mut rig, world);
+    let half_turn = |sign| JointTarget::Ball {
+        bend: Quat::from_xyzw(0.0, sign, 0.0, 0.0),
+        max_torque: 5.0,
+    };
+    rig.drive_joints(world, GAINS, 1.0, |_, _| half_turn(1.0));
+    let first = torque(&rig, world, 2);
+    assert_eq!(first.length(), 5.0);
+    rig.drive_joints(world, GAINS, 1.0, |_, _| half_turn(-1.0));
+    assert_eq!(torque(&rig, world, 2), first);
+}
+
+#[test]
+fn signed_bends_preserve_the_long_turn_when_a_rig_depends_on_it() {
+    let mut app = physics_app();
+    let world = app.world_mut();
+    let mut rig = compact(world, 1.0);
+    activate(&mut rig, world);
+    let spine = rig.bodies[1].entity;
+    world.get_mut::<Rotation>(spine).unwrap().0 = -Quat::IDENTITY;
+    let bend = |i, joint| {
+        if i == 1 {
+            pose(i, joint)
+        } else {
+            JointTarget::Free
+        }
+    };
+
+    rig.drive_joints(world, GAINS, 1.0, bend);
+    assert!(torque(&rig, world, 1).distance(4.0 * Vec3::X) < 1e-5);
+
+    rig.drive_joints(
+        world,
+        JointDriveRules {
+            ball_arc: BallArc::Signed,
+            ..GAINS
+        },
+        1.0,
+        bend,
+    );
+    assert!(torque(&rig, world, 1).distance(-8.0 * Vec3::X) < 1e-5);
+    assert_eq!(torque(&rig, world, 0), -torque(&rig, world, 1));
+}
+
+#[test]
+fn a_new_hinge_target_wakes_a_sleeping_character_and_bends_the_elbow() {
+    let mut app = physics_app();
+    let world = app.world_mut();
+    let mut rig = compact(world, 1.0);
+    rig.activate(world, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+    app.update();
+    let upper = rig.bodies[3].entity;
+    let forearm = rig.bodies[4].entity;
+    let flex = |world: &World| {
+        let a = world.get::<Rotation>(upper).unwrap().0;
+        let b = world.get::<Rotation>(forearm).unwrap().0;
+        (a.inverse() * b).to_scaled_axis().x
+    };
+    let elbow_only = |i, joint| {
+        if i == 4 {
+            pose(i, joint)
+        } else {
+            JointTarget::Free
+        }
+    };
+    let world = app.world_mut();
+    let start = flex(world);
+    world.entity_mut(forearm).insert(Sleeping);
+    assert!(world.get::<Sleeping>(upper).is_some());
+    rig.drive_joints(world, GAINS, 1.0, elbow_only);
+    assert!(world.get::<Sleeping>(upper).is_none());
+    for _ in 0..24 {
+        app.update();
+    }
+    let world = app.world_mut();
+    let end = flex(world);
+    assert!(end < start - 0.02, "elbow from {start} to {end}");
+    world.entity_mut(forearm).insert(Sleeping);
+    rig.drive_joints(world, GAINS, 1.0, elbow_only);
+    assert!(world.get::<Sleeping>(upper).is_some());
+    rig.drive_joints(world, GAINS, 0.5, elbow_only);
+    assert!(world.get::<Sleeping>(upper).is_none());
+}
+
+#[test]
+fn unrepresentable_squared_limits_do_not_bypass_the_ball_cap() {
+    let mut app = physics_app();
+    let world = app.world_mut();
+    let mut rig = compact(world, 1.0);
+    activate(&mut rig, world);
+    let limit = 1.0e22;
+    rig.drive_joints(world, GAINS, 1.0, |i, _| {
+        if i == 1 {
+            JointTarget::Ball {
+                bend: Quat::from_rotation_x(1.0),
+                max_torque: limit,
+            }
+        } else {
+            JointTarget::Free
+        }
+    });
+    let x = torque(&rig, world, 1).x;
+    assert!(x.is_finite() && x.abs() <= limit, "{x} exceeds {limit}");
+    assert_eq!(torque(&rig, world, 0).x, -x);
+}
+
+#[test]
 fn unchanged_torques_stay_clean_and_a_lost_body_state_releases_both_sides() {
     let mut app = physics_app();
     let world = app.world_mut();
@@ -267,15 +379,15 @@ fn invalid_inputs_or_wrong_kinds_relax_the_joint_instead_of_reusing_a_target() {
     let mut rig = compact(world, 1.0);
     activate(&mut rig, world);
     for rules in [
-        DriveRules {
+        JointDriveRules {
             stiffness: f32::NAN,
             ..GAINS
         },
-        DriveRules {
+        JointDriveRules {
             damping: -1.0,
             ..GAINS
         },
-        DriveRules {
+        JointDriveRules {
             reference_torque: 0.0,
             ..GAINS
         },

@@ -17,4 +17,6 @@ pub use plugin::{
     CatchStep, Envelope, JointTarget, Push, Ragdoll, RagdollMetrics, RestWindow, Rise, RiseStep,
     getup_facing,
 };
-pub use rules::{DriveRules, MotionRules, RagdollRules, ResponseError, ResponseRules, RestRules};
+pub use rules::{
+    BallArc, JointDriveRules, MotionRules, RagdollRules, ResponseError, ResponseRules, RestRules,
+};

@@ -1884,7 +1884,7 @@ hidden. The node ignores picking and carries `KeepClear` for `KeepClearPlugin`.
 | Body (no plugin) | `Ragdoll`: `resolve`, `body`, `rules`, `bodies`, `metrics`, `set_metrics`; pose: `bind_pose`, `current_pose`, `brace_pose`, `write_pose`; fall: `activate`, `sample`, `measure_floor`, `hips`, `body_basis`, `speed`, `supported`, `rest_pose`, `rest_pose_change`, `rest_diagnostics`, `teardown`; rise: `recovery_pose`, `align_recovery_support`, `align_rise_to_ground`, `recovery_points`, `recovery_clearance`, `recovery_envelope`. `RagdollMetrics` |
 | Response | `RagdollBody::compact_humanoid`, `Ragdoll::{resolve_scaled, push, advance_catch, limit_handover, begin_rise}`, `Push`, `CatchStep`, `ResponseRules`, `ResponseError`, `Rise::sample`, `RiseStep`, `Envelope` |
 | Animation into physics | `Ragdoll::inherit_motion` with `MotionRules` for the time window, swing and spin limits |
-| Joint drive | `Ragdoll::drive_joints`, `DriveRules`, `JointTarget` for bounded hinges and paired ball torques |
+| Joint drive | `Ragdoll::drive_joints`, `JointDriveRules`, `BallArc`, `JointTarget` for bounded hinges and paired ball torques |
 | Rest | `RestRules::scaled`, `RestWindow` with `new(rules)`, `observe`, `write_pose`, `elapsed`, `anchor` |
 | Get-up | `getup_facing(basis)`: face up or down, and the yaw to stand at |
 | Flags | none |
@@ -1979,16 +1979,24 @@ rig.drive_joints(world, gains, effort, |part, limit| match limit {
 - The callback gets the physical child index, starting at 1. Its parent
   can be several bones away. Hinge angles are radians from bind. A ball
   bend follows the child's bind rotation relative to its physical parent.
-- Supply `DriveRules` with stiffness, damping and a positive reference torque.
+- Choose `BallArc::Shortest` for a new character. `BallArc::Signed`
+  preserves a controller that uses the sign of the error quaternion.
+  With the signed convention the same orientation expressed with the
+  opposite sign can drive a longer turn in the other direction.
+- Supply `JointDriveRules` with stiffness, damping and a positive reference torque.
   A ball joint scales both gains by its cap divided by that reference, limits
   the resulting torque, then multiplies by effort. The two bodies receive
   opposite world-space torques. Several joints can act on one body.
   A hinge uses Avian's position motor with its cap multiplied by effort.
-  Keep caps in N·m with `resolve_scaled`.
+  Keep caps in N·m with `resolve_scaled`. Tune the ball gains at the
+  game's actual update rate. A torque stays fixed through the substeps
+  between calls, so high gains on a light part can cause oscillation.
 - This call owns the rig's hinge motors and `ConstantTorque` components.
   Both persist in Avian. To relax a joint return `Free`. To stop driving
-  the rig, call once with zero effort before you stop calling it. Continue
-  to apply external hits separately. The game controls posture and timing.
+  the rig, call once with zero effort before you stop calling it. A changed
+  hinge command wakes a sleeping character. A changing ball torque can
+  keep it awake. Continue to apply external hits separately. The game
+  controls posture and timing.
 
 **Optional hit and recovery helpers**
 

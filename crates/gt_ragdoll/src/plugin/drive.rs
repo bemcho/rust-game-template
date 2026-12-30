@@ -1,6 +1,6 @@
 //! Optional active joints on a physical ragdoll. The solver still owns the motion.
 use super::Ragdoll;
-use crate::{DriveRules, JointLimit, body::MAX_PARTS};
+use crate::{BallArc, JointDriveRules, JointLimit, body::MAX_PARTS};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
@@ -23,19 +23,21 @@ impl Ragdoll {
     /// joint limit. No callback runs outside a fall or with zero effort.
     ///
     /// Effort is clamped to 0..=1. Non-finite effort or invalid gains relax the
-    /// whole rig. A mismatched target, invalid rotation or nonpositive or
-    /// invalid torque limit relaxes just that joint. Ball joints apply equal
-    /// and opposite torques. The cap applies to each pair before accumulation.
+    /// whole rig. A mismatched target or invalid rotation relaxes that joint.
+    /// Caps must be positive and below `f32::MAX` before and after scaling.
+    /// Ball caps must also have a normal squared magnitude in both unit systems.
+    /// Each ball applies equal and opposite torques, capped before accumulation.
     /// Keep the inputs in SI units even with [Self::resolve_scaled].
     ///
     /// This takes ownership of the rig's hinge motors and `ConstantTorque`
     /// components. Avian keeps both between ticks. Call once with zero effort
     /// to release them before you stop driving. Do not mix other persistent
-    /// torque writers on these bodies.
+    /// torque writers on these bodies. Changing a hinge command wakes a
+    /// sleeping rig. Repeating an unchanged command lets it stay asleep.
     pub fn drive_joints(
         &self,
         world: &mut World,
-        rules: DriveRules,
+        rules: JointDriveRules,
         effort: f32,
         mut target: impl FnMut(usize, JointLimit) -> JointTarget,
     ) {
@@ -53,8 +55,19 @@ impl Ragdoll {
             };
             match part.limit {
                 JointLimit::Hinge { .. } => {
-                    if let Some(mut hinge) = world.get_mut::<RevoluteJoint>(entity) {
-                        hinge.motor = motor(goal, power);
+                    let Some(mut hinge) = world.get_mut::<RevoluteJoint>(entity) else {
+                        continue;
+                    };
+                    let next = motor(goal, power);
+                    if hinge.motor == next {
+                        continue;
+                    }
+                    hinge.motor = next;
+                    // Avian wakes for a changed ConstantTorque, but a motor edit
+                    // alone does not wake the island containing this hinge.
+                    let child = hinge.body2;
+                    if world.get::<Sleeping>(child).is_some() {
+                        world.entity_mut(child).remove::<Sleeping>();
                     }
                 }
                 JointLimit::Ball { .. } => {
@@ -79,14 +92,21 @@ impl Ragdoll {
         &self,
         world: &World,
         i: usize,
-        rules: DriveRules,
+        rules: JointDriveRules,
         goal: JointTarget,
         power: f32,
     ) -> Option<Vec3> {
         let JointTarget::Ball { bend, max_torque } = goal else {
             return None;
         };
-        if !bend.is_normalized() || !valid_limit(max_torque, power) {
+        // clamp_length_max compares squared lengths. An overflowing square
+        // would let an over-limit torque through. The last check also leaves
+        // headroom to sum the reactions of several children in world units.
+        if !bend.is_normalized()
+            || !valid_limit(max_torque, power)
+            || !max_torque.powi(2).is_normal()
+            || !(max_torque * power).powi(2).is_normal()
+        {
             return None;
         }
         let joint = world.get::<SphericalJoint>(self.joints[i - 1])?;
@@ -96,7 +116,11 @@ impl Ragdoll {
             - world.get::<AngularVelocity>(joint.body1)?.0;
         let desired = a * self.bodies[i].bind_from_parent * bend;
         let delta = (desired * b.inverse()).normalize();
-        let error = if delta.w < 0.0 { -delta } else { delta }.to_scaled_axis();
+        // Prefer a positive scalar for the short arc. At exactly half a turn
+        // it is zero, so the first nonzero axis component breaks the tie.
+        let flip =
+            rules.ball_arc == BallArc::Shortest && [delta.w, delta.x, delta.y, delta.z] < [0.0; 4];
+        let error = if flip { -delta } else { delta }.to_scaled_axis();
         let scale = max_torque / rules.reference_torque;
         let torque = ((error * rules.stiffness - spin * rules.damping) * scale)
             .clamp_length_max(max_torque)
