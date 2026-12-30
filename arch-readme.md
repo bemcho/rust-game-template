@@ -2204,9 +2204,10 @@ whose types do not mix. `sleep_linear` holds under any `PhysicsLengthUnit`:
   existing rig, so a small camera movement need not change who gets a slot.
   Give `select_rigs` a reusable vector of candidates and a slot count. It
   drains the vector and returns the selected IDs in unspecified order.
-  Collect a character only once across views sharing a budget. Keep visibility,
-  model loading and clocks in the game. Keep the simple mesh until every part
-  of the replacement can draw, and use the current stride when a rig returns.
+  For views sharing a budget, submit each character once using the nearest
+  eye that sees it. Keep visibility, model loading and clocks in the game.
+  Keep the simple mesh until every part of the replacement can draw, and
+  use the current stride when a rig returns.
 - **Unseen rigs.** Bevy evaluates every bone of every rig each frame, seen or
   not. In `PostUpdate`, after the camera and light visibility checks (a rig whose
   shadow is seen counts as seen), `Note` records which players have a skinned mesh

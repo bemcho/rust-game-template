@@ -9,8 +9,9 @@ pub struct RigRange {
     /// A character with a rig must be closer than this distance. A wider
     /// range here avoids repeated switches near the cutoff.
     pub keep: f32,
-    /// Multiplier on an existing rig's squared distance when ranking it.
-    /// Use 1 for equal treatment or a smaller value to favor existing rigs.
+    /// Multiplier from 0 through 1 on an existing rig's squared distance.
+    /// At 1 all characters compete by distance. At 0 all existing rigs
+    /// score zero and tie by ID, even with new characters at the eye.
     pub keep_weight: f32,
 }
 
@@ -118,6 +119,22 @@ mod tests {
     }
 
     #[test]
+    fn the_weight_endpoints_choose_by_distance_or_by_id_among_existing_rigs() {
+        for (keep_weight, expected) in [(1.0, 3), (0.0, 1)] {
+            let range = RigRange {
+                keep_weight,
+                ..RANGE
+            };
+            let mut candidates = vec![
+                range.candidate(3, 1.0, false).unwrap(),
+                range.candidate(2, 4.0, true).unwrap(),
+                range.candidate(1, 9.0, true).unwrap(),
+            ];
+            assert_eq!(select_rigs(&mut candidates, 1).next(), Some(expected));
+        }
+    }
+
+    #[test]
     fn equal_ranks_prefer_the_smaller_id_even_when_it_arrives_last() {
         for (first, last) in [(80., 100.), (20., 25.), (-0., 0.)] {
             let mut candidates = vec![
@@ -178,11 +195,7 @@ mod tests {
     fn invalid_distances_and_weights_do_not_take_slots() {
         for invalid in [-1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(RANGE.candidate(1, invalid, false).is_none());
-            let range = RigRange {
-                enter: invalid,
-                ..RANGE
-            };
-            assert!(range.candidate(1, 1., false).is_none());
+            assert!(RANGE.candidate(1, invalid, true).is_none());
             let range = RigRange {
                 keep_weight: invalid,
                 ..RANGE
@@ -194,5 +207,23 @@ mod tests {
             ..RANGE
         };
         assert!(range.candidate(1, 1., true).is_none());
+    }
+
+    #[test]
+    fn an_inactive_radius_only_excludes_its_own_group() {
+        for radius in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let no_entry = RigRange {
+                enter: radius,
+                ..RANGE
+            };
+            assert!(no_entry.candidate(1, 0., false).is_none());
+            assert!(no_entry.candidate(1, 0., true).is_some());
+            let no_retention = RigRange {
+                keep: radius,
+                ..RANGE
+            };
+            assert!(no_retention.candidate(1, 0., true).is_none());
+            assert!(no_retention.candidate(1, 0., false).is_some());
+        }
     }
 }
