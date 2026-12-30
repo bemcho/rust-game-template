@@ -80,7 +80,7 @@ pub struct TiledMesh<F> {
 #[derive(Clone, Copy)]
 enum Refusal {
     Unavailable,
-    BeyondBorder,
+    TooFar,
 }
 
 /// Keep only the previous turn and the first reason a path was unsafe.
@@ -108,15 +108,14 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> Route for TileRoute<&TiledMesh<F>> {
             }
         };
         if at.xz().distance_squared(self.start) > self.reach_squared {
-            self.result = Err(Refusal::BeyondBorder);
-        } else if !accepts(self.tiles.tile(at))
-            || self
-                .tiles
-                .between(self.last, at)
-                .is_some_and(|tile| !accepts(tile))
-        {
-            self.result = Err(Refusal::Unavailable);
+            self.result = Err(Refusal::TooFar);
+            return;
         }
+        self.result = match self.tiles.between(self.last, at) {
+            Err(reason) => Err(reason),
+            Ok(mid) if mid.is_none_or(accepts) && accepts(self.tiles.tile(at)) => Ok(()),
+            Ok(_) => Err(Refusal::Unavailable),
+        };
         self.last = at;
     }
 }
@@ -173,22 +172,22 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
             .then_some(travel.min(self.side))
     }
 
-    /// One piece spans at most one grid line per axis. Crossing both at
-    /// different times visits a third tile, however briefly.
-    fn between(&self, from: Vec3, to: Vec3) -> Option<TileStatus<'a>> {
+    /// Crossing one grid line on each axis at different times visits a
+    /// third tile. A longer deflection needs another, shorter sweep.
+    fn between(&self, from: Vec3, to: Vec3) -> Result<Option<TileStatus<'a>>, Refusal> {
         let start = (from.xz() / self.side).floor();
         let end = (to.xz() / self.side).floor();
         if (start - end).abs().max_element() > 1. {
-            return Some(TileStatus::Failed);
+            return Err(Refusal::TooFar);
         }
         if start.x == end.x || start.y == end.y {
-            return None;
+            return Ok(None);
         }
         let edge = (start.max(end) * self.side).as_dvec2();
         let a = from.xz().as_dvec2();
         let cross = (edge - a) / (to.xz().as_dvec2() - a);
         if cross.x == cross.y {
-            return None;
+            return Ok(None);
         }
         let mut mid = from.lerp(to, cross.x.midpoint(cross.y) as f32);
         // Rounding can put the midpoint on the far edge. The endpoints
@@ -204,7 +203,7 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
         if (mid.z / self.side).floor() != (z / self.side).floor() {
             mid.z = z;
         }
-        Some(self.tile(mid))
+        Ok(Some(self.tile(mid)))
     }
 
     fn route(&self, from: Vec3, body: BodySize, airborne: bool) -> TileRoute<&Self> {
@@ -220,7 +219,9 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
 
     /// Walk as in [`SolidMesh::step`]. Keep the last accepted feet and normal
     /// on a blocked step. A border supplies triangles but never grants entry to
-    /// a missing tile. Requests beyond 4096 pieces or half-radius strides are refused.
+    /// a missing tile. A push down a leaning wall that reaches past the
+    /// overlap stops that piece, even on loaded ground. Use shorter steps
+    /// or a wider border there. Requests over 4096 pieces or half-radius strides are refused.
     pub fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
         let mut result = Stepped {
             feet,
@@ -308,7 +309,7 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
                 Ok(flown) => flown,
                 // Several steep faces can add more level speed than one.
                 // Retry from the same pose without spending any flight time.
-                Err(Refusal::BeyondBorder) => {
+                Err(Refusal::TooFar) => {
                     max_dt = 0.5 * dt;
                     continue;
                 }
@@ -349,7 +350,7 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
                 // The returning mesh covers this piece, even if the flight
                 // only clips its corner and ends back in empty space.
                 let destination = match self.tile(end) {
-                    TileStatus::Outside => self.between(feet, end).unwrap_or(TileStatus::Outside),
+                    TileStatus::Outside => self.between(feet, end)?.unwrap_or(TileStatus::Outside),
                     other => other,
                 };
                 match destination {

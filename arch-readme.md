@@ -833,8 +833,11 @@ it. Swap tiles between queries. The caller owns the loader, retry order
 and retention.
 
 Use a capsule whose height covers both round ends. Keep the accepted feet
-even on a blocked walk. Turns along walls and diagonal crossings check
-the tiles on the route. An airborne body reaching unavailable terrain
+even on a blocked walk. A step down beside a leaning wall can push the
+body farther than the border covers. That stops the step even when all
+tiles are resident. Allow a wider border or take shorter steps there.
+Turns along walls and diagonal crossings check the tiles on the route.
+An airborne body reaching unavailable terrain
 loses its horizontal speed but continues vertically if safe. A fall
 continues in empty space. When several slopes push it past the overlap,
 the query retries a shorter interval. Use the landing's `seconds_left`

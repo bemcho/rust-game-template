@@ -494,6 +494,44 @@ fn a_wall_slide_must_check_the_tiles_on_the_bent_path() {
 }
 
 #[test]
+fn steep_deflections_retry_across_multiple_grid_lines() {
+    // All tiles are loaded. Each fall is shorter than one tile, but
+    // sliding down both slopes can push the body across two grid lines.
+    for angle in [45.5_f32, 46., 47., 50.] {
+        let slope = angle.to_radians().tan();
+        let face = strip(-5., 5. * slope, 5., -5. * slope);
+        let y = BODY.radius_m * (angle.to_radians().cos().recip() - 1.) + 0.001;
+        for side in [0.125, 0.25, 0.375, 0.5] {
+            for start in [-0.01, -0.05, -0.1, -0.2] {
+                let x = side * start;
+                let turn = |p: Vec3| {
+                    let c = std::f32::consts::FRAC_1_SQRT_2;
+                    Vec3::new((p.x + p.z) * c + x, p.y, (p.z - p.x) * c)
+                };
+                let faces: Vec<_> = face
+                    .into_iter()
+                    .chain(face.map(|t| t.map(|p| p.zyx())))
+                    .map(|t| t.map(turn))
+                    .collect();
+                let mesh = SolidMesh::new(&faces).unwrap();
+                let tiles = TiledMesh::new(side, BORDER, |_| TileStatus::Ready(&mesh));
+                let from = Vec3::new(x, y, 0.);
+                for factor in [0.91, 0.96, 0.99, 1.] {
+                    let v = Vec3::NEG_Y * (60. * side * factor);
+                    let dt = 1. / 60.;
+                    let full = mesh.step_in_air(from, v, 0., dt, BODY, LIMITS).unwrap();
+                    let tiled = tiles.step_in_air(from, v, 0., dt, BODY, LIMITS);
+                    assert!(
+                        tiled.is_some_and(|f| f.feet.distance(full.feet) < 0.01),
+                        "{angle} degrees, side {side}, x {x}, speed {v:?}: {full:?} versus {tiled:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn invalid_overlap_body_or_flight_is_rejected_even_in_empty_space() {
     let mesh = flat();
     for border in [0., 0.45, f32::NAN, f32::INFINITY] {
