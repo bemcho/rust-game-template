@@ -493,29 +493,32 @@ fn a_wall_slide_must_check_the_tiles_on_the_bent_path() {
     }
 }
 
+// Two planes form a descending channel along x. The rounded foot starts
+// 0.001 above the point where it touches both planes.
+fn channel(angle: f32, x: f32) -> (SolidMesh, Vec3) {
+    let slope = angle.to_radians().tan();
+    let face = strip(-5., 5. * slope, 5., -5. * slope);
+    let y = BODY.radius_m * (angle.to_radians().cos().recip() - 1.) + 0.001;
+    let turn = |p: Vec3| {
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        Vec3::new((p.x + p.z) * c + x, p.y, (p.z - p.x) * c)
+    };
+    let faces: Vec<_> = face
+        .into_iter()
+        .chain(face.map(|t| t.map(|p| p.zyx())))
+        .map(|t| t.map(turn))
+        .collect();
+    (SolidMesh::new(&faces).unwrap(), Vec3::new(x, y, 0.))
+}
+
 #[test]
-fn steep_deflections_retry_across_multiple_grid_lines() {
-    // All tiles are loaded. Each fall is shorter than one tile, but
-    // sliding down both slopes can push the body across two grid lines.
-    for angle in [45.5_f32, 46., 47., 50.] {
-        let slope = angle.to_radians().tan();
-        let face = strip(-5., 5. * slope, 5., -5. * slope);
-        let y = BODY.radius_m * (angle.to_radians().cos().recip() - 1.) + 0.001;
+fn checking_multiple_grid_lines_preserves_the_flight_on_loaded_terrain() {
+    // The fall covers at most one tile width. The sideways push can cross two lines.
+    for angle in [45.5, 46., 47., 50.] {
         for side in [0.125, 0.25, 0.375, 0.5] {
             for start in [-0.01, -0.05, -0.1, -0.2] {
-                let x = side * start;
-                let turn = |p: Vec3| {
-                    let c = std::f32::consts::FRAC_1_SQRT_2;
-                    Vec3::new((p.x + p.z) * c + x, p.y, (p.z - p.x) * c)
-                };
-                let faces: Vec<_> = face
-                    .into_iter()
-                    .chain(face.map(|t| t.map(|p| p.zyx())))
-                    .map(|t| t.map(turn))
-                    .collect();
-                let mesh = SolidMesh::new(&faces).unwrap();
+                let (mesh, from) = channel(angle, side * start);
                 let tiles = TiledMesh::new(side, BORDER, |_| TileStatus::Ready(&mesh));
-                let from = Vec3::new(x, y, 0.);
                 for factor in [0.91, 0.96, 0.99, 1.] {
                     let v = Vec3::NEG_Y * (60. * side * factor);
                     let dt = 1. / 60.;
@@ -523,7 +526,41 @@ fn steep_deflections_retry_across_multiple_grid_lines() {
                     let tiled = tiles.step_in_air(from, v, 0., dt, BODY, LIMITS);
                     assert!(
                         tiled.is_some_and(|f| f.feet.distance(full.feet) < 0.01),
-                        "{angle} degrees, side {side}, x {x}, speed {v:?}: {full:?} versus {tiled:?}"
+                        "{angle} degrees, side {side}, {from:?}, speed {v:?}: {full:?} versus {tiled:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn deflection_keeps_sideways_input_but_cannot_skip_a_missing_tile() {
+    let side = 0.25;
+    let dt = 1. / 60.;
+    let (mesh, from) = channel(45.5, -0.0025);
+    let step = |v| mesh.step_in_air(from, v, 0., dt, BODY, LIMITS).unwrap();
+    let straight = step(Vec3::NEG_Y * 13.65);
+    let grid = TiledMesh::new(side, BORDER, |_| TileStatus::Ready(&mesh));
+    for vx in [-0.5, 0., 0.5] {
+        for vz in [-0.7, 0.7] {
+            let v = Vec3::new(vx, -13.65, vz);
+            let full = step(v);
+            assert!(full.feet.x > side && full.feet != straight.feet);
+            assert_eq!(grid.step_in_air(from, v, 0., dt, BODY, LIMITS), Some(full));
+            for column in [0., 1.] {
+                for gap in [TileStatus::Loading, TileStatus::Failed] {
+                    let partly_loaded = TiledMesh::new(side, BORDER, |p| {
+                        if (p.x / side).floor() == column {
+                            gap
+                        } else {
+                            TileStatus::Ready(&mesh)
+                        }
+                    });
+                    let stopped = partly_loaded.step_in_air(from, v, 0., dt, BODY, LIMITS);
+                    assert!(
+                        stopped.is_none_or(|f| f.feet.x < column * side),
+                        "{v:?}, missing {column}, {stopped:?}"
                     );
                 }
             }

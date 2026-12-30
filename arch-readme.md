@@ -837,10 +837,11 @@ even on a blocked walk. A step down beside a leaning wall can push the
 body farther than the border covers. That stops the step even when all
 tiles are resident. Allow a wider border or take shorter steps there.
 Turns along walls and diagonal crossings check the tiles on the route.
-An airborne body reaching unavailable terrain
-loses its horizontal speed but continues vertically if safe. A fall
-continues in empty space. When several slopes push it past the overlap,
-the query retries a shorter interval. Use the landing's `seconds_left`
+An airborne body reaching unavailable terrain loses its horizontal speed
+but continues vertically if safe. A fall continues in empty space. When
+slopes push it across several narrow tiles, the query checks the intervening
+cells along the deflection. Only a push beyond the available overlap needs
+a shorter flight interval. Use the landing's `seconds_left`
 as below. Break very long trips into frames. Queries allow up to 4096
 pieces and flights last at most one second per call.
 

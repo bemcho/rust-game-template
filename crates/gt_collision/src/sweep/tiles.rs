@@ -111,11 +111,7 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> Route for TileRoute<&TiledMesh<F>> {
             self.result = Err(Refusal::TooFar);
             return;
         }
-        self.result = match self.tiles.between(self.last, at) {
-            Err(reason) => Err(reason),
-            Ok(mid) if mid.is_none_or(accepts) && accepts(self.tiles.tile(at)) => Ok(()),
-            Ok(_) => Err(Refusal::Unavailable),
-        };
+        self.result = self.tiles.check_leg(self.last, at, accepts);
         self.last = at;
     }
 }
@@ -172,8 +168,37 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
             .then_some(travel.min(self.side))
     }
 
+    /// Two slopes may push the feet across several narrow tiles. While
+    /// the mesh still covers the leg, check the cells on the line the
+    /// solver took. Replaying a shorter flight can change the contacts.
+    fn check_leg(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        accepts: impl Fn(TileStatus<'a>) -> bool,
+    ) -> Result<(), Refusal> {
+        let extent = (to.xz() - from.xz()).abs().max_element();
+        let parts = (extent / self.side).ceil().max(1.);
+        if parts > MAX_PIECES as f32 {
+            return Err(Refusal::TooFar);
+        }
+        let mut last = from;
+        for i in 1..=parts as u32 {
+            let next = if i == parts as u32 {
+                to
+            } else {
+                from.lerp(to, i as f32 / parts)
+            };
+            if !accepts(self.tile(next)) || self.between(last, next)?.is_some_and(|t| !accepts(t)) {
+                return Err(Refusal::Unavailable);
+            }
+            last = next;
+        }
+        Ok(())
+    }
+
     /// Crossing one grid line on each axis at different times visits a
-    /// third tile. A longer deflection needs another, shorter sweep.
+    /// third tile. Reject a segment rounded across more than one line.
     fn between(&self, from: Vec3, to: Vec3) -> Result<Option<TileStatus<'a>>, Refusal> {
         let start = (from.xz() / self.side).floor();
         let end = (to.xz() / self.side).floor();
