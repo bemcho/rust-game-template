@@ -3,6 +3,7 @@
 
 mod air;
 mod over;
+mod prone;
 mod room;
 
 use std::f32::consts::FRAC_1_SQRT_2;
@@ -14,6 +15,7 @@ use parry3d::shape::{Ball, Capsule, Shape, TriMesh};
 
 pub use air::{Flown, Support};
 pub use over::{Over, OverLimits};
+pub use prone::{CrawlRules, CrawlSurface, Prone};
 
 /// Leave half a millimetre at a wall so a cast along it can start clear.
 const GAP: f32 = 0.0005;

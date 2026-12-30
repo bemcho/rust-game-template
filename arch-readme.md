@@ -802,6 +802,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Pillar queries | `PillarRules { step }`: `push_out`, `fence_out`, `support`, `support_height`, `climb_top`, `fits`, `obstruction`, `ceiling` |
 | Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose`, `Walker::hold`; `WalkerRules::scaled`, `RollClock`, `RollStep` |
 | Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `step_in_air`, `over`, `ball_way`), `SolidMeshError`, `BodySize`, `StepLimits` and `OverLimits` (`scaled`), `Stepped`, `Flown`, `Support`, `Over` |
+| Crawling on triangles (feature `sweep`) | `Prone<N>` (`fit`, `crawl`, `middle`, `posts`, `ends`, `pitch_and_lift`), `CrawlRules::scaled`, `CrawlSurface` |
 
 The optional `sweep` feature adds `parry3d` and needs no plugin. Build a
 `SolidMesh` once from two-sided triangles in the game's units, metres unless it
@@ -812,6 +813,21 @@ It sweeps an upright capsule in pieces of at most half its radius, slides
 along walls and stops before a drop or a slope beyond `StepLimits`. For a
 camera, `ball_way` gives the clear fraction of the way from one point to
 another, up to 1.
+
+**Crawling on triangles.** Fit a row of short upright capsules along the body
+with `Prone::<13>::fit(&mesh, feet, forward, rules)`. The middle stays at the
+feet of the movement controller. Supply a unit direction on (x, z). The
+front and rear distances in `CrawlRules` go to the last capsule centers.
+Each end extends one more radius. Choose an odd number of supports so that
+the gap between centers on each half is at most half the radius.
+
+Keep the fitted body across frames. Pass the horizontal displacement to
+`body.crawl(&mesh, displacement)` and use the returned `Stepped::feet` even
+on a blocked slide. Use `body.pitch_and_lift()` for the pose. Try a turn in
+small increments by fitting again at `body.middle()`. Keep the old body
+when the new heading has no room. A game with tiles, doors or people can
+implement `CrawlSurface` with its existing `step` and `is_clear` queries.
+The game supplies its turn rate, controls, animation and clearance to stand.
 
 **Jumping and falling.** While `Support` is `Floor`, walk with `step`. A jump is
 a `velocity` with an upward part: call `step_in_air` with it, gravity and the

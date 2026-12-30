@@ -1,7 +1,8 @@
 //! Collision without physics. Many units share flat solids, a spatial index and separation on
 //! the ground plane (x, z). A walker steps over, passes under, climbs and stands on upright
 //! pillars and the game's ground. With the `sweep` feature, a standing capsule walks, jumps and
-//! falls over a mesh of triangles and sees what it can climb over, and a camera ball moves through it.
+//! falls over a mesh of triangles and sees what it can climb over. A prone body crawls along the
+//! mesh, and a camera ball moves through it.
 //! The game keeps input, pathfinding and what each step is asked to do.
 
 mod cells;
@@ -23,7 +24,8 @@ pub use plugin::{
 pub use shape::{Footprint, Shape};
 #[cfg(feature = "sweep")]
 pub use sweep::{
-    BodySize, Flown, Over, OverLimits, SolidMesh, SolidMeshError, StepLimits, Stepped, Support,
+    BodySize, CrawlRules, CrawlSurface, Flown, Over, OverLimits, Prone, SolidMesh, SolidMeshError,
+    StepLimits, Stepped, Support,
 };
 pub use units::SeparationRules;
 pub use walker::{
