@@ -825,16 +825,27 @@ for casts and tread probes. Leave at least 0.1 units of travel.
 
 Borrow the meshes for a frame with `TiledMesh::new(side, border, lookup)`.
 For each world position return `TileStatus::Ready(&mesh)`, `Loading` or
-`Failed`. Use `Outside` only for known empty space. A failed replacement
-can keep returning the old mesh until the game retires it. Swap tiles
-between queries. The caller owns the loader, retry order and retention.
+`Failed`. Reserve `Outside` for space known to be empty **including its
+border**. Create a tile even when its only triangles come from a neighbor.
+Otherwise a capsule just outside the map can reach through the last wall.
+A failed replacement can keep returning the old mesh until the game retires
+it. Swap tiles between queries. The caller owns the loader, retry order
+and retention.
 
-Use the same inputs as for a single mesh. Keep the accepted feet even on
-a blocked walk. A jump toward unavailable terrain loses its horizontal
-speed but continues vertically if safe. A fall continues in empty space.
-Keep the last safe state on `None` and use the landing's `seconds_left`
-as below. Break very long trips into frames. Movement refuses requests
-over 4096 pieces, and flight accepts at most one second per call.
+Use a capsule whose height covers both round ends. Keep the accepted feet
+even on a blocked walk. Turns along walls and diagonal crossings check
+the tiles on the route. An airborne body reaching unavailable terrain
+loses its horizontal speed but continues vertically if safe. A fall
+continues in empty space. When several slopes push it past the overlap,
+the query retries a shorter interval. Use the landing's `seconds_left`
+as below. Break very long trips into frames. Queries allow up to 4096
+pieces and flights last at most one second per call.
+
+On `None` keep the last safe state. Wait for a loading tile, recover from
+a failed one, and check dimensions and step size before repeating the
+same failed call. A room that replaces part of a tile must share enough
+geometry at its boundary to cover each step. The grid traversal cannot
+discover an arbitrary thin region inside a single tile.
 
 For the camera, pass the resident meshes that can obstruct the view to
 `SolidMesh::ball_way_among(meshes, from, to, radius)`. It returns the first

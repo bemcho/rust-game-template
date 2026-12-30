@@ -12,8 +12,7 @@ fn flat() -> SolidMesh {
 }
 
 #[test]
-fn an_empty_to_empty_flight_still_sweeps_a_strip_of_resident_terrain() {
-    // The path clips the southeast corner of a tile. Both endpoints are in air.
+fn a_border_only_tile_protects_a_body_whose_centre_never_enters_the_wall_tile() {
     let a = Vec3::new(0.24, 0., -0.5);
     let b = Vec3::new(0.24, 0., -0.05);
     let wall = SolidMesh::new(&crate::sweep::tests::quad(
@@ -23,22 +22,18 @@ fn an_empty_to_empty_flight_still_sweeps_a_strip_of_resident_terrain() {
         a + Vec3::Y * 3.,
     ))
     .unwrap();
-    let tiles = TiledMesh::new(SIDE, BORDER, |p| {
-        if p.x >= 0. && p.z < 0. {
-            TileStatus::Ready(&wall)
-        } else {
-            TileStatus::Outside
-        }
-    });
+    // The wall belongs to x >= 0, z < 0. Its triangles must also live in
+    // the three neighboring tiles that have no geometry of their own.
+    let tiles = TiledMesh::new(SIDE, BORDER, |_| TileStatus::Ready(&wall));
     let small = BodySize {
         radius_m: 0.1,
         height_m: 0.6,
     };
-    let from = Vec3::new(-0.02, 1., -0.36);
-    let v = Vec3::new(4., 0., 4.);
+    let from = Vec3::new(0.24, 1., 0.35);
+    let v = Vec3::NEG_Z * 3.4;
     let reference = wall.step_in_air(from, v, 0., 0.1, small, LIMITS).unwrap();
     assert!(
-        reference.met_wall && reference.feet.x < 0.15,
+        reference.met_wall && reference.feet.z > 0.049,
         "{reference:?}"
     );
     assert_eq!(
@@ -87,9 +82,9 @@ fn the_unvisited_side_of_a_corner_does_not_close_the_route() {
 
 #[test]
 fn zero_time_and_stationary_ground_queries_preserve_single_mesh_semantics() {
-    let mesh = flat();
+    let mesh = SolidMesh::new(&strip(-5., 0., -1.1, 0.)).unwrap();
     let tiles = divided(&mesh, TileStatus::Outside);
-    let from = Vec3::new(-0.8, 0.12, 0.);
+    let from = Vec3::new(-1.8, 0.12, 0.);
     let landed = tiles.step(from, Vec2::ZERO, BODY, LIMITS);
     assert_eq!(landed, mesh.step(from, Vec2::ZERO, BODY, LIMITS));
     assert!(landed.feet.y.abs() < 0.001 && !landed.blocked);
@@ -119,7 +114,7 @@ fn divided<'a>(
 fn the_overlap_does_not_authorise_a_step_onto_unavailable_floor() {
     let mesh = flat();
     let start = Vec3::NEG_X * 0.8;
-    for absent in [TileStatus::Loading, TileStatus::Failed, TileStatus::Outside] {
+    for absent in [TileStatus::Loading, TileStatus::Failed] {
         let tiles = divided(&mesh, absent);
         // 1.5 units split into three pieces. Only the first is safe.
         let step = tiles.step(start, Vec2::X * 1.5, BODY, LIMITS);
@@ -299,21 +294,21 @@ fn loading_and_failed_tiles_stop_sideways_motion_but_let_a_jump_land() {
 
 #[test]
 fn known_empty_space_permits_a_fall_and_reentry_sweeps_the_arriving_mesh() {
-    let bank = SolidMesh::new(&strip(-5., 0., -0.1, 0.)).unwrap();
+    let bank = SolidMesh::new(&strip(-5., 0., -1.1, 0.)).unwrap();
     let tiles = divided(&bank, TileStatus::Outside);
-    let from = Vec3::new(-0.25, 1., 0.);
+    let from = Vec3::new(-1.25, 1., 0.);
     let fall = tiles
         .step_in_air(from, Vec3::X * 4., 10., 0.6, BODY, LIMITS)
         .unwrap();
-    assert!(fall.feet.distance(Vec3::new(2.15, -0.8, 0.)) < 0.001 && !fall.met_wall);
+    assert!(fall.feet.distance(Vec3::new(1.15, -0.8, 0.)) < 0.001 && !fall.met_wall);
     assert_eq!(fall.support, Support::Air);
-    let shore = SolidMesh::new(&strip(-0.4, -3., -0.4, 3.)).unwrap();
+    let shore = SolidMesh::new(&strip(-1.1, -3., -1.1, 3.)).unwrap();
     let tiles = divided(&shore, TileStatus::Outside);
     let back = tiles
-        .step_in_air(Vec3::X * 0.05, Vec3::NEG_X * 5., 0., 0.1, BODY, LIMITS)
+        .step_in_air(Vec3::X * 0.05, Vec3::NEG_X * 5., 0., 0.3, BODY, LIMITS)
         .unwrap();
     assert!(
-        back.met_wall && (back.feet.x + 0.1).abs() < 0.002,
+        back.met_wall && (back.feet.x + 0.8).abs() < 0.002,
         "{back:?}"
     );
 }
@@ -379,6 +374,123 @@ fn a_prone_body_needs_its_front_tile() {
     let fit = |east| Prone::<13>::fit(&divided(&mesh, east), Vec3::NEG_X * 0.5, Vec2::X, rules);
     assert!(fit(TileStatus::Loading).is_none());
     assert!(fit(TileStatus::Ready(&mesh)).is_some());
+}
+
+#[test]
+fn the_documented_minimum_border_survives_rounding() {
+    let mesh = flat();
+    for radius in [0.3, 0.6, 0.9] {
+        let body = BodySize {
+            radius_m: radius,
+            height_m: 2. * radius,
+        };
+        let border = radius + 0.2;
+        let tiles = TiledMesh::new(SIDE, border, |_| TileStatus::Ready(&mesh));
+        let step = tiles.step(Vec3::ZERO, Vec2::X * 0.05, body, LIMITS);
+        assert!(
+            !step.blocked && step.feet.x > 0.049,
+            "radius {radius}, border {border}, {step:?}"
+        );
+        assert!(
+            tiles
+                .step_in_air(Vec3::Y, Vec3::X, 0., 0.05, body, LIMITS)
+                .is_some()
+        );
+        // A genuine shortfall or a border swallowed by the radius must still fail.
+        let small = TiledMesh::new(SIDE, border - 0.001, |_| TileStatus::Ready(&mesh));
+        assert!(small.step(Vec3::ZERO, Vec2::X * 0.05, body, LIMITS).blocked);
+    }
+}
+
+#[test]
+fn invalid_grid_dimensions_do_not_reach_the_tile_lookup() {
+    for bad in [0., -1., f32::NAN, f32::INFINITY] {
+        for (side, border) in [(bad, BORDER), (SIDE, bad)] {
+            let tiles = TiledMesh::new(side, border, |_| panic!("invalid grid reached the loader"));
+            assert!(tiles.step(Vec3::ZERO, Vec2::X, BODY, LIMITS).blocked);
+            assert!(
+                tiles
+                    .step_in_air(Vec3::ZERO, Vec3::X, 0., 0.1, BODY, LIMITS)
+                    .is_none()
+            );
+            assert!(!tiles.is_clear(Vec3::ZERO, BODY));
+            assert!(tiles.floor(Vec3::ZERO, 1., 1.).is_none());
+        }
+    }
+}
+
+#[test]
+fn two_steep_faces_can_turn_a_vertical_fall_farther_than_one_border() {
+    let steep = 46_f32.to_radians().tan();
+    let slope = strip(-5., 5. * steep, 5., -5. * steep);
+    for (scale, border, dt) in [(1., 1., 0.059), (3., 2., 0.033)] {
+        let faces: Vec<_> = slope
+            .into_iter()
+            .chain(slope.map(|t| t.map(|p| p.zyx())))
+            .map(|t| t.map(|p| p * scale))
+            .collect();
+        let mesh = SolidMesh::new(&faces).unwrap();
+        let tiles = TiledMesh::new(SIDE * scale, border, |_| TileStatus::Ready(&mesh));
+        let body = BODY.scaled(scale);
+        let limits = LIMITS.scaled(scale);
+        let from = Vec3::Y * (0.133 * scale);
+        let v = Vec3::NEG_Y * (10. * scale);
+        let reference = mesh.step_in_air(from, v, 0., dt, body, limits).unwrap();
+        assert!(
+            reference.feet.xz().length() > border - body.radius_m,
+            "{scale} {reference:?}"
+        );
+        let result = tiles.step_in_air(from, v, 0., dt, body, limits);
+        assert!(result.is_some(), "{scale} {reference:?}, got {result:?}");
+        let flown = result.unwrap();
+        assert!(flown.met_wall && flown.support == Support::Air);
+        assert!(
+            flown.feet.distance(reference.feet) < 0.01 * scale,
+            "{flown:?} {reference:?}"
+        );
+    }
+}
+
+#[test]
+fn a_wall_slide_must_check_the_tiles_on_the_bent_path() {
+    let plane = 0.1 + BODY.radius_m * std::f32::consts::SQRT_2;
+    let a = Vec3::new(plane - 4., 0., -4.);
+    let b = Vec3::new(plane + 4., 0., 4.);
+    let wall = crate::sweep::tests::quad(a, b, b + Vec3::Y * 4., a + Vec3::Y * 4.);
+    let mesh = SolidMesh::new(&[level(), wall].concat()).unwrap();
+    let from = Vec3::new(-0.25, 0., -0.05);
+    let way = Vec2::X * 0.57;
+    let direct = mesh.step(from, way, BODY, LIMITS);
+    assert!(
+        direct.blocked && direct.feet.x > 0.15 && direct.feet.z > 0.05,
+        "{direct:?}"
+    );
+    // The body goes east first, then slides northeast. A line between the
+    // endpoints would instead cross the north tile and miss the east tile.
+    for missing_east in [true, false] {
+        let tiles = TiledMesh::new(SIDE, BORDER, |p| {
+            let east = p.x >= 0. && p.z < 0.;
+            let north = p.x < 0. && p.z >= 0.;
+            if (missing_east && east) || (!missing_east && north) {
+                TileStatus::Loading
+            } else {
+                TileStatus::Ready(&mesh)
+            }
+        });
+        let step = tiles.step(from, way, BODY, LIMITS);
+        assert_eq!(step.feet.x < 0., missing_east, "{step:?}");
+        let flight = tiles
+            .step_in_air(
+                from + Vec3::Y,
+                Vec3::X * (way.x * 60.),
+                0.,
+                1. / 60.,
+                BODY,
+                LIMITS,
+            )
+            .unwrap();
+        assert_eq!(flight.feet.x < 0., missing_east, "{flight:?}");
+    }
 }
 
 #[test]

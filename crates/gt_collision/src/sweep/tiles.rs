@@ -3,7 +3,7 @@
 use parry3d::glamx::Vec3Swizzles;
 use parry3d::math::{Vec2, Vec3};
 
-use super::{BodySize, CrawlSurface, Flown, SolidMesh, StepLimits, Stepped, Support, air};
+use super::{BodySize, CrawlSurface, Flown, Route, SolidMesh, StepLimits, Stepped, Support, air};
 
 #[cfg(test)]
 mod tests;
@@ -25,7 +25,9 @@ pub enum TileStatus<'a> {
     Loading,
     /// Authored terrain that could not be loaded.
     Failed,
-    /// Known empty space outside the authored terrain. A fall continues here.
+    /// Known empty space, including the full border around the tile.
+    /// Even a tile containing only border triangles must have a mesh.
+    /// A fall continues here.
     Outside,
 }
 
@@ -45,11 +47,14 @@ impl<'a> TileStatus<'a> {
 /// A view of a square grid of overlapping collision meshes, with no loading or allocation.
 /// Each query sees a stable set of tiles. The callback takes a world position, so a game
 /// can choose a replacement mesh inside a building. Both meshes must agree at the join.
+/// The grid checks cannot detect a narrow replacement region between sampled points.
 ///
 /// The grid lines are multiples of `side` on x and z. Bake the same triangles into every
 /// tile they reach, including a strip of width `border` **past** each edge. Use a single
 /// coordinate grid so that shared vertices have the same bits. Use the mesh's units
 /// throughout. For movement, allow the capsule radius plus at least 0.2 units of border.
+/// The height of the capsule must be at least its diameter, even for walking.
+/// Reserve [`TileStatus::Outside`] for tiles with no triangles in their border either.
 ///
 /// ```
 /// use gt_collision::{BodySize, SolidMesh, StepLimits, TileStatus, TiledMesh};
@@ -72,8 +77,53 @@ pub struct TiledMesh<F> {
     lookup: F,
 }
 
+#[derive(Clone, Copy)]
+enum Refusal {
+    Unavailable,
+    BeyondBorder,
+}
+
+/// Keep only the previous turn and the first reason a path was unsafe.
+/// A step can try several routes without storing their points.
+#[derive(Clone, Copy)]
+struct TileRoute<T> {
+    tiles: T,
+    start: Vec2,
+    reach_squared: f32,
+    last: Vec3,
+    airborne: bool,
+    result: Result<(), Refusal>,
+}
+
+impl<'a, F: Fn(Vec3) -> TileStatus<'a>> Route for TileRoute<&TiledMesh<F>> {
+    fn visit(&mut self, at: Vec3) {
+        if self.result.is_err() || self.last == at {
+            return;
+        }
+        let accepts = |tile: TileStatus| {
+            if self.airborne {
+                tile.known()
+            } else {
+                tile.mesh().is_some()
+            }
+        };
+        if at.xz().distance_squared(self.start) > self.reach_squared {
+            self.result = Err(Refusal::BeyondBorder);
+        } else if !accepts(self.tiles.tile(at))
+            || self
+                .tiles
+                .between(self.last, at)
+                .is_some_and(|tile| !accepts(tile))
+        {
+            self.result = Err(Refusal::Unavailable);
+        }
+        self.last = at;
+    }
+}
+
 impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
     /// `side` is the tile width before adding the border on each side.
+    /// Both lengths must be finite and positive. Movement requires `side` of at least 0.1.
     pub fn new(side: f32, border: f32, lookup: F) -> Self {
         Self {
             side,
@@ -83,7 +133,12 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
     }
 
     fn tile(&self, at: Vec3) -> TileStatus<'a> {
-        if at.is_finite() {
+        if at.is_finite()
+            && self.side.is_finite()
+            && self.side > 0.
+            && self.border.is_finite()
+            && self.border > 0.
+        {
             (self.lookup)(at)
         } else {
             TileStatus::Failed
@@ -97,8 +152,7 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
 
     /// Whether a resident mesh covers the whole body and leaves room for it.
     pub fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
-        self.border.is_finite()
-            && body.radius_m <= self.border
+        body.radius_m <= self.border
             && body.is_capsule()
             && self
                 .tile(feet)
@@ -107,12 +161,16 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
     }
 
     fn longest_piece(&self, body: BodySize) -> Option<f32> {
-        let travel = (self.border - body.radius_m - PROBE_MARGIN).min(self.side);
+        let travel = self.border - body.radius_m - PROBE_MARGIN;
+        // Compare lengths before subtracting. A radius of 0.3 and a border
+        // of 0.5 leave slightly less than 0.1 in f32 after two subtractions.
         (body.is_capsule()
             && self.side.is_finite()
+            && self.side >= MIN_TRAVEL
             && self.border.is_finite()
-            && travel >= MIN_TRAVEL)
-            .then_some(travel)
+            && self.border >= body.radius_m + (PROBE_MARGIN + MIN_TRAVEL)
+            && travel > 0.)
+            .then_some(travel.min(self.side))
     }
 
     /// One piece spans at most one grid line per axis. Crossing both at
@@ -149,17 +207,15 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
         Some(self.tile(mid))
     }
 
-    fn covered(
-        &self,
-        from: Vec3,
-        to: Vec3,
-        body: BodySize,
-        accepts: impl Fn(TileStatus<'a>) -> bool,
-    ) -> bool {
-        // Coming down beside a leaning wall can push the feet farther than requested.
-        from.xz().distance(to.xz()) <= self.border - body.radius_m
-            && accepts(self.tile(to))
-            && self.between(from, to).is_none_or(accepts)
+    fn route(&self, from: Vec3, body: BodySize, airborne: bool) -> TileRoute<&Self> {
+        TileRoute {
+            tiles: self,
+            start: from.xz(),
+            reach_squared: (self.border - body.radius_m).powi(2),
+            last: from,
+            airborne,
+            result: Ok(()),
+        }
     }
 
     /// Walk as in [`SolidMesh::step`]. Keep the last accepted feet and normal
@@ -192,8 +248,9 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
                 result.blocked = true;
                 break;
             };
-            let step = mesh.step(from, motion, body, limits);
-            if !self.covered(from, step.feet, body, |t| t.mesh().is_some()) {
+            let mut route = self.route(from, body, false);
+            let step = mesh.walk(from, motion, body, limits, &mut route);
+            if route.result.is_err() {
                 result.blocked = true;
                 break;
             }
@@ -211,7 +268,9 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
     /// Fly as in [`SolidMesh::step_in_air`], including the time left on landing.
     /// On reaching a loading or failed tile, retry that piece vertically and
     /// report a wall. A known void permits free fall. An unknown starting tile,
-    /// an unsafe vertical retry or more than 4096 pieces returns `None`.
+    /// an unsafe vertical retry or more than 4096 attempts returns `None`.
+    /// Wait for a pending read or recover at a known safe pose. Subdivide long
+    /// frames before retrying. Do not retry the same invalid inputs indefinitely.
     pub fn step_in_air(
         &self,
         mut feet: Vec3,
@@ -226,6 +285,7 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
         }
         let longest = self.longest_piece(body)?;
         let mut left = seconds;
+        let mut max_dt = seconds;
         let (mut met_wall, mut met_roof) = (false, false);
         for _ in 0..MAX_PIECES {
             // A steep face can turn the speed of the fall into horizontal speed.
@@ -234,15 +294,30 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
             if pieces > MAX_PIECES as f32 {
                 return None;
             }
-            let dt = left / pieces;
+            let dt = (left / pieces).min(max_dt);
+            if left > 0. && left - dt == left {
+                return None;
+            }
             let fly = |v| self.air_piece(feet, v, gravity, dt, body, limits);
-            let flown = fly(velocity).or_else(|| {
-                met_wall = true;
-                fly(Vec3::Y * velocity.y)
-            })?;
+            let mut tried = fly(velocity);
+            if matches!(tried, Err(Refusal::Unavailable)) {
+                tried = fly(Vec3::Y * velocity.y);
+                met_wall |= tried.is_ok();
+            }
+            let flown = match tried {
+                Ok(flown) => flown,
+                // Several steep faces can add more level speed than one.
+                // Retry from the same pose without spending any flight time.
+                Err(Refusal::BeyondBorder) => {
+                    max_dt = 0.5 * dt;
+                    continue;
+                }
+                Err(Refusal::Unavailable) => return None,
+            };
             met_wall |= flown.met_wall;
             met_roof |= flown.met_roof;
-            left = if pieces > 1. { left - dt } else { 0. };
+            left -= dt;
+            max_dt = left;
             if left <= 0. || matches!(flown.support, Support::Floor { .. }) {
                 return Some(Flown {
                     met_wall,
@@ -264,10 +339,10 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
         seconds: f32,
         body: BodySize,
         limits: StepLimits,
-    ) -> Option<Flown> {
+    ) -> Result<Flown, Refusal> {
         let mesh = match self.tile(feet) {
             TileStatus::Ready(mesh) => mesh,
-            TileStatus::Loading | TileStatus::Failed => return None,
+            TileStatus::Loading | TileStatus::Failed => return Err(Refusal::Unavailable),
             TileStatus::Outside => {
                 let change = Vec3::NEG_Y * gravity * seconds;
                 let end = feet + (velocity + 0.5 * change) * seconds;
@@ -279,23 +354,18 @@ impl<'a, F: Fn(Vec3) -> TileStatus<'a>> TiledMesh<F> {
                 };
                 match destination {
                     TileStatus::Ready(mesh) => mesh,
-                    TileStatus::Loading | TileStatus::Failed => return None,
+                    TileStatus::Loading | TileStatus::Failed => return Err(Refusal::Unavailable),
                     TileStatus::Outside => {
-                        return Some(Flown {
-                            feet: end,
-                            velocity: velocity + change,
-                            support: Support::Air,
-                            met_wall: false,
-                            met_roof: false,
-                            seconds_left: 0.,
-                        });
+                        return Ok(Flown::in_the_air(end, velocity + change));
                     }
                 }
             }
         };
-        let flown = mesh.step_in_air(feet, velocity, gravity, seconds, body, limits)?;
-        self.covered(feet, flown.feet, body, TileStatus::known)
-            .then_some(flown)
+        let mut route = self.route(feet, body, true);
+        let start = Flown::in_the_air(feet, velocity);
+        let flown = mesh.fly(start, gravity, seconds, body, limits, &mut route);
+        route.result?;
+        Ok(flown)
     }
 }
 

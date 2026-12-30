@@ -6,7 +6,7 @@ use parry3d::math::Vec3;
 use parry3d::query::PointQuery;
 use parry3d::shape::Capsule;
 
-use super::{BodySize, GAP, LEAVING, SKIN_M, SolidMesh, StepLimits};
+use super::{BodySize, GAP, LEAVING, Route, SKIN_M, SolidMesh, StepLimits};
 
 /// The longest a piece of a step in the air lasts, so that the arc is followed closely however
 /// long the caller's step is.
@@ -64,7 +64,7 @@ pub struct Flown {
 }
 
 impl Flown {
-    fn in_the_air(feet: Vec3, velocity: Vec3) -> Self {
+    pub(super) fn in_the_air(feet: Vec3, velocity: Vec3) -> Self {
         Self {
             feet,
             velocity,
@@ -267,21 +267,35 @@ impl SolidMesh {
         if !valid_flight(feet, velocity, gravity, seconds, body, limits) {
             return None;
         }
+        let start = Flown::in_the_air(feet, velocity);
+        Some(self.fly(start, gravity, seconds, body, limits, &mut ()))
+    }
+
+    /// Integrate one validated flight, preserving the turns made along faces.
+    pub(super) fn fly(
+        &self,
+        mut flown: Flown,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+        route: &mut impl Route,
+    ) -> Flown {
         if seconds == 0.0 {
-            return Some(Flown::in_the_air(feet, velocity));
+            return flown;
         }
         let pieces = (seconds / PIECE_S).ceil() as u32;
         let piece_s = seconds / pieces as f32;
         let capsule = body.capsule();
-        let mut flown = Flown::in_the_air(feet, velocity);
         for piece in 0..pieces {
-            self.fly_piece(&mut flown, gravity, piece_s, &capsule, limits);
+            self.fly_piece(&mut flown, gravity, piece_s, &capsule, limits, route);
+            route.visit(flown.feet);
             if matches!(flown.support, Support::Floor { .. }) {
                 flown.seconds_left += piece_s * (pieces - 1 - piece) as f32;
                 break;
             }
         }
-        Some(flown)
+        flown
     }
 
     fn fly_piece(
@@ -291,13 +305,14 @@ impl SolidMesh {
         seconds: f32,
         capsule: &Capsule,
         limits: StepLimits,
+        route: &mut impl Route,
     ) {
         let pull = Vec3::NEG_Y * gravity;
         // The exact arc under gravity, so that its height does not depend on the step.
         let way = (flown.velocity + pull * (0.5 * seconds)) * seconds;
         flown.velocity += pull * seconds;
         flown.support = Support::Air;
-        let glide = self.glide(flown, way, capsule, limits);
+        let glide = self.glide(flown, way, capsule, limits, route);
         if glide.used_all_turns()
             && flown.velocity.y <= 0.0
             && let Some(normal) = self.floor_to_hang_over(flown.feet, limits)
@@ -314,7 +329,14 @@ impl SolidMesh {
     }
 
     /// Carries a body along `way`, turned along the faces it meets, until it comes down.
-    fn glide(&self, flown: &mut Flown, way: Vec3, capsule: &Capsule, limits: StepLimits) -> Glide {
+    fn glide(
+        &self,
+        flown: &mut Flown,
+        way: Vec3,
+        capsule: &Capsule,
+        limits: StepLimits,
+        route: &mut impl Route,
+    ) -> Glide {
         let mut glide = Glide {
             faces: Faces::default(),
             way,
@@ -339,6 +361,7 @@ impl SolidMesh {
                     flown.met_wall |= face == Face::Steep;
                     flown.met_roof |= face == Face::Roof;
                     flown.feet = met.short;
+                    route.visit(met.short);
                     glide.unflown *= met.left.length() / length;
                     glide.way = glide.faces.turn(face, met.left, met.normal);
                     let turned = glide.faces.turn(face, flown.velocity, met.normal);
@@ -410,7 +433,7 @@ impl SolidMesh {
     /// Whether faces that lean against each other leave a body no way down.
     fn is_held(&self, feet: Vec3, capsule: &Capsule, limits: StepLimits) -> bool {
         let mut tried = Flown::in_the_air(feet, Vec3::ZERO);
-        let probe = self.glide(&mut tried, Vec3::NEG_Y * PROBE_M, capsule, limits);
+        let probe = self.glide(&mut tried, Vec3::NEG_Y * PROBE_M, capsule, limits, &mut ());
         tried.support == Support::Air
             && probe.faces.oppose_each_other()
             && probe.way.y >= -LEVEL_SHARE * PROBE_M
@@ -1065,7 +1088,7 @@ mod tests {
 
     fn assert_uses_all_turns(mesh: &SolidMesh, feet: Vec3, way: Vec3, body: BodySize) {
         let mut flown = Flown::in_the_air(feet, way / DT);
-        let glide = mesh.glide(&mut flown, way, &body.capsule(), LIMITS);
+        let glide = mesh.glide(&mut flown, way, &body.capsule(), LIMITS, &mut ());
         assert_eq!(glide.faces.count, TURNS, "{flown:?}");
     }
 

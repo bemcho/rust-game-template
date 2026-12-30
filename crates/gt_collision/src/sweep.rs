@@ -144,6 +144,16 @@ pub struct Stepped {
     pub blocked: bool,
 }
 
+/// Follow the accepted path around corners. A tiled sweep checks each turn
+/// against the available meshes. A single mesh needs no bookkeeping.
+trait Route: Copy {
+    fn visit(&mut self, at: Vec3);
+}
+
+impl Route for () {
+    fn visit(&mut self, _: Vec3) {}
+}
+
 /// Why a body cannot come down where it is.
 enum Refusal {
     NoFooting,
@@ -246,6 +256,17 @@ impl SolidMesh {
     /// Moves a standing body level by `along` on (x, z) and sets its feet on the floor it reaches.
     /// Numbers that are not finite leave it where it is, `blocked`.
     pub fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        self.walk(feet, along, body, limits, &mut ())
+    }
+
+    fn walk(
+        &self,
+        feet: Vec3,
+        along: Vec2,
+        body: BodySize,
+        limits: StepLimits,
+        route: &mut impl Route,
+    ) -> Stepped {
         let mut result = Stepped {
             feet,
             ground_normal: self
@@ -262,7 +283,7 @@ impl SolidMesh {
         let pieces = (pieces as u32).max(1);
         let motion = Vec3::new(along.x, 0.0, along.y) / pieces as f32;
         for _ in 0..pieces {
-            let Some(piece) = self.piece(result.feet, motion, body, limits) else {
+            let Some(piece) = self.piece(result.feet, motion, body, limits, route) else {
                 result.blocked = true;
                 break;
             };
@@ -278,30 +299,35 @@ impl SolidMesh {
 
     /// One short piece of a step: over what can be stepped on, or lower where the head has no
     /// room for that, or along the floor. The way that leads farthest is taken.
-    fn piece(
+    fn piece<R: Route>(
         &self,
         feet: Vec3,
         motion: Vec3,
         body: BodySize,
         limits: StepLimits,
+        route: &mut R,
     ) -> Option<Stepped> {
         let off_the_floor = self.rise_off_the_floor(feet, body, limits);
-        let mut farthest: Option<(f32, Stepped)> = None;
+        let mut farthest: Option<(f32, Stepped, R)> = None;
         for up in [limits.up_m, 0.5 * limits.up_m, off_the_floor] {
-            let Some(tried) = self.piece_raised_by(up, feet, motion, body, limits) else {
+            // A discarded attempt must not reject the winning route.
+            let mut trial = *route;
+            let Some(tried) = self.piece_raised_by(up, feet, motion, body, limits, &mut trial)
+            else {
                 continue;
             };
             let gained = (tried.feet - feet).dot(motion);
-            if farthest.is_none_or(|(most, _)| gained > most) {
-                farthest = Some((gained, tried));
+            if farthest.is_none_or(|(most, ..)| gained > most) {
+                farthest = Some((gained, tried, trial));
             }
             if !tried.blocked {
                 break;
             }
         }
-        farthest
-            .filter(|(gained, _)| *gained >= 0.0)
-            .map(|(_, stepped)| stepped)
+        let (_, stepped, trial) = farthest.filter(|(gained, ..)| *gained >= 0.0)?;
+        *route = trial;
+        route.visit(stepped.feet);
+        Some(stepped)
     }
 
     fn piece_raised_by(
@@ -311,10 +337,11 @@ impl SolidMesh {
         motion: Vec3,
         body: BodySize,
         limits: StepLimits,
+        route: &mut impl Route,
     ) -> Option<Stepped> {
         let capsule = body.capsule();
         let raised = self.raise(feet, &capsule, up);
-        let (across, blocked) = self.slide(raised, motion, &capsule);
+        let (across, blocked) = self.slide(raised, motion, &capsule, route);
         let (landing, pushed) = match self.land(across, feet.y, &capsule, limits) {
             Ok(landing) => (landing, false),
             Err(Refusal::NoFooting) => return None,
@@ -322,8 +349,15 @@ impl SolidMesh {
                 feet: held,
                 way_out,
             }) => {
-                let landing =
-                    self.land_beside_the_wall(across, held, way_out, feet.y, &capsule, limits)?;
+                route.visit(across);
+                let landing = self.land_beside_the_wall(
+                    across,
+                    (held, way_out),
+                    feet.y,
+                    &capsule,
+                    limits,
+                    route,
+                )?;
                 (landing, true)
             }
         };
@@ -340,18 +374,22 @@ impl SolidMesh {
     fn land_beside_the_wall(
         &self,
         raised: Vec3,
-        held: Vec3,
-        way_out: Vec3,
+        (held, way_out): (Vec3, Vec3),
         start_y: f32,
         capsule: &Capsule,
         limits: StepLimits,
+        route: &mut impl Route,
     ) -> Option<Landing> {
         (1..=WAYS_ASIDE).rev().find_map(|part| {
             let aside = way_out * (f32::from(part) / f32::from(WAYS_ASIDE));
-            let (beside, _) = self.slide(raised, aside, capsule);
+            let mut trial = *route;
+            let (beside, _) = self.slide(raised, aside, capsule, &mut trial);
             let landing = self.land(beside, start_y, capsule, limits).ok()?;
             let came_down = held.y - landing.feet.y;
-            (aside.length() <= came_down + SKIN_M).then_some(landing)
+            (aside.length() <= came_down + SKIN_M).then(|| {
+                *route = trial;
+                landing
+            })
         })
     }
 
@@ -375,7 +413,13 @@ impl SolidMesh {
 
     /// Moves a raised body level by `motion`, along the walls it meets and half a millimetre
     /// off them.
-    fn slide(&self, mut at: Vec3, mut motion: Vec3, capsule: &Capsule) -> (Vec3, bool) {
+    fn slide(
+        &self,
+        mut at: Vec3,
+        mut motion: Vec3,
+        capsule: &Capsule,
+        route: &mut impl Route,
+    ) -> (Vec3, bool) {
         let mut blocked = false;
         for _ in 0..4 {
             let Some(way) = motion.try_normalize() else {
@@ -401,6 +445,7 @@ impl SolidMesh {
             };
             let covered = (ahead * hit.time_of_impact).clamp_length_max(motion.length());
             at += covered + out * GAP;
+            route.visit(at);
             motion -= covered;
             motion -= out * motion.dot(out);
             if motion.length_squared() < GAP * GAP {
