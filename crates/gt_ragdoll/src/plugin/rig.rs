@@ -15,6 +15,8 @@ pub(super) struct Pose {
 
 pub(super) struct Body {
     pub(super) entity: Entity,
+    /// Local bind rotation in the physical parent's frame, filled by build_joints.
+    pub(super) bind_from_parent: Quat,
     pub(super) center: Vec3,
     pub(super) scale: f32,
     pub(super) previous: Pose,
@@ -361,6 +363,7 @@ impl Ragdoll {
             let pose = Pose { position, rotation };
             self.bodies.push(Body {
                 entity,
+                bind_from_parent: Quat::IDENTITY,
                 center,
                 scale: pose_scale,
                 previous: pose,
@@ -400,6 +403,18 @@ impl Ragdoll {
                 self.rules.joint_damping,
             );
             self.joints.push(id);
+            // Use the authored local rotation without a round trip through two
+            // world transforms. A joint spanning skipped bones needs the full basis.
+            let (bone, bind) = self.bind[part.bone];
+            let above = self.bind[self.body.parts[parent_index].bone].0;
+            self.bodies[index].bind_from_parent = if world
+                .get::<ChildOf>(bone)
+                .is_some_and(|p| p.parent() == above)
+            {
+                bind.rotation
+            } else {
+                basis1
+            };
         }
     }
 
