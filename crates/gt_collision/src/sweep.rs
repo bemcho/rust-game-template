@@ -5,6 +5,7 @@ mod air;
 mod over;
 mod prone;
 mod room;
+mod tiles;
 
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::fmt;
@@ -16,6 +17,7 @@ use parry3d::shape::{Ball, Capsule, Shape, TriMesh};
 pub use air::{Flown, Support};
 pub use over::{Over, OverLimits};
 pub use prone::{CrawlRules, CrawlSurface, Prone};
+pub use tiles::{TileStatus, TiledMesh};
 
 /// Leave half a millimetre at a wall so a cast along it can start clear.
 const GAP: f32 = 0.0005;
@@ -92,6 +94,10 @@ impl BodySize {
 
     fn is_finite(self) -> bool {
         self.radius_m.is_finite() && self.height_m.is_finite()
+    }
+
+    fn is_capsule(self) -> bool {
+        self.is_finite() && self.radius_m > 0.0 && self.height_m >= 2.0 * self.radius_m
     }
 
     fn capsule(self) -> Capsule {

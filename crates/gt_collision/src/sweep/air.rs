@@ -217,6 +217,25 @@ struct Met {
     normal: Vec3,
 }
 
+/// Validate before splitting a flight. Even a piece over empty space
+/// must obey the same limits as one over a mesh.
+pub(super) fn valid_flight(
+    feet: Vec3,
+    velocity: Vec3,
+    gravity: f32,
+    seconds: f32,
+    body: BodySize,
+    limits: StepLimits,
+) -> bool {
+    feet.is_finite()
+        && velocity.is_finite()
+        && gravity.is_finite()
+        && body.is_capsule()
+        && limits.is_finite()
+        && limits.steepest_rad >= GENTLEST_LIMIT_RAD
+        && (0.0..=LONGEST_STEP_S).contains(&seconds)
+}
+
 impl SolidMesh {
     /// Moves a standing body through `seconds` in the air: `velocity` carries it and `gravity`,
     /// downward, pulls it. It moves along walls and loses only the speed into them, a roof ends
@@ -245,15 +264,7 @@ impl SolidMesh {
         body: BodySize,
         limits: StepLimits,
     ) -> Option<Flown> {
-        let finite = feet.is_finite()
-            && velocity.is_finite()
-            && gravity.is_finite()
-            && body.is_finite()
-            && limits.is_finite();
-        let capsule_shaped = body.radius_m > 0.0 && body.height_m >= 2.0 * body.radius_m;
-        let slopes_fit = limits.steepest_rad >= GENTLEST_LIMIT_RAD;
-        let time_fits = (0.0..=LONGEST_STEP_S).contains(&seconds);
-        if !(finite && capsule_shaped && slopes_fit && time_fits) {
+        if !valid_flight(feet, velocity, gravity, seconds, body, limits) {
             return None;
         }
         if seconds == 0.0 {

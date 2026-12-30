@@ -803,6 +803,7 @@ faster per query, and the two can differ in the last bit on the same function
 | Walker (no plugin) | Component `Walker`, `WalkerRules`, `WalkIntent`, `WalkLimits`, `Surroundings`; the game calls `Walker::step` once a frame. Also `Walked`, `Roll`, `RollRules`, `RollDirection`, `KeyState`, `Posture`, `Gait`, `WalkAction`, `JumpPose`, `Walker::hold`; `WalkerRules::scaled`, `RollClock`, `RollStep` |
 | Triangles (feature `sweep`, off by default) | `SolidMesh` (`new`, `floor`, `is_clear`, `step`, `step_in_air`, `over`, `ball_way`), `SolidMeshError`, `BodySize`, `StepLimits` and `OverLimits` (`scaled`), `Stepped`, `Flown`, `Support`, `Over` |
 | Crawling on triangles (feature `sweep`) | `Prone<N>` (`fit`, `crawl`, `middle`, `posts`, `ends`, `pitch_and_lift`), `CrawlRules::scaled`, `CrawlSurface` |
+| Streamed triangles (feature `sweep`) | `TiledMesh::new(side, border, lookup)` (`floor`, `is_clear`, `step`, `step_in_air`, also a `CrawlSurface`), `TileStatus`, `SolidMesh::ball_way_among` |
 
 The optional `sweep` feature adds `parry3d` and needs no plugin. Build a
 `SolidMesh` once from two-sided triangles in the game's units, metres unless it
@@ -813,6 +814,33 @@ It sweeps an upright capsule in pieces of at most half its radius, slides
 along walls and stops before a drop or a slope beyond `StepLimits`. For a
 camera, `ball_way` gives the clear fraction of the way from one point to
 another, up to 1.
+
+**Streaming collision tiles.** For a square grid on (x, z), build one
+`SolidMesh` per loaded tile in the same world coordinates. Include all
+triangles within `border` units of the tile, including the corners. Quantize
+shared vertices on a common grid. The grid lines fall at multiples of
+`side` from zero. For example, with 32-unit tiles and a 2-unit border,
+a capsule of radius 0.9 can travel 1 unit in a piece. The extra 0.1 is
+for casts and tread probes. Leave at least 0.1 units of travel.
+
+Borrow the meshes for a frame with `TiledMesh::new(side, border, lookup)`.
+For each world position return `TileStatus::Ready(&mesh)`, `Loading` or
+`Failed`. Use `Outside` only for known empty space. A failed replacement
+can keep returning the old mesh until the game retires it. Swap tiles
+between queries. The caller owns the loader, retry order and retention.
+
+Use the same inputs as for a single mesh. Keep the accepted feet even on
+a blocked walk. A jump toward unavailable terrain loses its horizontal
+speed but continues vertically if safe. A fall continues in empty space.
+Keep the last safe state on `None` and use the landing's `seconds_left`
+as below. Break very long trips into frames. Movement refuses requests
+over 4096 pieces, and flight accepts at most one second per call.
+
+For the camera, pass the resident meshes that can obstruct the view to
+`SolidMesh::ball_way_among(meshes, from, to, radius)`. It returns the first
+hit even if two tiles contain the same wall. Split the sight line where
+a room replaces the exterior and supply only the applicable meshes for
+each part. Only the supplied meshes obstruct a camera.
 
 **Crawling on triangles.** Fit a row of short upright capsules along the body
 with `Prone::<13>::fit(&mesh, feet, forward, rules)`. The middle stays at the

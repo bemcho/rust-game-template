@@ -1,0 +1,433 @@
+use super::*;
+use crate::sweep::{
+    CrawlRules, Prone,
+    tests::{BODY, LIMITS, level, strip},
+};
+
+const SIDE: f32 = 8.;
+const BORDER: f32 = 1.;
+
+fn flat() -> SolidMesh {
+    SolidMesh::new(&level()).unwrap()
+}
+
+#[test]
+fn an_empty_to_empty_flight_still_sweeps_a_strip_of_resident_terrain() {
+    // The path clips the southeast corner of a tile. Both endpoints are in air.
+    let a = Vec3::new(0.24, 0., -0.5);
+    let b = Vec3::new(0.24, 0., -0.05);
+    let wall = SolidMesh::new(&crate::sweep::tests::quad(
+        a,
+        b,
+        b + Vec3::Y * 3.,
+        a + Vec3::Y * 3.,
+    ))
+    .unwrap();
+    let tiles = TiledMesh::new(SIDE, BORDER, |p| {
+        if p.x >= 0. && p.z < 0. {
+            TileStatus::Ready(&wall)
+        } else {
+            TileStatus::Outside
+        }
+    });
+    let small = BodySize {
+        radius_m: 0.1,
+        height_m: 0.6,
+    };
+    let from = Vec3::new(-0.02, 1., -0.36);
+    let v = Vec3::new(4., 0., 4.);
+    let reference = wall.step_in_air(from, v, 0., 0.1, small, LIMITS).unwrap();
+    assert!(
+        reference.met_wall && reference.feet.x < 0.15,
+        "{reference:?}"
+    );
+    assert_eq!(
+        tiles.step_in_air(from, v, 0., 0.1, small, LIMITS),
+        Some(reference)
+    );
+}
+
+#[test]
+fn a_short_visit_to_a_missing_tile_must_not_round_onto_the_far_side() {
+    // The true midpoint in this cell rounds to the exact grid corner in f32.
+    let edge = 1024_f32;
+    let a = edge - 0.125;
+    let from = Vec3::new(a, 1., a.next_down());
+    let to = Vec3::new(edge + 0.125, 1., edge + 0.125);
+    let tiles = TiledMesh::new(SIDE, BORDER, |p| {
+        if p.x >= edge && p.z < edge {
+            TileStatus::Loading
+        } else {
+            TileStatus::Outside
+        }
+    });
+    let flight = tiles
+        .step_in_air(from, (to - from) * 60., 0., 1. / 60., BODY, LIMITS)
+        .unwrap();
+    assert!(flight.met_wall && flight.feet == from, "{flight:?}");
+}
+
+#[test]
+fn the_unvisited_side_of_a_corner_does_not_close_the_route() {
+    let mesh = flat();
+    let tiles = TiledMesh::new(SIDE, BORDER, |p| {
+        if p.x < 0. && p.z >= 0. {
+            TileStatus::Failed
+        } else {
+            TileStatus::Ready(&mesh)
+        }
+    });
+    let from = Vec3::new(-0.05, 0., -0.3);
+    let step = tiles.step(from, Vec2::splat(0.4), BODY, LIMITS);
+    assert!(
+        !step.blocked && step.feet.x > 0.3 && step.feet.z > 0.09,
+        "{step:?}"
+    );
+}
+
+#[test]
+fn zero_time_and_stationary_ground_queries_preserve_single_mesh_semantics() {
+    let mesh = flat();
+    let tiles = divided(&mesh, TileStatus::Outside);
+    let from = Vec3::new(-0.8, 0.12, 0.);
+    let landed = tiles.step(from, Vec2::ZERO, BODY, LIMITS);
+    assert_eq!(landed, mesh.step(from, Vec2::ZERO, BODY, LIMITS));
+    assert!(landed.feet.y.abs() < 0.001 && !landed.blocked);
+    for p in [from, -from] {
+        let v = Vec3::new(3., -4., 0.);
+        assert_eq!(
+            tiles.step_in_air(p, v, 10., 0., BODY, LIMITS),
+            mesh.step_in_air(p, v, 10., 0., BODY, LIMITS)
+        );
+    }
+}
+
+fn divided<'a>(
+    west: &'a SolidMesh,
+    east: TileStatus<'a>,
+) -> TiledMesh<impl Fn(Vec3) -> TileStatus<'a>> {
+    TiledMesh::new(SIDE, BORDER, move |p| {
+        if p.x < 0. {
+            TileStatus::Ready(west)
+        } else {
+            east
+        }
+    })
+}
+
+#[test]
+fn the_overlap_does_not_authorise_a_step_onto_unavailable_floor() {
+    let mesh = flat();
+    let start = Vec3::NEG_X * 0.8;
+    for absent in [TileStatus::Loading, TileStatus::Failed, TileStatus::Outside] {
+        let tiles = divided(&mesh, absent);
+        // 1.5 units split into three pieces. Only the first is safe.
+        let step = tiles.step(start, Vec2::X * 1.5, BODY, LIMITS);
+        assert!(
+            step.blocked && (step.feet.x + 0.3).abs() < 0.001,
+            "{step:?}"
+        );
+        assert_eq!(step.ground_normal, Vec3::Y);
+        assert!(tiles.is_clear(step.feet, BODY));
+        assert!(!tiles.is_clear(Vec3::ZERO, BODY));
+        assert_eq!(tiles.floor(Vec3::ZERO, 1., 1.), None);
+        let back = tiles.step(step.feet, -Vec2::X, BODY, LIMITS);
+        assert!(!back.blocked && back.feet.x < -1.);
+    }
+    let loaded = divided(&mesh, TileStatus::Ready(&mesh));
+    assert!(!loaded.step(start, Vec2::X * 1.5, BODY, LIMITS).blocked);
+}
+
+#[test]
+fn a_long_step_hits_a_wall_beyond_the_first_tiles_overlap() {
+    let west = SolidMesh::new(&strip(-5., 0., BORDER, 0.)).unwrap();
+    let east =
+        SolidMesh::new(&[strip(-BORDER, 0., 5., 0.), strip(2., 0., 2., 3.)].concat()).unwrap();
+    let whole = SolidMesh::new(&[level(), strip(2., 0., 2., 3.)].concat()).unwrap();
+    let tiles = divided(&west, TileStatus::Ready(&east));
+    let from = Vec3::NEG_X * 1.6;
+    let along = Vec2::X * 5.;
+    let step = tiles.step(from, along, BODY, LIMITS);
+    let reference = whole.step(from, along, BODY, LIMITS);
+    assert!(step.blocked && reference.blocked);
+    assert!(
+        step.feet.distance(reference.feet) < 0.002,
+        "{step:?} {reference:?}"
+    );
+    assert!(tiles.is_clear(step.feet, BODY));
+}
+
+#[test]
+fn slope_and_normal_agree_in_both_directions_at_two_scales() {
+    for scale in [1., 3.] {
+        let slope = |lo: f32, hi: f32| {
+            SolidMesh::new(&strip(
+                lo * scale,
+                0.25 * lo * scale,
+                hi * scale,
+                0.25 * hi * scale,
+            ))
+            .unwrap()
+        };
+        let (west, east, whole) = (slope(-5., 1.), slope(-1., 5.), slope(-5., 5.));
+        let tiles = TiledMesh::new(SIDE * scale, BORDER * scale, |p| {
+            TileStatus::Ready(if p.x < 0. { &west } else { &east })
+        });
+        for sign in [1., -1.] {
+            let from = Vec3::new(-1., -0.25, 0.) * (sign * scale);
+            let way = Vec2::X * (2. * sign * scale);
+            let (body, limits) = (BODY.scaled(scale), LIMITS.scaled(scale));
+            let step = tiles.step(from, way, body, limits);
+            let reference = whole.step(from, way, body, limits);
+            assert!(
+                !step.blocked && step.feet.distance(reference.feet) < 0.002 * scale,
+                "{step:?} {reference:?}"
+            );
+            assert!(step.ground_normal.distance(reference.ground_normal) < 0.001);
+        }
+    }
+}
+
+#[test]
+fn a_jump_keeps_its_landing_time_and_wall_and_roof_contacts() {
+    let ceiling = strip(-3., 2.2, 0., 2.2);
+    let wall = strip(1.5, 0., 1.5, 3.);
+    let west = SolidMesh::new(&[strip(-5., 0., BORDER, 0.), ceiling].concat()).unwrap();
+    let east = SolidMesh::new(&[strip(-BORDER, 0., 5., 0.), ceiling, wall].concat()).unwrap();
+    let whole = SolidMesh::new(&[level(), ceiling, wall].concat()).unwrap();
+    let tiles = divided(&west, TileStatus::Ready(&east));
+    let same_clock = divided(&whole, TileStatus::Ready(&whole));
+    for rate in [1, 4, 20, 60, 144] {
+        let dt = 1. / rate as f32;
+        let mut a = (Vec3::new(-1.5, 0., 0.), Vec3::new(9., 6., 0.));
+        let mut b = a;
+        let (mut roof, mut wall, mut landed) = (false, false, false);
+        for _ in 0..rate {
+            let tiled = tiles.step_in_air(a.0, a.1, 10., dt, BODY, LIMITS).unwrap();
+            let uncut = same_clock
+                .step_in_air(a.0, a.1, 10., dt, BODY, LIMITS)
+                .unwrap();
+            let single = whole.step_in_air(b.0, b.1, 10., dt, BODY, LIMITS).unwrap();
+            // Same intervals, different triangles in each tree.
+            assert!(
+                tiled.feet.distance(uncut.feet) < 0.002,
+                "{tiled:?} {uncut:?}"
+            );
+            assert!((tiled.seconds_left - uncut.seconds_left).abs() < 0.001);
+            assert_eq!(tiled.met_roof, single.met_roof);
+            assert_eq!(tiled.met_wall, single.met_wall);
+            // A roof cancels ascent in the solver interval that hits it.
+            // Reslicing the frame can shift the start of descent by one
+            // such interval. This only affects height and landing time.
+            let tick = 1. / 60.;
+            let descending = tiled.velocity.y.min(single.velocity.y).min(0.).abs();
+            assert!(
+                tiled.feet.xz().distance(single.feet.xz()) < 0.002
+                    && (tiled.feet.y - single.feet.y).abs() < 0.002 + descending * tick
+                    && (tiled.velocity.y - single.velocity.y).abs() < 0.001 + 10. * tick,
+                "{rate} Hz {tiled:?} {single:?}"
+            );
+            roof |= tiled.met_roof;
+            wall |= tiled.met_wall;
+            if matches!(tiled.support, Support::Floor { .. }) {
+                assert!(matches!(single.support, Support::Floor { .. }));
+                assert!(
+                    (tiled.seconds_left - single.seconds_left).abs() < tick,
+                    "{tiled:?} {single:?}"
+                );
+                landed = true;
+                break;
+            }
+            a = (tiled.feet, tiled.velocity);
+            b = (single.feet, single.velocity);
+        }
+        assert!(
+            landed && roof && wall,
+            "{rate} Hz landed {landed}, roof {roof}, wall {wall}"
+        );
+    }
+}
+
+#[test]
+fn a_fast_fall_across_several_tiles_returns_the_unspent_frame() {
+    let tiles: Vec<_> = (-3..=3)
+        .map(|column| {
+            let left = column as f32 * 2.;
+            SolidMesh::new(&strip(left - BORDER, 0., left + 2. + BORDER, 0.)).unwrap()
+        })
+        .collect();
+    let grid = TiledMesh::new(2., BORDER, |p| {
+        let i = (p.x / 2.).floor() as i32;
+        TileStatus::Ready(&tiles[(i + 3) as usize])
+    });
+    let whole = SolidMesh::new(&strip(-7., 0., 9., 0.)).unwrap();
+    let from = Vec3::new(-4.5, 1.25, 0.);
+    let v = Vec3::X * 17.;
+    let tiled = grid.step_in_air(from, v, 10., 0.75, BODY, LIMITS).unwrap();
+    let single = whole.step_in_air(from, v, 10., 0.75, BODY, LIMITS).unwrap();
+    assert!(matches!(tiled.support, Support::Floor { .. }));
+    assert!(
+        tiled.feet.distance(single.feet) < 0.002,
+        "{tiled:?} {single:?}"
+    );
+    assert!(tiled.velocity.distance(single.velocity) < 0.001);
+    assert!((tiled.seconds_left - 0.25).abs() < 0.001);
+    assert!((tiled.seconds_left - single.seconds_left).abs() < 0.001);
+}
+
+#[test]
+fn loading_and_failed_tiles_stop_sideways_motion_but_let_a_jump_land() {
+    let mesh = flat();
+    for missing in [TileStatus::Loading, TileStatus::Failed] {
+        let tiles = divided(&mesh, missing);
+        assert_eq!(
+            tiles.step_in_air(Vec3::ZERO, Vec3::NEG_X, 10., 0.1, BODY, LIMITS),
+            None
+        );
+        let start = Vec3::new(-0.02, 0.8, 0.);
+        let down = tiles
+            .step_in_air(start, Vec3::new(5., -1., 0.), 10., 0.5, BODY, LIMITS)
+            .unwrap();
+        assert_eq!(down.feet.x, start.x);
+        assert!(
+            matches!(down.support, Support::Floor { .. }) && down.met_wall && !down.met_roof,
+            "{down:?}"
+        );
+        assert!(down.seconds_left > 0.15 && down.seconds_left < 0.25);
+    }
+}
+
+#[test]
+fn known_empty_space_permits_a_fall_and_reentry_sweeps_the_arriving_mesh() {
+    let bank = SolidMesh::new(&strip(-5., 0., -0.1, 0.)).unwrap();
+    let tiles = divided(&bank, TileStatus::Outside);
+    let from = Vec3::new(-0.25, 1., 0.);
+    let fall = tiles
+        .step_in_air(from, Vec3::X * 4., 10., 0.6, BODY, LIMITS)
+        .unwrap();
+    assert!(fall.feet.distance(Vec3::new(2.15, -0.8, 0.)) < 0.001 && !fall.met_wall);
+    assert_eq!(fall.support, Support::Air);
+    let shore = SolidMesh::new(&strip(-0.4, -3., -0.4, 3.)).unwrap();
+    let tiles = divided(&shore, TileStatus::Outside);
+    let back = tiles
+        .step_in_air(Vec3::X * 0.05, Vec3::NEG_X * 5., 0., 0.1, BODY, LIMITS)
+        .unwrap();
+    assert!(
+        back.met_wall && (back.feet.x + 0.1).abs() < 0.002,
+        "{back:?}"
+    );
+}
+
+#[test]
+fn neither_steps_nor_flights_can_skip_a_missing_middle_cell_at_a_corner() {
+    let mesh = flat();
+    for x in [-1., 1.] {
+        for z in [-1., 1.] {
+            let from = Vec3::new(-0.05 * x, 0., -0.3 * z);
+            let way = Vec3::new(0.4 * x, 0., 0.4 * z);
+            let tiles = TiledMesh::new(SIDE, BORDER, |p| {
+                if p.x * x > 0. && p.z * z < 0. {
+                    TileStatus::Failed
+                } else {
+                    TileStatus::Ready(&mesh)
+                }
+            });
+            let step = tiles.step(from, way.xz(), BODY, LIMITS);
+            assert!(step.blocked && step.feet == from, "{step:?}");
+            let flight = tiles
+                .step_in_air(from + Vec3::Y, way * 10., 0., 0.1, BODY, LIMITS)
+                .unwrap();
+            assert!(
+                flight.met_wall && flight.feet.xz() == from.xz(),
+                "{flight:?}"
+            );
+            // Reverse the trip. Now z crosses first.
+            let back = tiles.step(from + way, -way.xz(), BODY, LIMITS);
+            assert!(back.blocked && back.feet == from + way, "{back:?}");
+        }
+    }
+}
+
+#[test]
+fn a_camera_checks_all_supplied_meshes_and_takes_the_first_hit_once() {
+    let wall = |x| SolidMesh::new(&strip(x, 0., x, 3.)).unwrap();
+    let (near, far) = (wall(0.8), wall(3.));
+    let (from, to) = (Vec3::new(-2., 1., 0.), Vec3::new(4., 1., 0.));
+    let expected = near.ball_way(from, to, 0.2);
+    assert!(expected > 0.4 && expected < 0.5);
+    assert_eq!(
+        SolidMesh::ball_way_among([&far, &near, &near], from, to, 0.2),
+        expected
+    );
+    assert_eq!(SolidMesh::ball_way_among([], from, to, 0.2), 1.);
+    assert_eq!(SolidMesh::ball_way_among([], from, Vec3::NAN, 0.2), 0.);
+}
+
+#[test]
+fn a_prone_body_needs_its_front_tile() {
+    let mesh = flat();
+    let post = BodySize {
+        height_m: 0.72,
+        ..BODY
+    };
+    let rules = CrawlRules {
+        post,
+        ahead_m: 0.9,
+        behind_m: 0.66,
+        limits: LIMITS,
+    };
+    let fit = |east| Prone::<13>::fit(&divided(&mesh, east), Vec3::NEG_X * 0.5, Vec2::X, rules);
+    assert!(fit(TileStatus::Loading).is_none());
+    assert!(fit(TileStatus::Ready(&mesh)).is_some());
+}
+
+#[test]
+fn invalid_overlap_body_or_flight_is_rejected_even_in_empty_space() {
+    let mesh = flat();
+    for border in [0., 0.45, f32::NAN, f32::INFINITY] {
+        let tiles = TiledMesh::new(SIDE, border, |_| TileStatus::Ready(&mesh));
+        let step = tiles.step(Vec3::ZERO, Vec2::X, BODY, LIMITS);
+        assert!(step.blocked && step.feet == Vec3::ZERO);
+        assert_eq!(
+            tiles.step_in_air(Vec3::ZERO, Vec3::Y, 1., 0.1, BODY, LIMITS),
+            None
+        );
+    }
+    let void = TiledMesh::new(SIDE, BORDER, |_| TileStatus::Outside);
+    for t in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+        assert_eq!(
+            void.step_in_air(Vec3::ZERO, Vec3::X, 1., t, BODY, LIMITS),
+            None
+        );
+    }
+    let short = BodySize {
+        height_m: 0.2,
+        ..BODY
+    };
+    assert_eq!(
+        void.step_in_air(Vec3::ZERO, Vec3::X, 1., 0.1, short, LIMITS),
+        None
+    );
+    let bad_slope = StepLimits {
+        steepest_rad: 0.2,
+        ..LIMITS
+    };
+    assert_eq!(
+        void.step_in_air(Vec3::ZERO, Vec3::X, 1., 0.1, BODY, bad_slope),
+        None
+    );
+}
+
+#[test]
+fn excessive_motion_cannot_exhaust_the_frame_or_restart_as_a_vertical_flight() {
+    let mesh = flat();
+    let tiles = divided(&mesh, TileStatus::Ready(&mesh));
+    for distance in [f32::NAN, f32::INFINITY, f32::MAX, 1e8] {
+        let step = tiles.step(Vec3::ZERO, Vec2::new(distance, 0.), BODY, LIMITS);
+        assert!(step.blocked && step.feet == Vec3::ZERO);
+        assert_eq!(
+            tiles.step_in_air(Vec3::Y, Vec3::new(distance, 0., 0.), 10., 0.1, BODY, LIMITS),
+            None
+        );
+    }
+}
