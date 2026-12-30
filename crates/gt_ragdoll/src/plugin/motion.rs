@@ -10,7 +10,8 @@ impl Ragdoll {
     /// Call once after configuring masses and before the first physics tick.
     /// `previous` is a [Self::current_pose] from `seconds` ago. Discard history
     /// after a teleport or rig change. Include all animated ancestors in the
-    /// bone list. Other ancestors are treated as fixed, with uniform scale.
+    /// bone list. Other ancestors are treated as fixed. Scale must be positive
+    /// and uniform, allowing 0.01% relative rounding error on each local frame.
     ///
     /// By default each part uses its Avian mass or its collider's mass at the
     /// current density. For custom weights, supply positive kg in [Self::bodies]
@@ -19,6 +20,7 @@ impl Ragdoll {
     ///
     /// Returns false without changing any velocity on invalid input, an old
     /// sample, a second transfer or a call before activation or after [Self::sample].
+    /// Ignore the result if ordinary rigid activation is the desired fallback.
     pub fn inherit_motion(
         &mut self,
         world: &mut World,

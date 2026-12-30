@@ -556,7 +556,7 @@ fn back_belly_and_both_sides_reach_idle_with_bounded_joint_travel() {
 }
 
 /// Lays the figure on its back.
-fn lie_down(rig: &Ragdoll, world: &mut World) -> Quat {
+pub(super) fn lie_down(rig: &Ragdoll, world: &mut World) -> Quat {
     let basis = Quat::from_rotation_x(-FRAC_PI_2);
     let mut hip = world.get_mut::<Transform>(rig.bind[0].0).unwrap();
     hip.translation.y = 0.16;

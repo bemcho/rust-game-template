@@ -257,3 +257,48 @@ fn a_custom_sample_window_can_accept_slow_updates_with_spin_disabled() {
     assert_eq!(parts[4].1, Vec3::ZERO);
     assert!(parts[4].0.distance(parts[0].0) > 0.05);
 }
+
+#[test]
+fn a_stretched_parent_rejects_motion_but_keeps_rigid_activation() {
+    let mut app = physics_app();
+    let world = app.world_mut();
+    let mut rig = compact(world, 1.0);
+    let parent = world
+        .spawn(Transform::from_scale(Vec3::new(1.0, 1.3, 1.0)))
+        .id();
+    world.entity_mut(rig.root).insert(ChildOf(parent));
+    let mut previous = rig.bind_pose();
+    previous[3].1.rotation = Quat::from_rotation_x(0.25);
+    activate(&mut rig, world);
+    let before = velocities(&rig, world);
+    assert!(!rig.inherit_motion(world, &previous, 0.02, default(), None));
+    assert_eq!(velocities(&rig, world), before);
+}
+
+#[test]
+fn a_blocked_rise_can_restart_without_replaying_motion_or_the_hit() {
+    use crate::{ResponseRules, RiseStep};
+    let mut app = physics_app();
+    let world = app.world_mut();
+    let mut rig = compact(world, 1.0);
+    let basis = super::response_tests::lie_down(&rig, world);
+    let mut previous = rig.current_pose(world).unwrap();
+    previous[3].1.rotation = Quat::from_rotation_x(0.2);
+    rig.activate(world, Vec3::Z, Vec3::ZERO, Vec3::ZERO, Vec3::X);
+    assert!(rig.inherit_motion(world, &previous, 0.02, default(), None));
+    assert!(velocities(&rig, world)[3].1.length() > 1.0);
+    let rise = rig
+        .begin_rise(world, basis, rig.bind_pose(), ResponseRules::default())
+        .unwrap();
+    rig.teardown(world);
+    let clear_pose = rig.current_pose(world).unwrap();
+    let step = rise
+        .sample(&rig, world, 0.3, |_, _| 0.0, |_, _| false)
+        .unwrap();
+    assert_eq!(step, RiseStep::Blocked);
+    assert_eq!(rig.current_pose(world).unwrap(), clear_pose);
+    rig.activate(world, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+    let restarted = velocities(&rig, world);
+    assert_eq!(restarted.len(), rig.body().parts.len());
+    assert!(restarted.iter().all(|&v| v == (Vec3::ZERO, Vec3::ZERO)));
+}
