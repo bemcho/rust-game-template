@@ -5,6 +5,9 @@ mod fit;
 #[cfg(test)]
 mod fixture;
 mod handover;
+mod motion;
+#[cfg(test)]
+mod motion_tests;
 mod response;
 #[cfg(test)]
 mod response_tests;

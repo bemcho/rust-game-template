@@ -1,8 +1,8 @@
-//! A physical body for a skinned character, on Avian: it falls from the animated pose with
-//! the character's own velocity and one bounded hit, its solved pose is written onto the
-//! skin between solver ticks, its rest is measured, and an authored get-up takes it from
-//! where it lies to the idle pose, fitted to the ground. The game owns when a character
-//! falls and stands, its world's colliders and its animation: no plugin, no system.
+//! A physical body for a skinned character on Avian. A fall starts from the animated
+//! pose with the character's velocity, optional limb motion and one bounded hit.
+//! The solved pose goes back onto the skin between ticks. Once the body rests,
+//! an authored get-up returns it to idle on the ground. The game owns the timing,
+//! animation and world colliders. This crate registers no plugin or system.
 
 mod body;
 mod getup;
@@ -15,4 +15,4 @@ pub use body::{
 pub use plugin::{
     CatchStep, Envelope, Push, Ragdoll, RagdollMetrics, RestWindow, Rise, RiseStep, getup_facing,
 };
-pub use rules::{RagdollRules, ResponseError, ResponseRules, RestRules};
+pub use rules::{MotionRules, RagdollRules, ResponseError, ResponseRules, RestRules};

@@ -1883,6 +1883,7 @@ hidden. The node ignores picking and carries `KeepClear` for `KeepClearPlugin`.
 | Rules | `RagdollRules` (density, inertia, damping, sleep, contact, the hit's bounds), `RestRules`; the defaults suit a human |
 | Body (no plugin) | `Ragdoll`: `resolve`, `body`, `rules`, `bodies`, `metrics`, `set_metrics`; pose: `bind_pose`, `current_pose`, `brace_pose`, `write_pose`; fall: `activate`, `sample`, `measure_floor`, `hips`, `body_basis`, `speed`, `supported`, `rest_pose`, `rest_pose_change`, `rest_diagnostics`, `teardown`; rise: `recovery_pose`, `align_recovery_support`, `align_rise_to_ground`, `recovery_points`, `recovery_clearance`, `recovery_envelope`. `RagdollMetrics` |
 | Response | `RagdollBody::compact_humanoid`, `Ragdoll::{resolve_scaled, push, advance_catch, limit_handover, begin_rise}`, `Push`, `CatchStep`, `ResponseRules`, `ResponseError`, `Rise::sample`, `RiseStep`, `Envelope` |
+| Animation into physics | `Ragdoll::inherit_motion` with `MotionRules` for the time window, swing and spin limits |
 | Rest | `RestRules::scaled`, `RestWindow` with `new(rules)`, `observe`, `write_pose`, `elapsed`, `anchor` |
 | Get-up | `getup_facing(basis)`: face up or down, and the yaw to stand at |
 | Flags | none |
@@ -1927,6 +1928,31 @@ who falls and stands.
 10. A blocked sample restores the last clear pose and calls `activate` with no
     velocity.
 11. At the end restore the idle and resume the clips.
+
+**Carrying motion into a fall**
+
+To keep a swinging arm or a turning foot moving, save the previous frame's
+`current_pose` after animation and overlays. In step 3 call `activate` as
+usual. After setting up the part masses and before the first solver tick,
+call `rig.inherit_motion(world, &previous, seconds, MotionRules::default(), None)`.
+It adds to the accepted velocity and the existing hit. It returns false and
+leaves the velocities alone on a missing or invalid part, stale or mismatched
+pose, repeated transfer or a call after `sample`. Skip it when there is no
+previous pose, after teleporting and on a blocked rise.
+
+- Use the same character root and skeleton. Include every animated ancestor in
+  the named bones. Other intermediate transforms are treated as fixed. Use
+  positive uniform scale. The calculation excludes the character root's own
+  movement and uses its current orientation and scale.
+- The defaults accept 1 to 100 ms between poses, inclusive. Each centre's swing
+  is capped at 5.5 m/s before subtracting the mass-weighted mean. This keeps
+  the net linear momentum of the fall. Each additional spin follows the short
+  turn and is capped at 12 rad/s. Keep both limits in SI units for `resolve_scaled`.
+- By default a part uses its explicit Avian `Mass`, or its collider and
+  `ColliderDensity`. Pass `Some(&masses_kg)` for custom weights, one positive
+  mass per physical part in `bodies()` order. These weights only affect the
+  swing correction. The game still owns any changes to the colliders, mass
+  properties and hit calculation.
 
 **Optional hit and recovery helpers**
 
