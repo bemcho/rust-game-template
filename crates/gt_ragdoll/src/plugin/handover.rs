@@ -39,7 +39,7 @@ pub struct Rise {
 }
 
 impl Ragdoll {
-    fn check_pose(&self, pose: &[(Entity, Transform)]) -> Result<(), ResponseError> {
+    pub(super) fn check_pose(&self, pose: &[(Entity, Transform)]) -> Result<(), ResponseError> {
         if pose.len() != self.bind.len()
             || pose.iter().zip(&self.bind).any(|((e, t), (bone, _))| {
                 e != bone

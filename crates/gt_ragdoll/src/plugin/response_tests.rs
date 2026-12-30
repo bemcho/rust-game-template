@@ -44,7 +44,7 @@ fn figure(world: &mut World, scale: f32) -> Entity {
     character
 }
 
-fn compact(world: &mut World, scale: f32) -> Ragdoll {
+pub(super) fn compact(world: &mut World, scale: f32) -> Ragdoll {
     let character = figure(world, scale);
     ragdoll_of(world, character, scale)
 }

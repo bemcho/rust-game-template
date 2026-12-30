@@ -51,6 +51,7 @@ pub struct Ragdoll {
     /// Per bone, the (base, braced) rotation pair of the last brace.
     pub(super) brace: Vec<Option<(Quat, Quat)>>,
     pub(super) bodies: Vec<Body>,
+    pub(super) can_inherit_motion: bool,
     pub(super) joints: Vec<Entity>,
     pub(super) metrics: RagdollMetrics,
 }
@@ -212,6 +213,7 @@ impl Ragdoll {
             bind_rotations,
             brace,
             bodies: Vec::new(),
+            can_inherit_motion: false,
             joints: Vec::new(),
             metrics: RagdollMetrics::default(),
         })
@@ -366,6 +368,7 @@ impl Ragdoll {
             });
         }
         self.build_joints(world);
+        self.can_inherit_motion = true;
         self.apply_hit(world, contact, impulse_velocity);
     }
 
@@ -448,6 +451,7 @@ impl Ragdoll {
 
     /// Takes the solver's latest pose of every part; call once after each physics step.
     pub fn sample(&mut self, world: &World) {
+        self.can_inherit_motion = false;
         for body in &mut self.bodies {
             if let Some(pose) = read_body(world, body.entity) {
                 body.previous = body.current;
@@ -673,6 +677,7 @@ impl Ragdoll {
 
     /// Ends the physical state: despawns the joints and bodies. The bones keep their pose.
     pub fn teardown(&mut self, world: &mut World) {
+        self.can_inherit_motion = false;
         self.end_catch(world);
         self.brace.fill(None);
         for entity in self.joints.drain(..) {

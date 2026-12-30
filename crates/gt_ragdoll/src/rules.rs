@@ -66,6 +66,43 @@ impl RagdollRules {
     }
 }
 
+/// Bounds on the motion carried from two animated poses into a fall.
+/// Speeds are in SI units, including for a scaled ragdoll.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionRules {
+    /// Shortest useful interval between poses, in seconds.
+    pub min_seconds: f32,
+    /// Discard older poses after this many seconds.
+    pub max_seconds: f32,
+    /// Cap each centre's swing in m/s before removing whole-body drift.
+    pub max_speed: f32,
+    /// Cap each part's relative spin in rad/s.
+    pub max_spin: f32,
+}
+
+impl Default for MotionRules {
+    fn default() -> Self {
+        Self {
+            min_seconds: 0.001,
+            max_seconds: 0.1,
+            max_speed: 5.5,
+            max_spin: 12.0,
+        }
+    }
+}
+
+impl MotionRules {
+    pub(crate) fn accepts(self, seconds: f32) -> bool {
+        self.min_seconds > 0.0
+            && self.max_seconds.is_finite()
+            && (self.min_seconds..=self.max_seconds).contains(&seconds)
+            && self.max_speed.is_finite()
+            && self.max_speed >= 0.0
+            && self.max_spin.is_finite()
+            && self.max_spin >= 0.0
+    }
+}
+
 /// When a ragdoll counts as lying still: every part slower than these, and over the window
 /// no core part (torso, head) or limb drifted further than these (metres, any point of the
 /// part).
@@ -218,6 +255,15 @@ mod tests {
                 hit_max_lever: 0.22,
                 hit_max_part_speed: 7.0,
                 hit_max_spin: 14.0,
+            }
+        );
+        assert_eq!(
+            MotionRules::default(),
+            MotionRules {
+                min_seconds: 0.001,
+                max_seconds: 0.1,
+                max_speed: 5.5,
+                max_spin: 12.0,
             }
         );
         assert_eq!(
