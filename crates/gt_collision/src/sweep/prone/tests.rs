@@ -60,6 +60,8 @@ fn a_longer_body_needs_enough_samples_to_keep_the_same_clearance() {
         ahead_m: 1.2,
         ..RULES
     };
+    assert!(!long.is_valid_for(13));
+    assert!(long.is_valid_for(17));
     assert!(Prone::<13>::fit(&ground, Vec3::ZERO, Vec2::X, long).is_none());
     let prone = Prone::<17>::fit(&ground, Vec3::ZERO, Vec2::X, long).unwrap();
     let [head, heels] = prone.ends();
@@ -140,6 +142,52 @@ fn slides_along_oblique_walls_far_from_the_origin() {
             }
         }
     }
+}
+
+#[test]
+fn the_spacing_limit_survives_conversion_to_world_units() {
+    // Seven intervals of half a radius put the front exactly 0.4515 m from the middle.
+    let rules = CrawlRules {
+        post: BodySize {
+            radius_m: 0.129,
+            height_m: 0.4,
+        },
+        ahead_m: 0.4515,
+        behind_m: 0.35,
+        limits: LIMITS,
+    };
+    let floor = SolidMesh::new(&level()).unwrap();
+    for scale in [1.0, 3.0] {
+        assert!(Prone::<15>::fit(&floor, Vec3::ZERO, Vec2::X, rules.scaled(scale)).is_some());
+    }
+}
+
+#[test]
+fn a_floor_within_stepping_distance_does_not_support_a_floating_middle() {
+    let floor = SolidMesh::new(&level()).unwrap();
+    assert!(Prone::<13>::fit(&floor, Vec3::Y * 0.3, Vec2::X, RULES).is_none());
+}
+
+#[test]
+fn the_body_can_slide_past_a_wall_end_and_turn_afterwards() {
+    let tip = quad(
+        Vec3::new(0.45, 0., 0.4),
+        Vec3::new(0.45, 0., 0.5),
+        Vec3::new(0.45, 2., 0.5),
+        Vec3::new(0.45, 2., 0.4),
+    );
+    let ground = SolidMesh::new(&[level(), tip].concat()).unwrap();
+    let mut body = Prone::<13>::fit(&ground, Vec3::ZERO, Vec2::Y, RULES).unwrap();
+    for _ in 0..240 {
+        let start = body.middle();
+        let step = body.crawl(&ground, Vec2::splat(0.008));
+        assert!(step.feet.z > start.z, "stuck beside the wall at {start}");
+        for &post in body.posts() {
+            assert!(ground.is_clear(post, RULES.post));
+        }
+    }
+    assert!(body.middle().z > 1.6);
+    assert!(Prone::<13>::fit(&ground, body.middle(), Vec2::X, RULES).is_some());
 }
 
 #[test]

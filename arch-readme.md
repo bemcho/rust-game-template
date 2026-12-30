@@ -819,7 +819,9 @@ with `Prone::<13>::fit(&mesh, feet, forward, rules)`. The middle stays at the
 feet of the movement controller. Supply a unit direction on (x, z). The
 front and rear distances in `CrawlRules` go to the last capsule centers.
 Each end extends one more radius. Choose an odd number of supports so that
-the gap between centers on each half is at most half the radius.
+the gap between centers on each half is at most half the radius. Check
+`rules.is_valid_for(13)` at setup to catch invalid dimensions or spacing
+separately from a refusal by the ground.
 
 Keep the fitted body across frames. Pass the horizontal displacement to
 `body.crawl(&mesh, displacement)` and use the returned `Stepped::feet` even

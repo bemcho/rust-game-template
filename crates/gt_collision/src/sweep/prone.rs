@@ -52,20 +52,22 @@ impl CrawlRules {
         }
     }
 
-    fn valid(self, count: usize) -> bool {
+    /// Validate dimensions, step limits and support spacing before querying
+    /// a level. The post height must cover the extra radial clearance too.
+    pub fn is_valid_for(self, count: usize) -> bool {
         let half = count / 2;
-        let spacing = self.post.radius_m * 0.5;
+        // The reach and radius are rounded independently on import and
+        // again on scaling. Allow roundoff at exactly half a radius.
+        let reach_limit = self.post.radius_m * 0.5 * half as f32 * (1.0 + 4.0 * f32::EPSILON);
         let reaches = [self.ahead_m, self.behind_m];
         count >= 3
             && count % 2 == 1
             && self.post.is_finite()
             && self.post.radius_m > 0.0
             && self.post.height_m >= 2.0 * (self.post.radius_m + EXTRA_ROOM)
-            && reaches.into_iter().all(|length| {
-                length.is_finite()
-                    && length > 0.0
-                    && length <= spacing * half as f32 * (1.0 + f32::EPSILON)
-            })
+            && reaches
+                .into_iter()
+                .all(|length| length.is_finite() && length > 0.0 && length <= reach_limit)
             && self.limits.is_finite()
             && self.limits.up_m >= 0.0
             && self.limits.down_m >= 0.0
@@ -122,11 +124,19 @@ impl<const N: usize> Prone<N> {
         forward: Vec2,
         rules: CrawlRules,
     ) -> Option<Self> {
-        if !middle.is_finite() || !forward.is_normalized() || !rules.valid(N) {
+        if !middle.is_finite() || !forward.is_normalized() || !rules.is_valid_for(N) {
             return None;
         }
         let (post, limits) = (rules.post, rules.limits);
-        if !ground.is_clear(middle, post) || ground.step(middle, Vec2::ZERO, post, limits).blocked {
+        // A step can find a lower floor across a drop. Lying down cannot
+        // leave the middle suspended there. On a slope the rounded foot can
+        // rest higher than the supplied floor point, as in SolidMesh::is_clear.
+        let support = ground.step(middle, Vec2::ZERO, post, limits);
+        if support.blocked
+            || !support.feet.is_finite()
+            || middle.y - support.feet.y > ARRIVED
+            || !ground.is_clear(middle, post)
+        {
             return None;
         }
 
