@@ -1,5 +1,5 @@
 use super::*;
-use crate::sweep::tests::{LIMITS, level, strip, wall};
+use crate::sweep::tests::{LIMITS, level, quad, strip, wall};
 
 const RULES: CrawlRules = CrawlRules {
     post: BodySize {
@@ -89,6 +89,55 @@ fn slopes_are_signed_and_do_not_change_with_world_scale() {
                 Prone::<13>::fit(&ground, Vec3::ZERO, Vec2::X * sign, RULES.scaled(scale)).unwrap();
             let (pitch, _) = prone.pitch_and_lift();
             assert!((pitch - sign * 0.25_f32.atan()).abs() < 0.02);
+        }
+    }
+}
+
+#[test]
+fn a_hollow_is_bridged_a_ridge_carries_and_pitch_has_a_limit() {
+    let slope = |head_y, middle_y| {
+        let body = Prone {
+            posts: [
+                Vec3::Y * middle_y,
+                Vec3::new(0.0, head_y, -0.9),
+                Vec3::new(0.0, 0.0, 0.66),
+            ],
+            post: RULES.post,
+            limits: LIMITS,
+        };
+        body.pitch_and_lift()
+    };
+    assert_eq!(slope(0.0, -0.2), (0.0, 0.2));
+    assert_eq!(slope(0.0, 0.2), (0.0, 0.0));
+    assert_eq!(slope(5.0, 0.0).0, std::f32::consts::FRAC_PI_4);
+    assert_eq!(slope(-5.0, 0.0).0, -std::f32::consts::FRAC_PI_4);
+}
+
+#[test]
+fn slides_along_oblique_walls_far_from_the_origin() {
+    let origin = Vec3::new(327., 65., -252.);
+    let scale = 3.0;
+    for angle in [0.4, 1.9] {
+        let along = Vec2::from_angle(angle);
+        let across = along.perp();
+        let point = |distance: f32, height: f32| {
+            let p = along * distance + across * 0.31;
+            origin + Vec3::new(p.x, height, p.y) * scale
+        };
+        let side = quad(point(-4., 0.), point(4., 0.), point(4., 3.), point(-4., 3.));
+        let floor = level().map(|face| face.map(|p| origin + p * scale));
+        let ground = SolidMesh::new(&[floor, side].concat()).unwrap();
+        for hz in [20, 60, 144] {
+            let mut body = Prone::<13>::fit(&ground, origin, along, RULES.scaled(scale)).unwrap();
+            let way = (along + across) * (0.5 * scale / hz as f32);
+            for _ in 0..2 * hz {
+                body.crawl(&ground, way);
+            }
+            let travel = (body.middle() - origin).xz() / scale;
+            assert!(travel.dot(along) > 0.94, "{angle}, {hz} Hz, {travel}");
+            for p in body.posts() {
+                assert!((*p - origin).xz().dot(across) <= 0.01 * scale);
+            }
         }
     }
 }
