@@ -1,6 +1,9 @@
 //! The body as data: which named bones carry which physical parts, how they are jointed,
 //! where the hands and feet touch, and the authored brace and get-up poses.
 
+/// One collision layer per physical part. Bit zero belongs to the world.
+pub(crate) const MAX_PARTS: usize = u32::BITS as usize - 1;
+
 /// One physical part's shape in model units; scaled by its bone's scale when spawned.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PartShape {
@@ -374,7 +377,7 @@ impl RagdollBody {
         self.parts
             .first()
             .is_some_and(|root| root.bone == 0 && root.parent.is_none())
-            && self.parts.len() <= 31
+            && self.parts.len() <= MAX_PARTS
             && self
                 .parts
                 .iter()

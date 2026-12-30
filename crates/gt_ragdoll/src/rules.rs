@@ -1,5 +1,28 @@
 //! How a ragdoll is simulated and hit, and when it counts as lying still.
 
+/// Ball joint gains at one reference torque. A weaker joint scales both gains
+/// by its torque limit divided by `reference_torque`. Hinges use Avian's motor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriveRules {
+    /// Restoring torque per radian of error (N·m/rad).
+    pub stiffness: f32,
+    /// Resistance to relative spin (N·m per rad/s).
+    pub damping: f32,
+    /// Positive torque in N·m at which both gains apply in full.
+    pub reference_torque: f32,
+}
+
+impl DriveRules {
+    pub(crate) fn is_valid(self) -> bool {
+        self.stiffness.is_finite()
+            && self.stiffness >= 0.0
+            && self.damping.is_finite()
+            && self.damping >= 0.0
+            && self.reference_torque.is_finite()
+            && self.reference_torque > 0.0
+    }
+}
+
 /// How a ragdoll's bodies are simulated and hit. SI units. The defaults suit a human.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RagdollRules {

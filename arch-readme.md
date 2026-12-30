@@ -1884,6 +1884,7 @@ hidden. The node ignores picking and carries `KeepClear` for `KeepClearPlugin`.
 | Body (no plugin) | `Ragdoll`: `resolve`, `body`, `rules`, `bodies`, `metrics`, `set_metrics`; pose: `bind_pose`, `current_pose`, `brace_pose`, `write_pose`; fall: `activate`, `sample`, `measure_floor`, `hips`, `body_basis`, `speed`, `supported`, `rest_pose`, `rest_pose_change`, `rest_diagnostics`, `teardown`; rise: `recovery_pose`, `align_recovery_support`, `align_rise_to_ground`, `recovery_points`, `recovery_clearance`, `recovery_envelope`. `RagdollMetrics` |
 | Response | `RagdollBody::compact_humanoid`, `Ragdoll::{resolve_scaled, push, advance_catch, limit_handover, begin_rise}`, `Push`, `CatchStep`, `ResponseRules`, `ResponseError`, `Rise::sample`, `RiseStep`, `Envelope` |
 | Animation into physics | `Ragdoll::inherit_motion` with `MotionRules` for the time window, swing and spin limits |
+| Joint drive | `Ragdoll::drive_joints`, `DriveRules`, `JointTarget` for bounded hinges and paired ball torques |
 | Rest | `RestRules::scaled`, `RestWindow` with `new(rules)`, `observe`, `write_pose`, `elapsed`, `anchor` |
 | Get-up | `getup_facing(basis)`: face up or down, and the yaw to stand at |
 | Flags | none |
@@ -1953,6 +1954,41 @@ previous pose, after teleporting and on a blocked rise.
   mass per physical part in `bodies()` order. These weights only affect the
   swing correction. The game still owns any changes to the colliders, mass
   properties and hit calculation.
+
+**Bracing a physical character**
+
+Leave a fallen body passive by omitting the drive. For an active fall,
+choose a target for each physical joint before each solver tick. One
+possible posture bends the elbows and keeps the upper arms near their
+bind rotation. The game supplies the part indices, gains and effort.
+
+```rust
+rig.drive_joints(world, gains, effort, |part, limit| match limit {
+    JointLimit::Hinge { .. } if elbows.contains(&part) => JointTarget::Hinge {
+        angle: -0.8,
+        max_torque: 12.0,
+    },
+    JointLimit::Ball { .. } if arms.contains(&part) => JointTarget::Ball {
+        bend: Quat::from_rotation_x(-0.2),
+        max_torque: 18.0,
+    },
+    _ => JointTarget::Free,
+});
+```
+
+- The callback gets the physical child index, starting at 1. Its parent
+  can be several bones away. Hinge angles are radians from bind. A ball
+  bend follows the child's bind rotation relative to its physical parent.
+- Supply `DriveRules` with stiffness, damping and a positive reference torque.
+  A ball joint scales both gains by its cap divided by that reference, limits
+  the resulting torque, then multiplies by effort. The two bodies receive
+  opposite world-space torques. Several joints can act on one body.
+  A hinge uses Avian's position motor with its cap multiplied by effort.
+  Keep caps in N·m with `resolve_scaled`.
+- This call owns the rig's hinge motors and `ConstantTorque` components.
+  Both persist in Avian. To relax a joint return `Free`. To stop driving
+  the rig, call once with zero effort before you stop calling it. Continue
+  to apply external hits separately. The game controls posture and timing.
 
 **Optional hit and recovery helpers**
 
