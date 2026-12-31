@@ -542,3 +542,18 @@ independence of the two plugins.
 - **Suggested fix:** also bound the rise by `start.y + highest_m`; refuse where a place before the thing has no ground within
   `deepest_m`; try no higher level after a crossing that was free all the way. Tests still missing: a post beside a low thing
   met aslant, a `start` below the feet, and the wider body in `standing_at`.
+
+## gt_collision: a stride whose end is refused is not tried shorter, so a held key can stand still for good
+
+- **What:** `piece` takes a whole piece of a stride or none of it. Where its end has no floor within `down_m`, a shorter piece
+  of the same way may have one. The next picture asks for the same stride again.
+- **Shows:** on a winding stair with treads of 16.5 cm and 19.5 degrees round a column of 0.10 m radius, walking down at
+  20 pictures a second with the body along the column. The round foot rests on the edge of the step above, at 9.660 m. One
+  stride of 7 cm on the floor is at 9.240 m: 42 cm lower, `down_m` is 40. The body stood for 50 s. At 60 pictures a second
+  the stride is shorter and it walks on.
+- **Where:** `crates/gt_collision/src/sweep.rs` (`piece`, `land`: `Refusal::NoFooting`).
+- **Found:** 31/12/2026 by the camera trial for Aetherfall's lantern towers (branch `trial/tower-stair-camera`, test
+  `w_alone_leads_up_and_down_the_winding_stair`). The towers get a thicker column and do not wait for this.
+- **Suggested fix:** where a piece finds no footing, try half and a quarter of it before refusing. First test: the stair above,
+  body at 9.660 m, stride of 7 cm. It must also still refuse the lip of a real drop, and every walk that is not refused today
+  has to stay the same to the bit.
