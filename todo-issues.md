@@ -406,6 +406,9 @@ independence of the two plugins.
 - **Suggested fix:** `width: auto` with `max_width: px(tooltip_width)`. An absolute box shrinks to the room right of its `left`, so
   the wrap would then depend on the place: measure once at `left: 0`, keep that width, then place. Test a short and a wrapping line
   near the window's right edge.
+- **Needs this first:** the box of a list's row lies over the words of the row below it (Aetherfall's Pause menu, 02/01/2027:
+  "Goes back to the game." for Resume covers "Save game"). It should stand beside the panel, level with its row, and where it is
+  today when no side has room. At 1280x720 a panel of 520 px leaves 380 px beside it, too few for a box that is always 420 px wide.
 
 ## gt_stream: a shared map's bytes leave the books with the model they count for
 

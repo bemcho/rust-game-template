@@ -9,7 +9,9 @@ mod tip_box;
 use bevy::math::Vec2;
 use bevy::picking::pointer::PointerAction;
 
-pub use nodes::{TOOLTIP_Z, Tooltip, TooltipPlugin, TooltipSelection, TooltipsEnabled};
+pub use nodes::{
+    TOOLTIP_Z, Tooltip, TooltipKeepsClear, TooltipPlugin, TooltipSelection, TooltipsEnabled,
+};
 pub use screen_rows::{RowHelps, rows_without_help};
 pub(super) use screen_rows::{
     ScreenTooltip, ValueSide, any_row_described, hear_input, offered_rows, show_box,
