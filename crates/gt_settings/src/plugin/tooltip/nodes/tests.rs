@@ -15,7 +15,10 @@ use crate::plugin::screen::tests::{
     bounds, mouse, move_to, pointer_app_with, press_and_release, primary_window, tap,
 };
 use crate::plugin::tests::{Scratch, plugin_for_test, send};
-use crate::{OpenSettings, RowHelp, RowHelps, RowId, SettingsPlugin};
+use crate::{
+    Dialog, DialogAnswer, DialogDirection, DialogPlugin, DialogRow, DialogRowNode, OpenSettings,
+    Question, RowHelp, RowHelps, RowId, SettingsPlugin,
+};
 
 const STEP: Duration = Duration::from_millis(100);
 /// Frames after the pointer or the keys came to a node with the box not yet due.
@@ -308,6 +311,84 @@ fn the_box_stays_in_the_window_and_off_its_node_at_every_size_and_scale() {
                 move_to(&mut app, Vec2::splat(-10.0));
             }
         }
+    }
+}
+
+// A row of buttons: the box of one of them covers none of the others.
+
+/// A dialog, laid out in a window of `size`.
+fn dialog_app(size: UVec2, dialog: Dialog) -> App {
+    let mut app = pointer_app_with((DialogPlugin, TooltipPlugin), size);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(STEP));
+    app.world_mut().spawn(dialog);
+    wait(&mut app, 2);
+    app
+}
+
+fn nodes_with<Marker: Component>(app: &mut App) -> Vec<Entity> {
+    let world = app.world_mut();
+    let mut nodes = world.query_filtered::<Entity, With<Marker>>();
+    nodes.iter(world).collect()
+}
+
+/// Gives each of `buttons` a tooltip and asks for it by the keys and by the
+/// pointer.
+fn assert_no_box_covers_a_neighbour(app: &mut App, buttons: &[Entity], size: UVec2) {
+    assert_eq!(buttons.len(), 2, "two buttons side by side");
+    for &button in buttons {
+        let tooltip = Tooltip::new("Stays in the game.");
+        app.world_mut().entity_mut(button).insert(tooltip);
+    }
+    for &button in buttons {
+        select(app, Some(button));
+        wait(app, SETTLE);
+        for &other in buttons {
+            assert_in_window_and_off_the_node(app, other, size.as_vec2(), &format!("keys, {size}"));
+        }
+        select(app, None);
+        rest_on(app, button);
+        for &other in buttons {
+            let case = format!("pointer, {size}");
+            assert_in_window_and_off_the_node(app, other, size.as_vec2(), &case);
+        }
+    }
+}
+
+const SMALL_WINDOW: UVec2 = UVec2::new(720, 400);
+
+#[test]
+fn the_box_of_an_answer_covers_neither_answer() {
+    for size in [WINDOW, SMALL_WINDOW] {
+        let mut row = DialogRow::new("Quit");
+        row.delete = Some(Question {
+            text: "Quit to the desktop?".into(),
+            hint: "The Month is saved.".into(),
+            yes: "Quit".into(),
+            no: "Cancel".into(),
+        });
+        let dialog = Dialog {
+            rows: vec![row],
+            ..default()
+        };
+        let mut app = dialog_app(size, dialog);
+        tap(&mut app, KeyCode::Delete);
+        app.update();
+        let answers = nodes_with::<DialogAnswer>(&mut app);
+        assert_no_box_covers_a_neighbour(&mut app, &answers, size);
+    }
+}
+
+#[test]
+fn the_box_of_a_row_covers_no_row_beside_it() {
+    for size in [WINDOW, SMALL_WINDOW] {
+        let dialog = Dialog {
+            direction: DialogDirection::Row,
+            rows: vec![DialogRow::new("Try again"), DialogRow::new("Quit")],
+            ..default()
+        };
+        let mut app = dialog_app(size, dialog);
+        let rows = nodes_with::<DialogRowNode>(&mut app);
+        assert_no_box_covers_a_neighbour(&mut app, &rows, size);
     }
 }
 
