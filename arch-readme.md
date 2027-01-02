@@ -480,7 +480,8 @@ faster per query, and the two can differ in the last bit on the same function
 - **Tooltips on the game's own UI.** With `TooltipPlugin`, a `Tooltip { about,
   detail }` on any UI node gets the same box, for the pointer or for the node
   the game names in `TooltipSelection`; `TooltipsEnabled` switches these boxes
-  off (the Settings screen's own stay). The crate has no text and registers no
+  off (the Settings screen's own stay). `TooltipKeepsClear` on a row of buttons
+  keeps the box of each off its neighbours. The crate has no text and registers no
   row for the switch. See the crate's
   [README](crates/gt_settings/README.md#tooltips-on-any-ui-node).
 - **Rows that need another row.** `RowConditions::enable_when(key, RowCondition

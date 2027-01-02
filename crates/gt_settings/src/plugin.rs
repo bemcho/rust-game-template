@@ -90,8 +90,8 @@ pub use raised::{Raised, SelectionLook};
 pub use screen::{ScreenStyle, ScreenTexts};
 #[cfg(feature = "screen")]
 pub use tooltip::{
-    RowHelps, TOOLTIP_Z, Tooltip, TooltipPlugin, TooltipSelection, TooltipsEnabled,
-    rows_without_help,
+    RowHelps, TOOLTIP_Z, Tooltip, TooltipKeepsClear, TooltipPlugin, TooltipSelection,
+    TooltipsEnabled, rows_without_help,
 };
 
 /// `key = value` pairs of the file.

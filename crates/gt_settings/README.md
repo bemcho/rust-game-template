@@ -188,6 +188,9 @@ fn build(app: &mut App) {
   selected in a frame in which the pointer is used, so a system may copy a focus
   there each frame. Write `None` while a dialog, a menu or a cutscene covers the
   node: the box would stand above it.
+- **Buttons side by side.** Put `TooltipKeepsClear` on the node that holds them:
+  the box of each then stands below or above the whole row and covers no
+  neighbour. A `Dialog` has it on its answers and its `DialogDirection::Row`.
 - **The pointer.** A mouse that leaves the window takes its box with it. Touch
   opens no box, as a finger is always held. A `Pickable::IGNORE` node has a box
   for the keys only.

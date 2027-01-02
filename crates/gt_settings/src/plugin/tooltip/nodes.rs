@@ -72,6 +72,14 @@ impl Tooltip {
     }
 }
 
+/// On a node whose children stand side by side, such as a row of buttons: the
+/// box of a [`Tooltip`] on it or anywhere below it keeps clear of this whole
+/// node, not only of the node it speaks for, so that it covers no neighbour. Of
+/// several above one another the nearest counts. A [`Dialog`](crate::Dialog) has
+/// it on its answers and on rows that lie side by side.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TooltipKeepsClear;
+
 /// Switches the boxes of every [`Tooltip`] on and off; on by default. The
 /// Settings screen's own boxes ignore it, so that a player can still read what
 /// the switch does. The game stores the choice and writes it here.
@@ -237,6 +245,8 @@ struct Speaker {
     owner: Entity,
     words: Words,
     area: Area,
+    /// What its box may not cover: `area`, or the whole row it stands in.
+    keep_clear: Area,
     camera: Entity,
     /// The size of the camera's viewport.
     window: (f32, f32),
@@ -259,6 +269,7 @@ type Placed = (
 #[derive(SystemParam)]
 struct Nodes<'w, 's> {
     tooltips: Query<'w, 's, &'static Tooltip>,
+    kept_clear: Query<'w, 's, (), With<TooltipKeepsClear>>,
     parents: Query<'w, 's, &'static ChildOf>,
     layouts: Query<'w, 's, &'static Node, NotTheBox>,
     visibilities: Query<'w, 's, &'static Visibility, NotTheBox>,
@@ -314,6 +325,15 @@ impl Nodes<'_, '_> {
             && clip.is_none_or(|clip| clip.contains_point(transform.translation))
     }
 
+    /// The nearest node, from `owner` upward, that boxes keep clear of.
+    fn area_kept_clear(&self, owner: Entity) -> Option<Area> {
+        let row = self
+            .upward(owner)
+            .find(|&node| self.kept_clear.contains(node))?;
+        let (node, transform, ..) = self.placed.get(row).ok()?;
+        area_of(node, transform)
+    }
+
     /// What `owner` says and where it stands: nothing while its text is blank,
     /// it is hidden or it has no size.
     fn speaker(&self, owner: Entity) -> Option<Speaker> {
@@ -322,10 +342,12 @@ impl Nodes<'_, '_> {
         if self.is_hidden(owner) {
             return None;
         }
+        let area = area_of(node, transform)?;
         Some(Speaker {
             owner,
             words,
-            area: area_of(node, transform)?,
+            area,
+            keep_clear: self.area_kept_clear(owner).unwrap_or(area),
             camera: camera.get()?,
             window: target.logical_size().into(),
         })
@@ -439,7 +461,7 @@ fn show_node_box(
     };
     let spot = Spot {
         anchor,
-        keep_clear: speaker.area,
+        keep_clear: speaker.keep_clear,
         window: speaker.window,
     };
     let fade = Fade::new(time.delta(), &reduce_motion);

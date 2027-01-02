@@ -16,7 +16,7 @@ use super::{
 };
 use crate::Raised;
 use crate::dialog::{Asked, DialogDirection, DialogRow, Question};
-use crate::plugin::{HoverItem, Hoverable, SettingsOpen};
+use crate::plugin::{HoverItem, Hoverable, SettingsOpen, TooltipKeepsClear};
 
 /// What a dialog's children show of its question: put on the root when they
 /// were built, so that a question opening or closing builds them again.
@@ -181,7 +181,11 @@ fn spawn_rows(
     dialog: &Dialog,
     style: &DialogStyle,
 ) {
-    parent.spawn(list).with_children(|list| {
+    let mut list = parent.spawn(list);
+    if dialog.direction == DialogDirection::Row {
+        list.insert(TooltipKeepsClear);
+    }
+    list.with_children(|list| {
         for (row, content) in dialog.rows.iter().enumerate() {
             let marker = (
                 DialogRowNode { dialog: root, row },
@@ -423,7 +427,8 @@ fn spawn_buttons(
     if !has_buttons(dialog, style, question) {
         return;
     }
-    panel.spawn(style.buttons.clone()).with_children(|buttons| {
+    let line = (style.buttons.clone(), TooltipKeepsClear);
+    panel.spawn(line).with_children(|buttons| {
         if let Some(question) = question {
             for yes in style.answers.left_to_right() {
                 let (slot, word) = if yes {
