@@ -41,6 +41,10 @@ codegen-units = 16
 # Makes running the game via `cargo run` actually playable while keeping rebuilds fast.
 [profile.dev]
 opt-level = 1
+# Files and lines for backtraces, no variables: with full debug info each test link took 3 GB
+# or more, and the gate runs as many at once as there are cores.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
