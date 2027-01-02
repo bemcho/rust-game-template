@@ -316,10 +316,11 @@ fn the_box_stays_in_the_window_and_off_its_node_at_every_size_and_scale() {
 
 // A row of buttons: the box of one of them covers none of the others.
 
-/// A dialog, laid out in a window of `size`.
-fn dialog_app(size: UVec2, dialog: Dialog) -> App {
+/// A dialog, laid out in a window of `size` at `scale`.
+fn dialog_app(size: UVec2, scale: f32, dialog: Dialog) -> App {
     let mut app = pointer_app_with((DialogPlugin, TooltipPlugin), size);
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(STEP));
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(STEP))
+        .insert_resource(UiScale(scale));
     app.world_mut().spawn(dialog);
     wait(&mut app, 2);
     app
@@ -354,15 +355,20 @@ fn assert_no_box_covers_a_neighbour(app: &mut App, buttons: &[Entity], size: UVe
     }
 }
 
-const SMALL_WINDOW: UVec2 = UVec2::new(720, 400);
+/// A usual window, the smallest one, and that one with its words enlarged.
+const ROW_VIEWS: [(UVec2, f32); 3] = [
+    (WINDOW, 1.0),
+    (UVec2::new(720, 400), 1.0),
+    (UVec2::new(720, 400), 1.5),
+];
 
 #[test]
 fn the_box_of_an_answer_covers_neither_answer() {
-    for size in [WINDOW, SMALL_WINDOW] {
+    for (size, scale) in ROW_VIEWS {
         let mut row = DialogRow::new("Quit");
         row.delete = Some(Question {
             text: "Quit to the desktop?".into(),
-            hint: "The Month is saved.".into(),
+            hint: "The game is saved.".into(),
             yes: "Quit".into(),
             no: "Cancel".into(),
         });
@@ -370,7 +376,7 @@ fn the_box_of_an_answer_covers_neither_answer() {
             rows: vec![row],
             ..default()
         };
-        let mut app = dialog_app(size, dialog);
+        let mut app = dialog_app(size, scale, dialog);
         tap(&mut app, KeyCode::Delete);
         app.update();
         let answers = nodes_with::<DialogAnswer>(&mut app);
@@ -380,13 +386,13 @@ fn the_box_of_an_answer_covers_neither_answer() {
 
 #[test]
 fn the_box_of_a_row_covers_no_row_beside_it() {
-    for size in [WINDOW, SMALL_WINDOW] {
+    for (size, scale) in ROW_VIEWS {
         let dialog = Dialog {
             direction: DialogDirection::Row,
             rows: vec![DialogRow::new("Try again"), DialogRow::new("Quit")],
             ..default()
         };
-        let mut app = dialog_app(size, dialog);
+        let mut app = dialog_app(size, scale, dialog);
         let rows = nodes_with::<DialogRowNode>(&mut app);
         assert_no_box_covers_a_neighbour(&mut app, &rows, size);
     }

@@ -76,7 +76,12 @@ impl Tooltip {
 /// box of a [`Tooltip`] on it or anywhere below it keeps clear of this whole
 /// node, not only of the node it speaks for, so that it covers no neighbour. Of
 /// several above one another the nearest counts. A [`Dialog`](crate::Dialog) has
-/// it on its answers and on rows that lie side by side.
+/// it on the buttons below its rows, such as the answers, and on rows that lie
+/// side by side.
+///
+/// For rows that leave room for a box below or above them and hold their buttons
+/// whole: around a taller one the box runs out of the window, and a button that
+/// sticks out of its row can be covered.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TooltipKeepsClear;
 

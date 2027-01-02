@@ -181,11 +181,11 @@ fn spawn_rows(
     dialog: &Dialog,
     style: &DialogStyle,
 ) {
-    let mut list = parent.spawn(list);
+    let mut row_list = parent.spawn(list);
     if dialog.direction == DialogDirection::Row {
-        list.insert(TooltipKeepsClear);
+        row_list.insert(TooltipKeepsClear);
     }
-    list.with_children(|list| {
+    row_list.with_children(|list| {
         for (row, content) in dialog.rows.iter().enumerate() {
             let marker = (
                 DialogRowNode { dialog: root, row },
@@ -427,8 +427,8 @@ fn spawn_buttons(
     if !has_buttons(dialog, style, question) {
         return;
     }
-    let line = (style.buttons.clone(), TooltipKeepsClear);
-    panel.spawn(line).with_children(|buttons| {
+    let button_row = (style.buttons.clone(), TooltipKeepsClear);
+    panel.spawn(button_row).with_children(|buttons| {
         if let Some(question) = question {
             for yes in style.answers.left_to_right() {
                 let (slot, word) = if yes {
